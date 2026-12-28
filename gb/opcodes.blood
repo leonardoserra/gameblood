@@ -1,0 +1,439 @@
+namespace gb
+
+/// Runs `op`, whose own fetch has taken place.
+@overflow(wrap)
+fn Gb.execute(mut gb: Gb, op: u8) {
+    match op {
+        0x00 => {}
+        0x01 => {
+            let word = gb.fetch_word()
+            gb.cpu.set_bc(word)
+        }
+        0x02 => gb.write(gb.cpu.bc(), gb.cpu.a)
+        0x03 => {
+            gb.tick()
+            gb.cpu.set_bc(gb.cpu.bc() + 1)
+        }
+        0x04 => gb.cpu.b = gb.cpu.increment(gb.cpu.b)
+        0x05 => gb.cpu.b = gb.cpu.decrement(gb.cpu.b)
+        0x06 => gb.cpu.b = gb.fetch()
+        0x07 => {
+            gb.cpu.a = gb.cpu.rlc(gb.cpu.a)
+            gb.cpu.f &= CARRY
+        }
+        0x08 => {
+            let to = gb.fetch_word()
+            gb.write(to, gb.cpu.sp.to_u8())
+            gb.write(to + 1, (gb.cpu.sp >> 8).to_u8())
+        }
+        0x09 => {
+            gb.tick()
+            gb.cpu.add_hl(gb.cpu.bc())
+        }
+        0x0a => gb.cpu.a = gb.read(gb.cpu.bc())
+        0x0b => {
+            gb.tick()
+            gb.cpu.set_bc(gb.cpu.bc() - 1)
+        }
+        0x0c => gb.cpu.c = gb.cpu.increment(gb.cpu.c)
+        0x0d => gb.cpu.c = gb.cpu.decrement(gb.cpu.c)
+        0x0e => gb.cpu.c = gb.fetch()
+        0x0f => {
+            gb.cpu.a = gb.cpu.rrc(gb.cpu.a)
+            gb.cpu.f &= CARRY
+        }
+        0x10 => gb.stop()
+        0x11 => {
+            let word = gb.fetch_word()
+            gb.cpu.set_de(word)
+        }
+        0x12 => gb.write(gb.cpu.de(), gb.cpu.a)
+        0x13 => {
+            gb.tick()
+            gb.cpu.set_de(gb.cpu.de() + 1)
+        }
+        0x14 => gb.cpu.d = gb.cpu.increment(gb.cpu.d)
+        0x15 => gb.cpu.d = gb.cpu.decrement(gb.cpu.d)
+        0x16 => gb.cpu.d = gb.fetch()
+        0x17 => {
+            gb.cpu.a = gb.cpu.rl(gb.cpu.a)
+            gb.cpu.f &= CARRY
+        }
+        0x18 => gb.jump_relative(true)
+        0x19 => {
+            gb.tick()
+            gb.cpu.add_hl(gb.cpu.de())
+        }
+        0x1a => gb.cpu.a = gb.read(gb.cpu.de())
+        0x1b => {
+            gb.tick()
+            gb.cpu.set_de(gb.cpu.de() - 1)
+        }
+        0x1c => gb.cpu.e = gb.cpu.increment(gb.cpu.e)
+        0x1d => gb.cpu.e = gb.cpu.decrement(gb.cpu.e)
+        0x1e => gb.cpu.e = gb.fetch()
+        0x1f => {
+            gb.cpu.a = gb.cpu.rr(gb.cpu.a)
+            gb.cpu.f &= CARRY
+        }
+        0x20 => gb.jump_relative(!gb.cpu.zero())
+        0x21 => {
+            let word = gb.fetch_word()
+            gb.cpu.set_hl(word)
+        }
+        0x22 => {
+            gb.write_hl(gb.cpu.a)
+            gb.cpu.set_hl(gb.cpu.hl() + 1)
+        }
+        0x23 => {
+            gb.tick()
+            gb.cpu.set_hl(gb.cpu.hl() + 1)
+        }
+        0x24 => gb.cpu.h = gb.cpu.increment(gb.cpu.h)
+        0x25 => gb.cpu.h = gb.cpu.decrement(gb.cpu.h)
+        0x26 => gb.cpu.h = gb.fetch()
+        0x27 => gb.cpu.decimal_adjust()
+        0x28 => gb.jump_relative(gb.cpu.zero())
+        0x29 => {
+            gb.tick()
+            gb.cpu.add_hl(gb.cpu.hl())
+        }
+        0x2a => {
+            gb.cpu.a = gb.read(gb.cpu.hl())
+            gb.cpu.set_hl(gb.cpu.hl() + 1)
+        }
+        0x2b => {
+            gb.tick()
+            gb.cpu.set_hl(gb.cpu.hl() - 1)
+        }
+        0x2c => gb.cpu.l = gb.cpu.increment(gb.cpu.l)
+        0x2d => gb.cpu.l = gb.cpu.decrement(gb.cpu.l)
+        0x2e => gb.cpu.l = gb.fetch()
+        0x2f => {
+            gb.cpu.a = ~gb.cpu.a
+            gb.cpu.f |= SUBTRACT | HALF
+        }
+        0x30 => gb.jump_relative(!gb.cpu.carry())
+        0x31 => {
+            gb.cpu.sp = gb.fetch_word()
+        }
+        0x32 => {
+            gb.write_hl(gb.cpu.a)
+            gb.cpu.set_hl(gb.cpu.hl() - 1)
+        }
+        0x33 => {
+            gb.tick()
+            gb.cpu.sp += 1
+        }
+        0x34 => {
+            let x = gb.read(gb.cpu.hl())
+            gb.write_hl(gb.cpu.increment(x))
+        }
+        0x35 => {
+            let x = gb.read(gb.cpu.hl())
+            gb.write_hl(gb.cpu.decrement(x))
+        }
+        0x36 => {
+            let x = gb.fetch()
+            gb.write_hl(x)
+        }
+        0x37 => gb.cpu.f = (gb.cpu.f & ZERO) | CARRY
+        0x38 => gb.jump_relative(gb.cpu.carry())
+        0x39 => {
+            gb.tick()
+            gb.cpu.add_hl(gb.cpu.sp)
+        }
+        0x3a => {
+            gb.cpu.a = gb.read(gb.cpu.hl())
+            gb.cpu.set_hl(gb.cpu.hl() - 1)
+        }
+        0x3b => {
+            gb.tick()
+            gb.cpu.sp -= 1
+        }
+        0x3c => gb.cpu.a = gb.cpu.increment(gb.cpu.a)
+        0x3d => gb.cpu.a = gb.cpu.decrement(gb.cpu.a)
+        0x3e => gb.cpu.a = gb.fetch()
+        0x3f => gb.cpu.f = (gb.cpu.f & (ZERO | CARRY)) ^ CARRY
+        0x41 => gb.cpu.b = gb.cpu.c
+        0x42 => gb.cpu.b = gb.cpu.d
+        0x43 => gb.cpu.b = gb.cpu.e
+        0x44 => gb.cpu.b = gb.cpu.h
+        0x45 => gb.cpu.b = gb.cpu.l
+        0x46 => gb.cpu.b = gb.read(gb.cpu.hl())
+        0x47 => gb.cpu.b = gb.cpu.a
+        0x48 => gb.cpu.c = gb.cpu.b
+        0x4a => gb.cpu.c = gb.cpu.d
+        0x4b => gb.cpu.c = gb.cpu.e
+        0x4c => gb.cpu.c = gb.cpu.h
+        0x4d => gb.cpu.c = gb.cpu.l
+        0x4e => gb.cpu.c = gb.read(gb.cpu.hl())
+        0x4f => gb.cpu.c = gb.cpu.a
+        0x50 => gb.cpu.d = gb.cpu.b
+        0x51 => gb.cpu.d = gb.cpu.c
+        0x53 => gb.cpu.d = gb.cpu.e
+        0x54 => gb.cpu.d = gb.cpu.h
+        0x55 => gb.cpu.d = gb.cpu.l
+        0x56 => gb.cpu.d = gb.read(gb.cpu.hl())
+        0x57 => gb.cpu.d = gb.cpu.a
+        0x58 => gb.cpu.e = gb.cpu.b
+        0x59 => gb.cpu.e = gb.cpu.c
+        0x5a => gb.cpu.e = gb.cpu.d
+        0x5c => gb.cpu.e = gb.cpu.h
+        0x5d => gb.cpu.e = gb.cpu.l
+        0x5e => gb.cpu.e = gb.read(gb.cpu.hl())
+        0x5f => gb.cpu.e = gb.cpu.a
+        0x60 => gb.cpu.h = gb.cpu.b
+        0x61 => gb.cpu.h = gb.cpu.c
+        0x62 => gb.cpu.h = gb.cpu.d
+        0x63 => gb.cpu.h = gb.cpu.e
+        0x65 => gb.cpu.h = gb.cpu.l
+        0x66 => gb.cpu.h = gb.read(gb.cpu.hl())
+        0x67 => gb.cpu.h = gb.cpu.a
+        0x68 => gb.cpu.l = gb.cpu.b
+        0x69 => gb.cpu.l = gb.cpu.c
+        0x6a => gb.cpu.l = gb.cpu.d
+        0x6b => gb.cpu.l = gb.cpu.e
+        0x6c => gb.cpu.l = gb.cpu.h
+        0x6e => gb.cpu.l = gb.read(gb.cpu.hl())
+        0x6f => gb.cpu.l = gb.cpu.a
+        0x70 => gb.write_hl(gb.cpu.b)
+        0x71 => gb.write_hl(gb.cpu.c)
+        0x72 => gb.write_hl(gb.cpu.d)
+        0x73 => gb.write_hl(gb.cpu.e)
+        0x74 => gb.write_hl(gb.cpu.h)
+        0x75 => gb.write_hl(gb.cpu.l)
+        0x76 => gb.halt()
+        0x77 => gb.write_hl(gb.cpu.a)
+        0x78 => gb.cpu.a = gb.cpu.b
+        0x79 => gb.cpu.a = gb.cpu.c
+        0x7a => gb.cpu.a = gb.cpu.d
+        0x7b => gb.cpu.a = gb.cpu.e
+        0x7c => gb.cpu.a = gb.cpu.h
+        0x7d => gb.cpu.a = gb.cpu.l
+        0x7e => gb.cpu.a = gb.read(gb.cpu.hl())
+        0x80 => gb.cpu.add(gb.cpu.b, 0)
+        0x81 => gb.cpu.add(gb.cpu.c, 0)
+        0x82 => gb.cpu.add(gb.cpu.d, 0)
+        0x83 => gb.cpu.add(gb.cpu.e, 0)
+        0x84 => gb.cpu.add(gb.cpu.h, 0)
+        0x85 => gb.cpu.add(gb.cpu.l, 0)
+        0x86 => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.add(x, 0)
+        }
+        0x87 => gb.cpu.add(gb.cpu.a, 0)
+        0x88 => gb.cpu.add(gb.cpu.b, gb.cpu.carry_in())
+        0x89 => gb.cpu.add(gb.cpu.c, gb.cpu.carry_in())
+        0x8a => gb.cpu.add(gb.cpu.d, gb.cpu.carry_in())
+        0x8b => gb.cpu.add(gb.cpu.e, gb.cpu.carry_in())
+        0x8c => gb.cpu.add(gb.cpu.h, gb.cpu.carry_in())
+        0x8d => gb.cpu.add(gb.cpu.l, gb.cpu.carry_in())
+        0x8e => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.add(x, gb.cpu.carry_in())
+        }
+        0x8f => gb.cpu.add(gb.cpu.a, gb.cpu.carry_in())
+        0x90 => gb.cpu.subtract(gb.cpu.b, 0)
+        0x91 => gb.cpu.subtract(gb.cpu.c, 0)
+        0x92 => gb.cpu.subtract(gb.cpu.d, 0)
+        0x93 => gb.cpu.subtract(gb.cpu.e, 0)
+        0x94 => gb.cpu.subtract(gb.cpu.h, 0)
+        0x95 => gb.cpu.subtract(gb.cpu.l, 0)
+        0x96 => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.subtract(x, 0)
+        }
+        0x97 => gb.cpu.subtract(gb.cpu.a, 0)
+        0x98 => gb.cpu.subtract(gb.cpu.b, gb.cpu.carry_in())
+        0x99 => gb.cpu.subtract(gb.cpu.c, gb.cpu.carry_in())
+        0x9a => gb.cpu.subtract(gb.cpu.d, gb.cpu.carry_in())
+        0x9b => gb.cpu.subtract(gb.cpu.e, gb.cpu.carry_in())
+        0x9c => gb.cpu.subtract(gb.cpu.h, gb.cpu.carry_in())
+        0x9d => gb.cpu.subtract(gb.cpu.l, gb.cpu.carry_in())
+        0x9e => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.subtract(x, gb.cpu.carry_in())
+        }
+        0x9f => gb.cpu.subtract(gb.cpu.a, gb.cpu.carry_in())
+        0xa0 => gb.cpu.and(gb.cpu.b)
+        0xa1 => gb.cpu.and(gb.cpu.c)
+        0xa2 => gb.cpu.and(gb.cpu.d)
+        0xa3 => gb.cpu.and(gb.cpu.e)
+        0xa4 => gb.cpu.and(gb.cpu.h)
+        0xa5 => gb.cpu.and(gb.cpu.l)
+        0xa6 => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.and(x)
+        }
+        0xa7 => gb.cpu.and(gb.cpu.a)
+        0xa8 => gb.cpu.xor(gb.cpu.b)
+        0xa9 => gb.cpu.xor(gb.cpu.c)
+        0xaa => gb.cpu.xor(gb.cpu.d)
+        0xab => gb.cpu.xor(gb.cpu.e)
+        0xac => gb.cpu.xor(gb.cpu.h)
+        0xad => gb.cpu.xor(gb.cpu.l)
+        0xae => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.xor(x)
+        }
+        0xaf => gb.cpu.xor(gb.cpu.a)
+        0xb0 => gb.cpu.or(gb.cpu.b)
+        0xb1 => gb.cpu.or(gb.cpu.c)
+        0xb2 => gb.cpu.or(gb.cpu.d)
+        0xb3 => gb.cpu.or(gb.cpu.e)
+        0xb4 => gb.cpu.or(gb.cpu.h)
+        0xb5 => gb.cpu.or(gb.cpu.l)
+        0xb6 => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.or(x)
+        }
+        0xb7 => gb.cpu.or(gb.cpu.a)
+        0xb8 => gb.cpu.compare(gb.cpu.b)
+        0xb9 => gb.cpu.compare(gb.cpu.c)
+        0xba => gb.cpu.compare(gb.cpu.d)
+        0xbb => gb.cpu.compare(gb.cpu.e)
+        0xbc => gb.cpu.compare(gb.cpu.h)
+        0xbd => gb.cpu.compare(gb.cpu.l)
+        0xbe => {
+            let x = gb.read(gb.cpu.hl())
+            gb.cpu.compare(x)
+        }
+        0xbf => gb.cpu.compare(gb.cpu.a)
+        0xc0 => gb.return_if(!gb.cpu.zero())
+        0xc1 => {
+            let word = gb.pop()
+            gb.cpu.set_bc(word)
+        }
+        0xc2 => gb.jump(!gb.cpu.zero())
+        0xc3 => gb.jump(true)
+        0xc4 => gb.call(!gb.cpu.zero())
+        0xc5 => {
+            gb.tick()
+            gb.push(gb.cpu.bc())
+        }
+        0xc6 => {
+            let x = gb.fetch()
+            gb.cpu.add(x, 0)
+        }
+        0xc7 => gb.restart(0x00)
+        0xc8 => gb.return_if(gb.cpu.zero())
+        0xc9 => gb.return_now()
+        0xca => gb.jump(gb.cpu.zero())
+        0xcb => gb.execute_bits()
+        0xcc => gb.call(gb.cpu.zero())
+        0xcd => gb.call(true)
+        0xce => {
+            let x = gb.fetch()
+            gb.cpu.add(x, gb.cpu.carry_in())
+        }
+        0xcf => gb.restart(0x08)
+        0xd0 => gb.return_if(!gb.cpu.carry())
+        0xd1 => {
+            let word = gb.pop()
+            gb.cpu.set_de(word)
+        }
+        0xd2 => gb.jump(!gb.cpu.carry())
+        0xd4 => gb.call(!gb.cpu.carry())
+        0xd5 => {
+            gb.tick()
+            gb.push(gb.cpu.de())
+        }
+        0xd6 => {
+            let x = gb.fetch()
+            gb.cpu.subtract(x, 0)
+        }
+        0xd7 => gb.restart(0x10)
+        0xd8 => gb.return_if(gb.cpu.carry())
+        0xd9 => {
+            gb.return_now()
+            gb.cpu.ime = true
+        }
+        0xda => gb.jump(gb.cpu.carry())
+        0xdc => gb.call(gb.cpu.carry())
+        0xde => {
+            let x = gb.fetch()
+            gb.cpu.subtract(x, gb.cpu.carry_in())
+        }
+        0xdf => gb.restart(0x18)
+        0xe0 => {
+            let low = gb.fetch()
+            gb.write(0xff00 | low.to_u16(), gb.cpu.a)
+        }
+        0xe1 => {
+            let word = gb.pop()
+            gb.cpu.set_hl(word)
+        }
+        0xe2 => gb.write(0xff00 | gb.cpu.c.to_u16(), gb.cpu.a)
+        0xe5 => {
+            gb.tick()
+            gb.push(gb.cpu.hl())
+        }
+        0xe6 => {
+            let x = gb.fetch()
+            gb.cpu.and(x)
+        }
+        0xe7 => gb.restart(0x20)
+        0xe8 => {
+            let sum = gb.add_sp()
+            gb.tick()
+            gb.tick()
+            gb.cpu.sp = sum
+        }
+        0xe9 => gb.cpu.pc = gb.cpu.hl()
+        0xea => {
+            let to = gb.fetch_word()
+            gb.write(to, gb.cpu.a)
+        }
+        0xee => {
+            let x = gb.fetch()
+            gb.cpu.xor(x)
+        }
+        0xef => gb.restart(0x28)
+        0xf0 => {
+            let low = gb.fetch()
+            gb.cpu.a = gb.read(0xff00 | low.to_u16())
+        }
+        0xf1 => {
+            let word = gb.pop()
+            gb.cpu.set_af(word)
+        }
+        0xf2 => gb.cpu.a = gb.read(0xff00 | gb.cpu.c.to_u16())
+        0xf3 => gb.cpu.ime = false
+        0xf5 => {
+            gb.tick()
+            gb.push(gb.cpu.af())
+        }
+        0xf6 => {
+            let x = gb.fetch()
+            gb.cpu.or(x)
+        }
+        0xf7 => gb.restart(0x30)
+        0xf8 => {
+            let sum = gb.add_sp()
+            gb.tick()
+            gb.cpu.set_hl(sum)
+        }
+        0xf9 => {
+            gb.tick()
+            gb.cpu.sp = gb.cpu.hl()
+        }
+        0xfa => {
+            let from = gb.fetch_word()
+            gb.cpu.a = gb.read(from)
+        }
+        0xfb => if !gb.cpu.ime { gb.cpu.mode = .Enabling }
+        0xfe => {
+            let x = gb.fetch()
+            gb.cpu.compare(x)
+        }
+        0xff => gb.restart(0x38)
+        // LD r, r with one register on both sides.
+        0x40 | 0x49 | 0x52 | 0x5b | 0x64 | 0x6d | 0x7f => {}
+        // Opcodes that do not exist stop the CPU until power-off: D3, DB, DD, E3, E4, EB, EC, ED, F4, FC, FD.
+        _ => {
+            gb.cpu.ime = false
+            gb.cpu.mode = .Locked
+        }
+    }
+}

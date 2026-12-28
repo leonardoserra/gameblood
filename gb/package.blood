@@ -1,0 +1,5 @@
+Package {
+    name: "gb"
+    caps: []
+    deps: [Dep { name: "chip", source: .Path { path: "../chip" }, caps: [] }]
+}

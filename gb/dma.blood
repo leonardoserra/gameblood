@@ -1,0 +1,52 @@
+namespace gb
+
+/// The OAM transfer. The CPU sees 0xFF in OAM while `active`.
+@derive(Copy, Eq)
+pub struct Dma {
+    pub source: u8
+    pub active: bool
+    pub start: u64
+    pub end: u64
+}
+
+fn Dma.booted(model: Model) -> Dma {
+    Dma { source: if model == .Color { 0 } else { 0xff }, active: false, start: NEVER, end: NEVER }
+}
+
+fn Dma.sync(mut d: Dma, mut s: chip.Sync) {
+    s.u8(mut d.source)
+    s.bool(mut d.active)
+    s.u64(mut d.start)
+    s.u64(mut d.end)
+}
+
+fn Dma.due(d: Dma) -> u64 { std.num.min(d.start, d.end) }
+
+/// The first byte moves in the second M-cycle after the write. A running transfer goes on until then.
+@overflow(wrap)
+fn Gb.write_dma(mut gb: Gb, value: u8) {
+    gb.dma.source = value
+    gb.dma.start = gb.now + 2 * gb.step
+    gb.schedule()
+}
+
+/// All 160 bytes are copied when the transfer starts. The CPU cannot see OAM before it ends.
+@overflow(wrap)
+fn Gb.dma_event(mut gb: Gb) {
+    if gb.now >= gb.dma.end {
+        gb.dma.active = false
+        gb.dma.end = NEVER
+    }
+    if gb.now >= gb.dma.start {
+        // On the monochrome bus E000-FFFF reaches the work RAM. On the Color nothing answers there.
+        let beyond = gb.dma.source >= 0xe0
+        let page = if beyond { gb.dma.source - 0x20 } else { gb.dma.source }
+        for i in 0..160u16 {
+            let byte = if beyond && gb.model == .Color { 0xff } else { gb.load((page.to_u16() << 8) | i) }
+            gb.oam[i] = byte
+        }
+        gb.dma.active = true
+        gb.dma.start = NEVER
+        gb.dma.end = gb.now + 160 * gb.step
+    }
+}

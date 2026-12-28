@@ -1,0 +1,263 @@
+namespace gb
+
+/// A 32 KiB cartridge that runs `code`. Every interrupt handler returns at once.
+fn test_rom(kind: u8, ram: u8, code: [u8]) -> Vec<u8> {
+    let rom: Vec<u8> = Vec.filled(0x8000, 0)
+    for vector in 0..5u64 { rom[0x40 + vector * 8] = 0xd9 }
+    rom[0x100] = 0xc3
+    rom[0x101] = 0x50
+    rom[0x102] = 0x01
+    rom[0x147] = kind
+    rom[0x149] = ram
+    for i in 0..code.len() { rom[0x150 + i] = code[i] }
+    rom
+}
+
+/// Timer and VBlank interrupts, an endless link transfer, OAM transfers and a counter in work RAM.
+const BUSY: [u8; 41] = [
+    0x3e, 0x05, 0xe0, 0x07, // TAC = 5
+    0x3e, 0x0d, 0xe0, 0xff, // IE = VBlank, timer, serial
+    0x21, 0x00, 0xc0, // HL = C000
+    0xfb, // EI
+    0x34, // INC (HL)
+    0x2c, // INC L
+    0x7d, // LD A, L
+    0xe0, 0x06, // TMA = A
+    0x3e, 0x81, 0xe0, 0x02, // SC = 81
+    0x3e, 0xc0, 0xe0, 0x46, // DMA = C0
+    0x76, // HALT
+    0xf0, 0x04, // A = DIV
+    0x86, // ADD A, (HL)
+    0x77, // LD (HL), A
+    0xea, 0x00, 0xa0, // (A000) = A
+    0x3e, 0x0a, 0xea, 0x00, 0x00, // RAM enable
+    0x18, 0xe4, // back to INC (HL)
+    0x00
+]
+
+fn random(mut state: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state
+}
+
+fn random_rom(kind: u8, ram: u8, size: u64, mut state: u64) -> Vec<u8> {
+    let rom: Vec<u8> = Vec.with_capacity(size)
+    for _ in 0..size {
+        let byte = random(mut state).to_u8()
+        // Opcodes that lock the CPU would end most runs within a few instructions.
+        rom.push(match byte {
+            0xd3 | 0xdb | 0xdd | 0xe3 | 0xe4 | 0xeb | 0xec | 0xed | 0xf4 | 0xfc | 0xfd => 0xe0
+            _ => byte
+        })
+    }
+    rom[0x147] = kind
+    rom[0x149] = ram
+    rom
+}
+
+fn saved(mut machine: Gb) -> Vec<u8> {
+    let s = chip.Sync.writer([])
+    machine.sync(mut s)
+    s.data
+}
+
+/// Writes random values to random registers while the program runs, so that every register that
+/// exists gets a value of its own.
+fn stir(mut machine: Gb, mut state: u64, writes: u64) {
+    for _ in 0..writes {
+        let pick = random(mut state)
+        let value = (pick >> 32).to_u8()
+        let at: u16 = match (pick >> 24) % 8 {
+            0 => (pick & 0x7fff).to_u16()
+            1 => 0xa000 | (pick & 0x1fff).to_u16()
+            2 => 0x8000 | (pick & 0x1fff).to_u16()
+            3 => 0xc000 | (pick & 0x1fff).to_u16()
+            4 => 0xfe00 | (pick & 0xff).to_u16()
+            5 => 0xff80 | (pick & 0x7f).to_u16()
+            _ => 0xff00 | (pick & 0x7f).to_u16()
+        }
+        // The value that opens cartridge RAM has to come up often.
+        machine.store(at, if at < 0x2000 && pick >> 60 < 12 { 0x0a } else { value })
+        if pick >> 60 == 15 { machine.set_keys((pick >> 40).to_u32()) }
+        if (pick >> 16) % 64 == 0 && machine.cpu.mode == .Running {
+            // A speed change on a Color cartridge, a real stop elsewhere.
+            machine.set_keys(0)
+            machine.store(0xff4d, 1)
+            machine.stop()
+        }
+        for _ in 0..(pick >> 48) % 8 { machine.step() }
+    }
+}
+
+test "a loaded state equals the original in every field and stays equal" {
+    let lcd_on: u64 = 0
+    for seed in 1..400u64 {
+        let state = seed * 0x9e37_79b9
+        let kind: u8 = match seed % 4 {
+            0 => 0x03
+            1 => 0x1b
+            _ => 0x10
+        }
+        let rom = if seed % 5 == 0 { test_rom(kind, 3, BUSY) } else { random_rom(kind, 3, 0x8000, mut state) }
+        rom[0x143] = if seed % 3 == 0 { 0 } else { 0x80 }
+        let model: Model = if seed % 2 == 0 { .Pocket } else { .Color }
+        let machine = Gb.new(rom.clone(), model)?
+        let copy = Gb.new(move rom, model)?
+        // The copy has a different past, so a field the state leaves out keeps its own value.
+        stir(mut machine, mut state, 200 + seed)
+        stir(mut copy, mut state, 300)
+        assert machine != copy
+        let r = chip.Sync.reader(saved(mut machine))
+        copy.sync(mut r)
+        assert r.ok && r.at == r.data.len()
+        // Loading marks the battery file as outdated on purpose.
+        machine.cartridge.dirty = machine.cartridge.battery
+        machine.frame_done = copy.frame_done
+        assert machine == copy
+        let same = state
+        stir(mut machine, mut state, 100)
+        stir(mut copy, mut same, 100)
+        machine.run_frame()
+        copy.run_frame()
+        assert machine == copy
+        if machine.video.phase != .Off { lcd_on += 1 }
+    }
+    assert lcd_on > 20
+}
+
+test "a loaded state marks the battery file as outdated" {
+    let machine = Gb.new(test_rom(0x1b, 3, BUSY), .Pocket)?
+    let r = chip.Sync.reader(saved(mut machine))
+    assert !machine.cartridge.dirty
+    machine.sync(mut r)
+    assert machine.cartridge.dirty
+}
+
+test "a truncated state is refused wherever it is cut" {
+    let machine = Gb.new(test_rom(0x10, 3, BUSY), .Pocket)?
+    let state = saved(mut machine)
+    for cut in [0u64, 1, 20, 100, state.len() / 2, state.len() - 1] {
+        let r = chip.Sync.reader(state[..cut].to_vec())
+        machine.sync(mut r)
+        assert !r.ok
+    }
+}
+
+test "a frame allocates nothing" {
+    let machine = Gb.new(test_rom(0x10, 3, BUSY), .Color)?
+    machine.run_frame()
+    let before = std.perf.heap_allocs()
+    for _ in 0..60u64 { machine.run_frame() }
+    assert std.perf.heap_allocs() == before
+}
+
+test "random programs never trap on any cartridge" {
+    let kinds: Vec<u8> = [0, 1, 2, 3, 5, 6, 8, 9, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e]
+    let frames: u64 = 0
+    let running: u64 = 0
+    for kind in kinds {
+        for seed in 1..25u64 {
+            let state = seed * 0x9e37_79b9 + kind.to_u64()
+            let rom = random_rom(kind, (seed % 6).to_u8(), 0x8000 << (seed % 3), mut state)
+            for model in [Model.Pocket, Model.Color] {
+                let machine = Gb.new(rom.clone(), model)?
+                for _ in 0..4u64 {
+                    machine.set_keys(random(mut state).to_u32())
+                    let start = machine.now
+                    machine.run_frame()
+                    assert machine.now > start
+                    frames += 1
+                }
+                if machine.cpu.mode == .Running { running += 1 }
+            }
+        }
+    }
+    assert frames == 19 * 24 * 2 * 4
+    // A program soon sleeps or locks the CPU by chance. Enough must keep going for this test to mean anything.
+    assert running * 3 > 19 * 24 * 2
+}
+
+test "a halted CPU sleeps through a frame in a few steps" {
+    // IE = VBlank, EI, HALT, JR to the HALT.
+    let machine = Gb.new(test_rom(0, 0, [0x3e, 0x01, 0xe0, 0xff, 0xfb, 0x76, 0x18, 0xfd]), .Pocket)?
+    machine.run_frame()
+    machine.run_frame()
+    let steps: u64 = 0
+    let end = machine.now + FRAME
+    while machine.now < end {
+        machine.step()
+        steps += 1
+    }
+    assert steps < 600
+}
+
+test "with the LCD off a frame still takes one frame of time" {
+    let machine = Gb.new(test_rom(0, 0, [0xaf, 0xe0, 0x40, 0x76]), .Pocket)?
+    machine.run_frame()
+    machine.run_frame()
+    let start = machine.now
+    machine.run_frame()
+    assert machine.now == start + FRAME
+}
+
+test "STOP freezes DIV and the timer until a selected key goes down" {
+    // LCD off, TAC = 5, JOYP selects the buttons, then STOP.
+    let code: [u8; 14] = [0xaf, 0xe0, 0x40, 0x3e, 0x05, 0xe0, 0x07, 0x3e, 0x10, 0xe0, 0x00, 0x10, 0x00, 0x18]
+    let machine = Gb.new(test_rom(0, 0, code), .Pocket)?
+    machine.requested = 0
+    while machine.cpu.mode == .Running { machine.step() }
+    let tima = machine.timer.tima
+    let stopped_at = machine.now
+    for _ in 0..3u64 { machine.run_frame() }
+    machine.set_keys(16)
+    assert machine.cpu.mode == .Stopped && machine.requested == 0
+    // DIV would not stand at 0 by chance now, nor TIMA at its old value.
+    assert ((machine.now - stopped_at) >> 9) % 256 != 0 && ((machine.now - stopped_at) >> 5) % 256 != 0
+    machine.set_keys(8)
+    assert machine.cpu.mode == .Running && machine.requested == JOYPAD_IRQ
+    assert machine.load(0xff04) == 0 && machine.load(0xff05) == tima
+    assert machine.load(0xff00) & 0xf == 0x7
+}
+
+test "a key pressed between frames wakes a halted CPU at once" {
+    // LCD off, IE = joypad, JOYP selects the buttons, HALT.
+    let machine = Gb.new(test_rom(0, 0, [0xaf, 0xe0, 0x40, 0x3e, 0x10, 0xe0, 0xff, 0xe0, 0x00, 0x76]), .Pocket)?
+    machine.run_frame()
+    assert machine.cpu.mode == .Halted
+    let pressed_at = machine.now
+    machine.set_keys(1)
+    machine.step()
+    assert machine.cpu.mode == .Running && machine.now == pressed_at
+}
+
+test "the interrupt vector is chosen before the low byte of PC lands on IF" {
+    let machine = Gb.new(test_rom(0, 0, []), .Pocket)?
+    machine.cpu.sp = 0xff11
+    machine.cpu.pc = 0x0200
+    machine.cpu.ime = true
+    machine.enabled = TIMER_IRQ
+    machine.requested = TIMER_IRQ
+    machine.step()
+    assert machine.cpu.pc == 0x50 && machine.requested == 0
+}
+
+test "an OAM transfer from beyond DFFF reads work RAM on Pocket and nothing on Color" {
+    for model in [Model.Pocket, Model.Color] {
+        let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), model)?
+        machine.store(0xde07, 0x5a)
+        machine.store(0xff46, 0xfe)
+        for _ in 0..200u64 { machine.step() }
+        assert machine.load(0xfe07) == if model == .Pocket { 0x5a } else { 0xff }
+    }
+}
+
+test "an opcode that does not exist locks the CPU but not the console" {
+    let machine = Gb.new(test_rom(0, 0, [0xfb, 0xdd]), .Pocket)?
+    machine.run_frame()
+    let frame = machine.now
+    machine.run_frame()
+    assert machine.cpu.mode == .Locked && machine.cpu.pc == 0x152
+    assert machine.now == frame + FRAME
+}

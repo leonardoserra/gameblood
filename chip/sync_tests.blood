@@ -1,0 +1,39 @@
+namespace chip
+
+test "a value written comes back when the same calls read" {
+    let flag = true
+    let a: u8 = 0x12
+    let b: u16 = 0x3456
+    let c: u64 = 0x0123_4567_89ab_cdef
+    let block: [u8; 3] = [7, 8, 9]
+    let s = Sync.writer([])
+    s.bool(mut flag)
+    s.u8(mut a)
+    s.u16(mut b)
+    s.u64(mut c)
+    s.bytes(mut block)
+    flag = false
+    a = 0
+    b = 0
+    c = 0
+    block = [0, 0, 0]
+    let r = Sync.reader(move s.data)
+    r.bool(mut flag)
+    r.u8(mut a)
+    r.u16(mut b)
+    r.u64(mut c)
+    r.bytes(mut block)
+    assert r.ok && r.at == r.data.len()
+    assert flag && a == 0x12 && b == 0x3456 && c == 0x0123_4567_89ab_cdef
+    assert block[0] == 7 && block[1] == 8 && block[2] == 9
+}
+
+test "reading past the end clears ok and leaves the value alone" {
+    let r = Sync.reader([1])
+    let word: u16 = 0xbeef
+    r.u16(mut word)
+    assert !r.ok && word == 0xbeef
+    let block: [u8; 2] = [5, 6]
+    r.bytes(mut block)
+    assert !r.ok && block[0] == 5
+}

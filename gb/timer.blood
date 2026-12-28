@@ -1,0 +1,150 @@
+namespace gb
+
+@derive(Copy, Eq)
+pub struct Timer {
+    /// Master time at which the system counter was 0. DIV is bits 8-15 of that counter.
+    pub zero_at: u64
+    pub tima: u8
+    pub tma: u8
+    pub tac: u8
+    /// System counter value up to which `tima` is exact.
+    pub counted: u64
+    /// TIMA overflowed and reads 0; at `due` it takes TMA and requests the interrupt.
+    pub reloading: bool
+    /// Time of the last reload. Writes in that same M-cycle act differently.
+    pub reloaded_at: u64
+    pub due: u64
+}
+
+fn Timer.booted(counter: u64) -> Timer {
+    Timer { zero_at: 0, tima: 0, tma: 0, tac: 0, counted: counter, reloading: false, reloaded_at: 0, due: NEVER }
+}
+
+fn Timer.sync(mut t: Timer, mut s: chip.Sync) {
+    s.u64(mut t.zero_at)
+    s.u8(mut t.tima)
+    s.u8(mut t.tma)
+    s.u8(mut t.tac)
+    s.u64(mut t.counted)
+    s.bool(mut t.reloading)
+    s.u64(mut t.reloaded_at)
+    s.u64(mut t.due)
+}
+
+/// log2 of the TIMA period in system counter ticks. TIMA counts when bit `period - 1` falls.
+priv fn Timer.period(t: Timer) -> u64 {
+    match t.tac & 3 {
+        0 => 10
+        1 => 4
+        2 => 6
+        _ => 8
+    }
+}
+
+/// The input of the falling-edge detector in front of TIMA.
+@overflow(wrap)
+fn Timer.signal(t: Timer, counter: u64) -> bool {
+    t.tac & 4 != 0 && (counter >> (t.period() - 1)) & 1 != 0
+}
+
+/// Ticks of the 4 MHz CPU clock (8 MHz at double speed) since DIV was last reset.
+@overflow(wrap)
+fn Gb.counter(gb: Gb) -> u64 {
+    (gb.now - gb.timer.zero_at) >> (gb.step >> 3)
+}
+
+/// Master time at which `counter()` will reach `count`.
+@overflow(wrap)
+fn Gb.counter_time(gb: Gb, count: u64) -> u64 {
+    gb.timer.zero_at + (count << (gb.step >> 3))
+}
+
+@overflow(wrap)
+fn Gb.tima(gb: Gb) -> u8 {
+    if gb.timer.tac & 4 == 0 { return gb.timer.tima }
+    let period = gb.timer.period()
+    gb.timer.tima + ((gb.counter() >> period) - (gb.timer.counted >> period)).to_u8()
+}
+
+priv fn Gb.count_tima(mut gb: Gb) {
+    gb.timer.tima = gb.tima()
+    gb.timer.counted = gb.counter()
+}
+
+/// Expects `count_tima` to have run in this M-cycle.
+@overflow(wrap)
+fn Gb.schedule_timer(mut gb: Gb) {
+    if !gb.timer.reloading {
+        gb.timer.due = if gb.timer.tac & 4 == 0 {
+            NEVER
+        } else {
+            let period = gb.timer.period()
+            let left: u64 = 256 - gb.timer.tima.to_u64()
+            gb.counter_time(((gb.timer.counted >> period) + left) << period)
+        }
+    }
+    gb.schedule()
+}
+
+fn Gb.timer_event(mut gb: Gb) {
+    if gb.timer.reloading {
+        gb.timer.reloading = false
+        gb.timer.reloaded_at = gb.now
+        gb.timer.tima = gb.timer.tma
+        gb.timer.counted = gb.counter()
+        gb.requested |= TIMER_IRQ
+        gb.schedule_timer()
+    } else {
+        gb.overflow_tima()
+    }
+}
+
+@overflow(wrap)
+priv fn Gb.overflow_tima(mut gb: Gb) {
+    gb.timer.tima = 0
+    gb.timer.counted = gb.counter()
+    gb.timer.reloading = true
+    gb.timer.due = gb.now + gb.step
+}
+
+/// The edge detector fires when a register write takes its input from 1 to 0.
+@overflow(wrap)
+priv fn Gb.glitch_tima(mut gb: Gb) {
+    if gb.timer.tima == 0xff { gb.overflow_tima() } else { gb.timer.tima += 1 }
+}
+
+fn Gb.write_div(mut gb: Gb) {
+    gb.count_tima()
+    let counter = gb.counter()
+    if gb.timer.signal(counter) { gb.glitch_tima() }
+    if gb.serial.signal(counter) { gb.serial_edge() }
+    gb.timer.zero_at = gb.now
+    gb.timer.counted = 0
+    gb.schedule_serial()
+    gb.schedule_timer()
+}
+
+fn Gb.write_tac(mut gb: Gb, value: u8) {
+    gb.count_tima()
+    let counter = gb.counter()
+    let before = gb.timer.signal(counter)
+    gb.timer.tac = value & 7
+    if before && !gb.timer.signal(counter) { gb.glitch_tima() }
+    gb.schedule_timer()
+}
+
+fn Gb.write_tima(mut gb: Gb, value: u8) {
+    if gb.now == gb.timer.reloaded_at { return }
+    gb.count_tima()
+    gb.timer.reloading = false
+    gb.timer.tima = value
+    gb.schedule_timer()
+}
+
+fn Gb.write_tma(mut gb: Gb, value: u8) {
+    gb.timer.tma = value
+    if gb.now == gb.timer.reloaded_at {
+        gb.timer.tima = value
+        gb.schedule_timer()
+    }
+}

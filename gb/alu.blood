@@ -1,0 +1,126 @@
+namespace gb
+
+@overflow(wrap)
+priv fn pair(high: u8, low: u8) -> u16 { (high.to_u16() << 8) | low.to_u16() }
+
+fn Cpu.af(cpu: Cpu) -> u16 { pair(cpu.a, cpu.f) }
+fn Cpu.bc(cpu: Cpu) -> u16 { pair(cpu.b, cpu.c) }
+fn Cpu.de(cpu: Cpu) -> u16 { pair(cpu.d, cpu.e) }
+fn Cpu.hl(cpu: Cpu) -> u16 { pair(cpu.h, cpu.l) }
+
+fn Cpu.set_af(mut cpu: Cpu, word: u16) {
+    cpu.a = (word >> 8).to_u8()
+    cpu.f = word.to_u8() & 0xf0
+}
+
+fn Cpu.set_bc(mut cpu: Cpu, word: u16) {
+    cpu.b = (word >> 8).to_u8()
+    cpu.c = word.to_u8()
+}
+
+fn Cpu.set_de(mut cpu: Cpu, word: u16) {
+    cpu.d = (word >> 8).to_u8()
+    cpu.e = word.to_u8()
+}
+
+fn Cpu.set_hl(mut cpu: Cpu, word: u16) {
+    cpu.h = (word >> 8).to_u8()
+    cpu.l = word.to_u8()
+}
+
+fn Cpu.zero(cpu: Cpu) -> bool { cpu.f & ZERO != 0 }
+fn Cpu.carry(cpu: Cpu) -> bool { cpu.f & CARRY != 0 }
+fn Cpu.carry_in(cpu: Cpu) -> u8 { (cpu.f >> 4) & 1 }
+
+priv fn zero_flag(x: u8) -> u8 { if x == 0 { ZERO } else { 0 } }
+
+@overflow(wrap)
+fn Cpu.add(mut cpu: Cpu, x: u8, carry_in: u8) {
+    let sum = cpu.a.to_u16() + x.to_u16() + carry_in.to_u16()
+    let result = sum.to_u8()
+    // Bit 4 of `a ^ x ^ sum` is the carry out of the low half.
+    let half = ((cpu.a ^ x ^ result) & 0x10) << 1
+    cpu.f = zero_flag(result) | half | ((sum >> 4).to_u8() & CARRY)
+    cpu.a = result
+}
+
+@overflow(wrap)
+priv fn Cpu.difference(mut cpu: Cpu, x: u8, carry_in: u8) -> u8 {
+    let sum = cpu.a.to_u16() - x.to_u16() - carry_in.to_u16()
+    let result = sum.to_u8()
+    let half = ((cpu.a ^ x ^ result) & 0x10) << 1
+    cpu.f = zero_flag(result) | SUBTRACT | half | ((sum >> 4).to_u8() & CARRY)
+    result
+}
+
+fn Cpu.subtract(mut cpu: Cpu, x: u8, carry_in: u8) { cpu.a = cpu.difference(x, carry_in) }
+
+fn Cpu.compare(mut cpu: Cpu, x: u8) { let _ = cpu.difference(x, 0) }
+
+fn Cpu.and(mut cpu: Cpu, x: u8) {
+    cpu.a &= x
+    cpu.f = zero_flag(cpu.a) | HALF
+}
+
+fn Cpu.xor(mut cpu: Cpu, x: u8) {
+    cpu.a ^= x
+    cpu.f = zero_flag(cpu.a)
+}
+
+fn Cpu.or(mut cpu: Cpu, x: u8) {
+    cpu.a |= x
+    cpu.f = zero_flag(cpu.a)
+}
+
+@overflow(wrap)
+fn Cpu.increment(mut cpu: Cpu, x: u8) -> u8 {
+    let half: u8 = if x & 0xf == 0xf { HALF } else { 0 }
+    cpu.f = (cpu.f & CARRY) | zero_flag(x + 1) | half
+    x + 1
+}
+
+@overflow(wrap)
+fn Cpu.decrement(mut cpu: Cpu, x: u8) -> u8 {
+    let half: u8 = if x & 0xf == 0 { HALF } else { 0 }
+    cpu.f = (cpu.f & CARRY) | zero_flag(x - 1) | SUBTRACT | half
+    x - 1
+}
+
+@overflow(wrap)
+fn Cpu.add_hl(mut cpu: Cpu, x: u16) {
+    let hl = cpu.hl()
+    let half: u8 = if (hl & 0xfff) + (x & 0xfff) > 0xfff { HALF } else { 0 }
+    let carry: u8 = if hl + x < hl { CARRY } else { 0 }
+    cpu.f = (cpu.f & ZERO) | half | carry
+    cpu.set_hl(hl + x)
+}
+
+/// Flags of a rotate or shift. `out` is 1 when the bit that left was set.
+@overflow(wrap)
+fn Cpu.shifted(mut cpu: Cpu, result: u8, out: u8) -> u8 {
+    cpu.f = zero_flag(result) | (out << 4)
+    result
+}
+
+@overflow(wrap)
+fn Cpu.rlc(mut cpu: Cpu, x: u8) -> u8 { cpu.shifted((x << 1) | (x >> 7), x >> 7) }
+@overflow(wrap)
+fn Cpu.rrc(mut cpu: Cpu, x: u8) -> u8 { cpu.shifted((x >> 1) | (x << 7), x & 1) }
+@overflow(wrap)
+fn Cpu.rl(mut cpu: Cpu, x: u8) -> u8 { cpu.shifted((x << 1) | cpu.carry_in(), x >> 7) }
+@overflow(wrap)
+fn Cpu.rr(mut cpu: Cpu, x: u8) -> u8 { cpu.shifted((x >> 1) | (cpu.carry_in() << 7), x & 1) }
+
+@overflow(wrap)
+fn Cpu.decimal_adjust(mut cpu: Cpu) {
+    let subtracted = cpu.f & SUBTRACT != 0
+    let correction: u8 = 0
+    let carry = cpu.carry()
+    if cpu.f & HALF != 0 || (!subtracted && cpu.a & 0xf > 9) { correction = 6 }
+    if carry || (!subtracted && cpu.a > 0x99) {
+        correction |= 0x60
+        carry = true
+    }
+    cpu.a = if subtracted { cpu.a - correction } else { cpu.a + correction }
+    cpu.f = (cpu.f & SUBTRACT) | zero_flag(cpu.a) | if carry { CARRY } else { 0 }
+}

@@ -1,0 +1,29 @@
+namespace gb
+
+@derive(Copy, Eq)
+pub struct Joypad {
+    /// Pressed keys: A, B, Select, Start, Right, Left, Up, Down from bit 0.
+    pub keys: u8
+    /// Bits 4 and 5 as last written.
+    pub select: u8
+    /// P10-P13 as last seen, to notice a line that falls.
+    pub lines: u8
+}
+
+fn Joypad.booted() -> Joypad { Joypad { keys: 0, select: 0, lines: 0xf } }
+
+fn Joypad.sync(mut j: Joypad, mut s: chip.Sync) {
+    s.u8(mut j.keys)
+    s.u8(mut j.select)
+    s.u8(mut j.lines)
+}
+
+fn Gb.update_joypad(mut gb: Gb) {
+    let pressed: u8 = 0
+    if gb.joypad.select & 0x20 == 0 { pressed |= gb.joypad.keys & 0xf }
+    if gb.joypad.select & 0x10 == 0 { pressed |= gb.joypad.keys >> 4 }
+    let lines = pressed ^ 0xf
+    if gb.joypad.lines & pressed != 0 { gb.requested |= JOYPAD_IRQ }
+    gb.joypad.lines = lines
+    if lines != 0xf && gb.cpu.mode is .Stopped { gb.leave_stop() }
+}

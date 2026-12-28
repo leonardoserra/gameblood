@@ -1,0 +1,217 @@
+namespace gb
+
+/// Master clock units in one line of 456 dots.
+priv const LINE: u64 = 912
+priv const DOT: u64 = 2
+/// Dots into a line at which drawing starts and, with nothing to slow it down, ends.
+const DRAW: u64 = 80
+const BLANK: u64 = DRAW + 172
+/// Dots into line 153 at which LY starts to read 0.
+const WRAP: u64 = 4
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Off
+    /// The first line after the LCD is switched on has no OAM scan and reports mode 0 in its place.
+    FirstScan
+    Scan
+    Draw
+    HBlank
+    VBlank
+    /// The rest of line 153, with LY at 0.
+    LastLine
+}
+
+@derive(Copy, Eq)
+pub struct Video {
+    pub lcdc: u8
+    /// The four interrupt enable bits of STAT.
+    pub stat: u8
+    pub scy: u8
+    pub scx: u8
+    pub ly: u8
+    pub lyc: u8
+    pub bgp: u8
+    pub obp0: u8
+    pub obp1: u8
+    pub wy: u8
+    pub wx: u8
+    pub phase: Phase
+    pub line: u8
+    /// Master time at which the current line began.
+    pub line_at: u64
+    /// The wire shared by all STAT interrupt sources. Only its rising edge requests the interrupt.
+    pub stat_line: bool
+    /// Interrupts requested at `request_at`.
+    pub request: u8
+    pub request_at: u64
+    pub due: u64
+}
+
+/// The monochrome boot ROM hands over 60 dots before line 0 begins.
+@overflow(wrap)
+fn Video.booted(now: u64) -> Video {
+    let line_at = now - 396 * DOT
+    Video {
+        lcdc: 0x91, stat: 0, scy: 0, scx: 0, ly: 0, lyc: 0
+        bgp: 0xfc, obp0: 0xff, obp1: 0xff, wy: 0, wx: 0
+        phase: .LastLine, line: 153, line_at, stat_line: false, request: 0, request_at: 0, due: line_at + LINE
+    }
+}
+
+fn Video.sync(mut v: Video, mut s: chip.Sync) {
+    s.u8(mut v.lcdc)
+    s.u8(mut v.stat)
+    s.u8(mut v.scy)
+    s.u8(mut v.scx)
+    s.u8(mut v.ly)
+    s.u8(mut v.lyc)
+    s.u8(mut v.bgp)
+    s.u8(mut v.obp0)
+    s.u8(mut v.obp1)
+    s.u8(mut v.wy)
+    s.u8(mut v.wx)
+    let phase: u8 = match v.phase {
+        .Off => 0
+        .FirstScan => 1
+        .Scan => 2
+        .Draw => 3
+        .HBlank => 4
+        .VBlank => 5
+        .LastLine => 6
+    }
+    s.u8(mut phase)
+    v.phase = match phase {
+        1 => .FirstScan
+        2 => .Scan
+        3 => .Draw
+        4 => .HBlank
+        5 => .VBlank
+        6 => .LastLine
+        _ => .Off
+    }
+    s.u8(mut v.line)
+    s.u64(mut v.line_at)
+    s.bool(mut v.stat_line)
+    s.u8(mut v.request)
+    s.u64(mut v.request_at)
+    s.u64(mut v.due)
+}
+
+priv fn Video.mode(v: Video) -> u8 {
+    match v.phase {
+        .Off | .FirstScan | .HBlank => 0
+        .VBlank | .LastLine => 1
+        .Scan => 2
+        .Draw => 3
+    }
+}
+
+fn Video.read_stat(v: Video) -> u8 {
+    let same: u8 = if v.ly == v.lyc { 4 } else { 0 }
+    0x80 | v.stat | same | v.mode()
+}
+
+@overflow(wrap)
+priv fn Gb.enter(mut gb: Gb, phase: Phase, until: u64) {
+    gb.video.phase = phase
+    gb.video.due = gb.video.line_at + until * DOT
+}
+
+fn Gb.video_event(mut gb: Gb) {
+    match gb.video.phase {
+        .Off => gb.video.due = NEVER
+        .FirstScan | .Scan => gb.enter(.Draw, BLANK)
+        .Draw => gb.enter(.HBlank, 456)
+        .HBlank | .LastLine => gb.begin_line()
+        .VBlank => if gb.video.line == 153 && gb.video.ly != 0 {
+            gb.video.ly = 0
+            gb.enter(.LastLine, 456)
+        } else {
+            gb.begin_line()
+        }
+    }
+    gb.update_stat_line(gb.video.stat)
+}
+
+@overflow(wrap)
+priv fn Gb.begin_line(mut gb: Gb) {
+    gb.video.line_at += LINE
+    gb.video.line = if gb.video.line >= 153 { 0 } else { gb.video.line + 1 }
+    gb.video.ly = gb.video.line
+    if gb.video.line < 144 {
+        gb.enter(.Scan, DRAW)
+    } else {
+        gb.enter(.VBlank, if gb.video.line == 153 { WRAP } else { 456 })
+        if gb.video.line == 144 {
+            gb.request_video(VBLANK_IRQ)
+            gb.frame_done = true
+        }
+    }
+}
+
+priv fn Gb.request_video(mut gb: Gb, irq: u8) {
+    if gb.video.request_at != gb.now { gb.video.request = 0 }
+    gb.video.request |= irq
+    gb.video.request_at = gb.now
+    gb.requested |= irq
+}
+
+/// `enables` are the interrupt enable bits of STAT.
+priv fn Gb.update_stat_line(mut gb: Gb, enables: u8) {
+    let source: u8 = match gb.video.phase {
+        .Off | .FirstScan | .Draw => 0
+        .HBlank => 8
+        .VBlank | .LastLine => 0x10
+        .Scan => 0x20
+    }
+    if gb.video.phase != .Off && gb.video.ly == gb.video.lyc { source |= 0x40 }
+    let high = source & enables != 0
+    if high && !gb.video.stat_line { gb.request_video(STAT_IRQ) }
+    gb.video.stat_line = high
+}
+
+/// Every write to FF40-FF4B except the OAM transfer. Events up to `now` have run, so the state is
+/// that of the dot `(now - line_at) / DOT` of the current line.
+fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
+    match register {
+        0x40 => gb.write_lcdc(value)
+        0x41 => {
+            // The monochrome chips act for one M-cycle as if every enable bit had been written.
+            if gb.model == .Pocket { gb.update_stat_line(0x78) }
+            gb.video.stat = value & 0x78
+            gb.update_stat_line(gb.video.stat)
+        }
+        0x42 => gb.video.scy = value
+        0x43 => gb.video.scx = value
+        0x45 => {
+            gb.video.lyc = value
+            gb.update_stat_line(gb.video.stat)
+        }
+        0x47 => gb.video.bgp = value
+        0x48 => gb.video.obp0 = value
+        0x49 => gb.video.obp1 = value
+        0x4a => gb.video.wy = value
+        0x4b => gb.video.wx = value
+        _ => {}
+    }
+}
+
+@overflow(wrap)
+priv fn Gb.write_lcdc(mut gb: Gb, value: u8) {
+    let changed = gb.video.lcdc ^ value
+    gb.video.lcdc = value
+    if changed & 0x80 == 0 { return }
+    gb.video.line = 0
+    gb.video.ly = 0
+    if value & 0x80 != 0 {
+        // The first line is 4 dots short.
+        gb.video.line_at = gb.now - 4 * DOT
+        gb.enter(.FirstScan, DRAW)
+    } else {
+        gb.video.phase = .Off
+        gb.video.due = NEVER
+    }
+    gb.update_stat_line(gb.video.stat)
+    gb.schedule()
+}

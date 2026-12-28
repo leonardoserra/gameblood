@@ -1,0 +1,130 @@
+namespace gb
+
+const FOOTER: u64 = 48
+priv const FIELD_MASKS: [u8; 5] = [0x3f, 0x3f, 0x1f, 0xff, 0xc1]
+
+/// The MBC3 clock, driven by emulated time.
+/// Registers: seconds, minutes, hours, day low, day high (bit 0), halt (bit 6), day carry (bit 7).
+@derive(Copy, Eq)
+pub struct Clock {
+    pub live: [u8; 5]
+    pub latched: [u8; 5]
+    /// Part of the current second that has passed, in master clock units.
+    pub fraction: u64
+    /// Master time up to which `live` and `fraction` are exact.
+    pub counted: u64
+    /// The last latch write was 0; a 1 now copies `live`.
+    pub armed: bool
+}
+
+fn Clock.new() -> Clock {
+    Clock { live: [0u8; 5], latched: [0u8; 5], fraction: 0, counted: 0, armed: false }
+}
+
+fn Clock.sync(mut c: Clock, mut s: chip.Sync) {
+    s.bytes(mut c.live)
+    s.bytes(mut c.latched)
+    s.u64(mut c.fraction)
+    s.u64(mut c.counted)
+    s.bool(mut c.armed)
+}
+
+@overflow(wrap)
+fn Clock.catch_up(mut c: Clock, now: u64) {
+    if c.live[4] & 0x40 == 0 {
+        let passed = c.fraction + (now - c.counted)
+        c.fraction = passed % SECOND
+        c.add_seconds(passed / SECOND)
+    }
+    c.counted = now
+}
+
+fn Clock.latch(mut c: Clock, value: u8, now: u64) {
+    if c.armed && value == 1 {
+        c.catch_up(now)
+        c.latched = c.live
+    }
+    c.armed = value == 0
+}
+
+/// `register` is 0-4. Writing the seconds also restarts the current second.
+fn Clock.write(mut c: Clock, register: u64, value: u8, now: u64) {
+    c.catch_up(now)
+    c.live[register] = value & FIELD_MASKS[register]
+    c.latched[register] = c.live[register]
+    if register == 0 { c.fraction = 0 }
+}
+
+@overflow(wrap)
+fn Clock.add_seconds(mut c: Clock, seconds: u64) {
+    if c.live[4] & 0x40 != 0 { return }
+    let left = seconds
+    while left > 0 {
+        let whole_minute = c.live[0] == 0
+        let whole_hour = whole_minute && c.live[1] == 0
+        if whole_hour && c.live[2] == 0 && left >= 86400 {
+            c.add_days(left / 86400)
+            left %= 86400
+        } else if whole_hour && left >= 3600 {
+            c.add_hour()
+            left -= 3600
+        } else if whole_minute && left >= 60 {
+            c.add_minute()
+            left -= 60
+        } else {
+            // A value out of range counts on to the end of its bits and wraps without a carry.
+            c.live[0] = (c.live[0] + 1) & 0x3f
+            if c.live[0] == 60 {
+                c.live[0] = 0
+                c.add_minute()
+            }
+            left -= 1
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn Clock.add_minute(mut c: Clock) {
+    c.live[1] = (c.live[1] + 1) & 0x3f
+    if c.live[1] == 60 {
+        c.live[1] = 0
+        c.add_hour()
+    }
+}
+
+@overflow(wrap)
+priv fn Clock.add_hour(mut c: Clock) {
+    c.live[2] = (c.live[2] + 1) & 0x1f
+    if c.live[2] == 24 {
+        c.live[2] = 0
+        c.add_days(1)
+    }
+}
+
+@overflow(wrap)
+priv fn Clock.add_days(mut c: Clock, days: u64) {
+    let total = c.live[3].to_u64() + ((c.live[4] & 1).to_u64() << 8) + days
+    c.live[3] = total.to_u8()
+    c.live[4] = (c.live[4] & 0xc0) | ((total >> 8) & 1).to_u8()
+    if total > 511 { c.live[4] |= 0x80 }
+}
+
+/// Live and latched registers as 32-bit words, then the time of saving as a 64-bit word.
+fn Clock.push_footer(c: Clock, mut out: Vec<u8>, unix_seconds: u64) {
+    for x in c.live { out.push_bytes([x, 0, 0, 0]) }
+    for x in c.latched { out.push_bytes([x, 0, 0, 0]) }
+    for i in 0..8u64 { out.push((unix_seconds >> (i * 8)).to_u8()) }
+}
+
+/// Returns the time of saving.
+fn Clock.load_footer(mut c: Clock, footer: [u8], now: u64) -> u64 {
+    for i in 0..5u64 {
+        c.live[i] = footer[i * 4] & FIELD_MASKS[i]
+        c.latched[i] = footer[20 + i * 4] & FIELD_MASKS[i]
+    }
+    c.fraction = 0
+    c.counted = now
+    let saved_at: u64 = 0
+    for i in 0..8u64 { saved_at |= footer[40 + i].to_u64() << (i * 8) }
+    saved_at
+}

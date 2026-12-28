@@ -1,0 +1,71 @@
+namespace chip
+
+/// Save-state codec. One field list per struct serves both directions: every method writes its
+/// argument when `saving` and overwrites it otherwise. Reading past the end clears `ok`; the
+/// values read by then are partial, so a caller that sees `ok == false` must drop the machine.
+pub struct Sync {
+    pub saving: bool
+    pub ok: bool
+    pub at: u64
+    pub data: Vec<u8>
+}
+
+/// Reuses the allocation of `data`.
+pub fn Sync.writer(move data: Vec<u8>) -> Sync {
+    data.clear()
+    Sync { saving: true, ok: true, at: 0, data }
+}
+
+pub fn Sync.reader(move data: Vec<u8>) -> Sync {
+    Sync { saving: false, ok: true, at: 0, data }
+}
+
+pub fn Sync.bool(mut s: Sync, mut x: bool) {
+    let byte: u8 = if x { 1 } else { 0 }
+    s.u8(mut byte)
+    x = byte != 0
+}
+
+pub fn Sync.u8(mut s: Sync, mut x: u8) {
+    if s.saving {
+        s.data.push(x)
+    } else if s.at < s.data.len() {
+        x = s.data[s.at]
+        s.at += 1
+    } else {
+        s.ok = false
+    }
+}
+
+pub fn Sync.u16(mut s: Sync, mut x: u16) {
+    let wide = x.to_u64()
+    s.little_endian(mut wide, 2)
+    x = wide.to_u16()
+}
+
+pub fn Sync.u64(mut s: Sync, mut x: u64) {
+    s.little_endian(mut x, 8)
+}
+
+pub fn Sync.bytes(mut s: Sync, mut x: [u8]) {
+    if s.saving {
+        s.data.push_bytes(x)
+    } else if x.len() <= s.data.len() - s.at {
+        x.copy_from(s.data[s.at..s.at + x.len()])
+        s.at += x.len()
+    } else {
+        s.ok = false
+    }
+}
+
+priv fn Sync.little_endian(mut s: Sync, mut x: u64, size: u64) {
+    if s.saving {
+        for i in 0..size { s.data.push((x >> (i * 8)).to_u8()) }
+    } else if size <= s.data.len() - s.at {
+        x = 0
+        for i in 0..size { x |= s.data[s.at + i].to_u64() << (i * 8) }
+        s.at += size
+    } else {
+        s.ok = false
+    }
+}

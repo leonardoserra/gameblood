@@ -1,0 +1,111 @@
+namespace tool
+
+const USAGE: str = """
+    tool run ROM [--frames N] [--model pocket|color]
+    tool bench ROM [--frames N] [--model pocket|color]
+    tool suite gb DIR
+
+    """
+
+@derive(Copy)
+struct Usage {}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try {
+            dispatch(args)?
+        } catch {
+            Usage {} => {
+                std.sys.Stdio.eprintln(USAGE)
+                2
+            }
+            gb.CartridgeError.TooSmall => {
+                std.sys.Stdio.eprintln("not a Game Boy ROM: it is shorter than the cartridge header")
+                1
+            }
+            gb.CartridgeError.Unsupported(chip) => {
+                std.sys.Stdio.eprintln("unsupported cartridge: $chip")
+                1
+            }
+            e => {
+                std.sys.Stdio.eprintln("${e.path}: ${e.kind}")
+                1
+            }
+        }
+    }
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, gb.CartridgeError, std.sys.IoError } {
+    if args.len() < 2 { fail Usage {} }
+    if args[0] == "suite" {
+        if args.len() != 3 || args[1] != "gb" { fail Usage {} }
+        return run_suite(args[2])?
+    }
+    let frames: u64 = 600
+    let rom = std.sys.Fs.read(args[1])?
+    let model: gb.Model = if rom.len() > 0x143 && rom[0x143] & 0x80 != 0 { .Color } else { .Pocket }
+    let i: u64 = 2
+    while i < args.len() {
+        if i + 1 == args.len() { fail Usage {} }
+        match args[i] {
+            "--frames" => frames = std.num.parse_u64(args[i + 1]) catch { _ => fail Usage {} }
+            "--model" => model = match args[i + 1] {
+                "pocket" => .Pocket
+                "color" => .Color
+                _ => fail Usage {}
+            }
+            _ => fail Usage {}
+        }
+        i += 2
+    }
+    match args[0] {
+        "run" => {
+            let run = Run.new(gb.Gb.new(move rom, model)?)
+            while run.gb.now < frames * gb.FRAME { run.step() }
+            std.sys.Stdio.write_out(run.sent)?
+        }
+        "bench" => bench(move rom, model, std.num.max(frames, 1))?
+        _ => fail Usage {}
+    }
+    0
+}
+
+/// A machine whose link port is listened to.
+struct Run {
+    gb: gb.Gb
+    sent: Vec<u8>
+    sending: bool
+}
+
+fn Run.new(move machine: gb.Gb) -> Run { Run { gb: move machine, sent: [], sending: false } }
+
+fn Run.step(mut run: Run) {
+    run.gb.step()
+    let sending = run.gb.serial.sc & 0x80 != 0
+    if sending && !run.sending { run.sent.push(run.gb.serial.sb) }
+    run.sending = sending
+}
+
+priv fn bench(move rom: Vec<u8>, model: gb.Model, frames: u64) needs { std.sys.Stdio } fails { gb.CartridgeError, std.sys.IoError } {
+    let machine = gb.Gb.new(rom.clone(), model)?
+    machine.run_frame()
+    let allocs = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for _ in 0..frames { machine.run_frame() }
+    let micros = (std.perf.now_ns() - start) / 1000 / frames
+    allocs = (std.perf.heap_allocs() - allocs) / frames
+
+    let sleeper = gb.Gb.new(move rom, model)?
+    let begin = sleeper.now
+    let halted: u64 = 0
+    while sleeper.now < begin + frames * gb.FRAME {
+        let before = sleeper.now
+        let asleep = sleeper.cpu.mode is .Halted
+        sleeper.step()
+        if asleep { halted += sleeper.now - before }
+    }
+    let share = halted * 100 / (sleeper.now - begin)
+    let digits = "${1000 + micros % 1000}"
+    std.sys.Stdio.write_out("${micros / 1000}.${digits[1..]} ms per frame, $allocs heap allocations per frame, $share% halted, $frames frames\n")?
+}

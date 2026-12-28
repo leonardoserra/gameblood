@@ -1,0 +1,232 @@
+namespace gb
+
+pub enum CartridgeError {
+    /// Shorter than the cartridge header.
+    TooSmall
+    /// The cartridge carries a chip this emulator does not know.
+    Unsupported { chip: str }
+}
+
+@derive(Copy, Eq)
+priv enum Chip {
+    None
+    Mbc1
+    /// An MBC1 wired for four 256 KiB games: only 4 bits of the first bank register reach the ROM.
+    Mbc1Multicart
+    Mbc2
+    Mbc3
+    Mbc5
+}
+
+/// What answers at A000-BFFF.
+@derive(Copy, Eq)
+priv enum Window {
+    Closed
+    Ram
+    /// MBC2: 512 half-bytes, repeated.
+    HalfBytes
+    Clock
+}
+
+@derive(Eq)
+pub struct Cartridge {
+    /// Padded with 0xFF to a power of two.
+    pub rom: Vec<u8>
+    /// A power of two in size, or empty.
+    pub ram: Vec<u8>
+    pub clock: Clock
+    pub has_clock: bool
+    pub battery: bool
+    /// Battery-backed memory changed. The owner clears it after storing `save_data`.
+    pub dirty: bool
+    priv chip: Chip
+    pub ram_enabled: bool
+    /// ROM bank register.
+    pub bank: u16
+    /// RAM bank register, or the second bank register of an MBC1.
+    pub upper: u8
+    /// MBC1 banking mode.
+    pub advanced: bool
+    // Derived from the registers by `remap`.
+    priv low: u64
+    priv high: u64
+    priv ram_base: u64
+    priv window: Window
+}
+
+fn Cartridge.new(move rom: Vec<u8>) -> Cartridge fails { CartridgeError } {
+    if rom.len() < 0x150 { fail CartridgeError.TooSmall }
+    let kind = rom[0x147]
+    let chip = match kind {
+        0x00 | 0x08 | 0x09 => Chip.None
+        0x01 | 0x02 | 0x03 => Chip.Mbc1
+        0x05 | 0x06 => Chip.Mbc2
+        0x0f | 0x10 | 0x11 | 0x12 | 0x13 => Chip.Mbc3
+        0x19 | 0x1a | 0x1b | 0x1c | 0x1d | 0x1e => Chip.Mbc5
+        _ => fail CartridgeError.Unsupported(chip_name(kind))
+    }
+    let size: u64 = 0x8000
+    while size < rom.len() { size *= 2 }
+    rom.resize_u8(size, 0xff)
+    if chip == .Mbc1 && size == 0x100000 && rom[0x104..0x134].eq(rom[0x40104..0x40134]) {
+        chip = .Mbc1Multicart
+    }
+    let ram_size: u64 = if chip == .Mbc2 { 512 } else {
+        match rom[0x149] {
+            1 => 0x800
+            2 => 0x2000
+            3 => 0x8000
+            4 => 0x20000
+            5 => 0x10000
+            _ => 0
+        }
+    }
+    let c = Cartridge {
+        rom: move rom
+        ram: Vec.filled<u8>(ram_size, 0xff)
+        clock: Clock.new()
+        has_clock: kind == 0x0f || kind == 0x10
+        battery: match kind {
+            0x03 | 0x06 | 0x09 | 0x0f | 0x10 | 0x13 | 0x1b | 0x1e => true
+            _ => false
+        }
+        dirty: false
+        chip
+        ram_enabled: false
+        bank: if chip == .Mbc5 { 1 } else { 0 }
+        upper: 0
+        advanced: false
+        low: 0
+        high: 0
+        ram_base: 0
+        window: .Closed
+    }
+    c.remap()
+    c
+}
+
+priv fn chip_name(kind: u8) -> str {
+    match kind {
+        0x0b | 0x0c | 0x0d => "MMM01"
+        0x20 => "MBC6"
+        0x22 => "MBC7"
+        0xfc => "Pocket Camera"
+        0xfd => "TAMA5"
+        0xfe => "HuC3"
+        0xff => "HuC1"
+        _ => "unknown chip 0x${std.enc.hex_str([kind])}"
+    }
+}
+
+fn Cartridge.sync(mut c: Cartridge, mut s: chip.Sync) {
+    s.bytes(mut c.ram)
+    c.clock.sync(mut s)
+    s.bool(mut c.ram_enabled)
+    s.u16(mut c.bank)
+    s.u8(mut c.upper)
+    s.bool(mut c.advanced)
+    // The stored battery file may be from another moment than the state.
+    if !s.saving { c.dirty = c.battery }
+    c.remap()
+}
+
+@overflow(wrap)
+priv fn Cartridge.remap(mut c: Cartridge) {
+    let bank = c.bank.to_u64()
+    let upper = c.upper.to_u64()
+    let low: u64 = 0
+    let high: u64 = 1
+    let ram_bank: u64 = 0
+    let window: Window = if c.ram_enabled { .Ram } else { .Closed }
+    match c.chip {
+        .None => window = .Ram
+        .Mbc1 | .Mbc1Multicart => {
+            // 0 becomes 1 before the bits that do not reach the ROM are dropped.
+            let first = std.num.max(bank, 1)
+            let second = if c.chip == .Mbc1 { upper << 5 } else { upper << 4 }
+            if c.chip == .Mbc1Multicart { first &= 0xf }
+            high = second | first
+            if c.advanced {
+                low = second
+                ram_bank = upper
+            }
+        }
+        .Mbc2 => {
+            high = std.num.max(bank, 1)
+            if c.ram_enabled { window = .HalfBytes }
+        }
+        .Mbc3 => {
+            high = std.num.max(bank, 1)
+            ram_bank = upper
+            if c.ram_enabled && upper >= 8 {
+                window = if c.has_clock && upper <= 0xc { .Clock } else { .Closed }
+            }
+        }
+        .Mbc5 => {
+            high = bank
+            ram_bank = upper
+        }
+    }
+    if window == .Ram && c.ram.len() == 0 { window = .Closed }
+    let rom_mask = c.rom.len() - 1
+    c.low = (low << 14) & rom_mask
+    c.high = (high << 14) & rom_mask
+    c.ram_base = ram_bank << 13
+    c.window = window
+}
+
+/// A write to 0000-7FFF, which reaches the chip's registers.
+@overflow(wrap)
+fn Cartridge.write_register(mut c: Cartridge, at: u16, value: u8, now: u64) {
+    let area = at >> 13
+    match c.chip {
+        .None => {}
+        .Mbc1 | .Mbc1Multicart => match area {
+            0 => c.ram_enabled = value & 0xf == 0xa
+            1 => c.bank = (value & 0x1f).to_u16()
+            2 => c.upper = value & 3
+            _ => c.advanced = value & 1 != 0
+        }
+        .Mbc2 => if area < 2 {
+            if at & 0x100 == 0 { c.ram_enabled = value & 0xf == 0xa } else { c.bank = (value & 0xf).to_u16() }
+        }
+        .Mbc3 => match area {
+            0 => c.ram_enabled = value & 0xf == 0xa
+            // Only the MBC30, which carries up to 4 MiB, has the eighth bit.
+            1 => c.bank = (value & if c.rom.len() > 0x200000 { 0xff } else { 0x7f }).to_u16()
+            2 => c.upper = value & 0xf
+            _ => if c.has_clock { c.clock.latch(value, now) }
+        }
+        .Mbc5 => match at >> 12 {
+            0 | 1 => c.ram_enabled = value & 0xf == 0xa
+            2 => c.bank = (c.bank & 0x100) | value.to_u16()
+            3 => c.bank = (c.bank & 0xff) | ((value & 1).to_u16() << 8)
+            4 | 5 => c.upper = value & 0xf
+            _ => {}
+        }
+    }
+    c.remap()
+}
+
+@overflow(wrap)
+fn Cartridge.read_ram(c: Cartridge, at: u16) -> u8 {
+    let offset = (at & 0x1fff).to_u64()
+    match c.window {
+        .Ram => c.ram[(c.ram_base | offset) & (c.ram.len() - 1)]
+        .HalfBytes => c.ram[offset & 0x1ff] | 0xf0
+        .Clock => c.clock.latched[(c.upper - 8).to_u64()]
+        .Closed => 0xff
+    }
+}
+
+@overflow(wrap)
+fn Cartridge.write_ram(mut c: Cartridge, at: u16, value: u8, now: u64) {
+    let offset = (at & 0x1fff).to_u64()
+    match c.window {
+        .Ram => c.ram[(c.ram_base | offset) & (c.ram.len() - 1)] = value
+        .HalfBytes => c.ram[offset & 0x1ff] = value & 0xf
+        .Clock => c.clock.write((c.upper - 8).to_u64(), value, now)
+        .Closed => return
+    }
+    c.dirty = c.battery
+}

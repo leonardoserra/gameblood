@@ -1,0 +1,67 @@
+namespace gb
+
+/// The link port with no partner attached: the input line floats high.
+@derive(Copy, Eq)
+pub struct Serial {
+    pub sb: u8
+    pub sc: u8
+    /// The transfer clock flips when a bit of the system counter falls; a bit moves on its falling edge.
+    pub clock: bool
+    pub bits_left: u8
+    pub due: u64
+}
+
+fn Serial.booted() -> Serial {
+    Serial { sb: 0, sc: 0, clock: false, bits_left: 0, due: NEVER }
+}
+
+fn Serial.sync(mut l: Serial, mut s: chip.Sync) {
+    s.u8(mut l.sb)
+    s.u8(mut l.sc)
+    s.bool(mut l.clock)
+    s.u8(mut l.bits_left)
+    s.u64(mut l.due)
+}
+
+/// An externally clocked transfer waits forever.
+priv fn Serial.active(l: Serial) -> bool { l.sc & 0x81 == 0x81 }
+
+/// log2 of the system counter ticks between two flips: 8192 Hz, or 262144 Hz in the fast mode.
+priv fn Serial.flip_period(l: Serial) -> u64 { if l.sc & 2 != 0 { 3 } else { 8 } }
+
+@overflow(wrap)
+fn Serial.signal(l: Serial, counter: u64) -> bool {
+    l.active() && (counter >> (l.flip_period() - 1)) & 1 != 0
+}
+
+@overflow(wrap)
+fn Gb.schedule_serial(mut gb: Gb) {
+    let period = gb.serial.flip_period()
+    gb.serial.due = if gb.serial.active() {
+        gb.counter_time(((gb.counter() >> period) + 1) << period)
+    } else {
+        NEVER
+    }
+}
+
+@overflow(wrap)
+fn Gb.serial_edge(mut gb: Gb) {
+    gb.serial.clock = !gb.serial.clock
+    if !gb.serial.clock {
+        gb.serial.sb = (gb.serial.sb << 1) | 1
+        gb.serial.bits_left -= 1
+        if gb.serial.bits_left == 0 {
+            gb.serial.sc &= 0x7f
+            gb.requested |= SERIAL_IRQ
+        }
+    }
+    gb.schedule_serial()
+}
+
+fn Gb.write_sc(mut gb: Gb, value: u8) {
+    gb.serial.sc = value & if gb.color { 0x83 } else { 0x81 }
+    gb.serial.clock = false
+    gb.serial.bits_left = 8
+    gb.schedule_serial()
+    gb.schedule()
+}

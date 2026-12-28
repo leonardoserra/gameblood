@@ -1,0 +1,147 @@
+namespace gb
+
+/// RAM and clock enabled.
+fn open_cartridge(kind: u8, ram: u8) -> Gb fails { CartridgeError } {
+    let machine = Gb.new(test_rom(kind, ram, [0x18, 0xfe]), .Pocket)?
+    machine.store(0x0000, 0x0a)
+    machine
+}
+
+fn set_clock(mut machine: Gb, registers: [u8]) {
+    for i in 0..5u8 {
+        machine.store(0x4000, 8 + i)
+        machine.store(0xa000, registers[i])
+    }
+}
+
+fn read_clock(mut machine: Gb) -> [u8; 5] {
+    machine.store(0x6000, 0)
+    machine.store(0x6000, 1)
+    let registers: [u8; 5] = [0, 0, 0, 0, 0]
+    for i in 0..5u8 {
+        machine.store(0x4000, 8 + i)
+        registers[i] = machine.load(0xa000)
+    }
+    registers
+}
+
+test "an unsupported chip is named" {
+    let error = try Gb.new(test_rom(0xfe, 0, []), .Pocket)
+    assert match error {
+        .Err(CartridgeError.Unsupported(chip)) => chip == "HuC3"
+        _ => false
+    }
+    let short = try Gb.new([1, 2, 3], .Pocket)
+    assert match short {
+        .Err(CartridgeError.TooSmall) => true
+        _ => false
+    }
+}
+
+test "a ROM of odd size is padded with 0xFF to a power of two" {
+    let rom = test_rom(0x19, 0, [])
+    rom.push(0x12)
+    let machine = Gb.new(move rom, .Pocket)?
+    assert machine.cartridge.rom.len() == 0x10000
+    machine.store(0x2000, 2)
+    assert machine.load(0x4000) == 0x12 && machine.load(0x4001) == 0xff
+}
+
+test "only a write to battery RAM makes the save dirty" {
+    let machine = open_cartridge(0x1b, 3)?
+    assert machine.load(0xa000) == 0xff && !machine.cartridge.dirty
+    machine.store(0xa000, 1)
+    assert machine.cartridge.dirty
+    let volatile = open_cartridge(0x1a, 3)?
+    volatile.store(0xa000, 1)
+    assert !volatile.cartridge.dirty
+    let out: Vec<u8> = [1]
+    volatile.save_data(mut out, 0)
+    assert out.len() == 0
+}
+
+test "battery RAM survives a save and a load" {
+    let machine = open_cartridge(0x1b, 3)?
+    machine.store(0x4000, 3)
+    machine.store(0xbfff, 0x5a)
+    let out: Vec<u8> = []
+    machine.save_data(mut out, 0)
+    assert out.len() == 0x8000 && out[0x7fff] == 0x5a
+    let other = open_cartridge(0x1b, 3)?
+    assert other.load_data(out, 0)
+    other.store(0x4000, 3)
+    assert other.load(0xbfff) == 0x5a
+    assert !other.load_data(out[1..], 0)
+}
+
+test "the clock footer holds live and latched registers and the time of saving" {
+    let machine = open_cartridge(0x10, 2)?
+    set_clock(mut machine, [58, 59, 23, 0xff, 1])
+    let _ = read_clock(mut machine)
+    machine.advance_clock(1)
+    let out: Vec<u8> = []
+    machine.save_data(mut out, 0x0102_0304_0506)
+    let footer = out[0x2000..]
+    assert footer.len() == 48
+    assert footer[0] == 59 && footer[4] == 59 && footer[8] == 23 && footer[12] == 0xff && footer[16] == 1
+    assert footer[20] == 58 && footer[1] == 0
+    assert footer[40] == 6 && footer[45] == 1 && footer[47] == 0
+
+    let other = open_cartridge(0x10, 2)?
+    assert other.load_data(out, 0x0102_0304_0506)
+    let same: Vec<u8> = []
+    other.save_data(mut same, 0x0102_0304_0506)
+    assert same.eq(out)
+    // One second later the day counter overflows and leaves its carry bit.
+    assert other.load_data(out, 0x0102_0304_0507)
+    let late = read_clock(mut other)
+    assert late[0] == 0 && late[1] == 0 && late[2] == 0 && late[3] == 0 && late[4] == 0x80
+    assert other.load_data(out[..0x2000], 0)
+}
+
+test "the clock follows emulated time and stands still when halted" {
+    let machine = open_cartridge(0x10, 2)?
+    set_clock(mut machine, [0, 0, 0, 0, 0])
+    let end = machine.now + 3 * SECOND
+    while machine.now < end { machine.run_frame() }
+    assert read_clock(mut machine)[0] == 3
+    set_clock(mut machine, [3, 0, 0, 0, 0x40])
+    machine.advance_clock(100)
+    assert read_clock(mut machine)[0] == 3
+}
+
+test "wall time far away moves the clock by days, hours, minutes and seconds" {
+    let machine = open_cartridge(0x10, 2)?
+    set_clock(mut machine, [30, 45, 22, 10, 0])
+    machine.advance_clock(400 * 86400 + 2 * 3600 + 20 * 60 + 40)
+    let now = read_clock(mut machine)
+    assert now[0] == 10 && now[1] == 6 && now[2] == 1 && now[3] == 155 && now[4] == 1
+}
+
+test "an MBC3 switches four RAM banks and reads ROM bank 0 as 1" {
+    let machine = open_cartridge(0x13, 3)?
+    for bank in 0..4u8 {
+        machine.store(0x4000, bank)
+        machine.store(0xa123, 0x40 + bank)
+    }
+    for bank in 0..4u8 {
+        machine.store(0x4000, bank)
+        assert machine.load(0xa123) == 0x40 + bank
+    }
+    assert machine.cartridge.ram[0x6123] == 0x43
+}
+
+test "only a cartridge above 2 MiB has the eighth ROM bank bit of the MBC3" {
+    for size in [0x200000u64, 0x400000] {
+        let rom = test_rom(0x13, 3, [0x18, 0xfe])
+        rom.resize_u8(size, 0)
+        for bank in 1..size >> 14 { rom[bank << 14] = bank.to_u8() }
+        let machine = Gb.new(move rom, .Pocket)?
+        machine.store(0x2000, 0)
+        assert machine.load(0x4000) == 1
+        machine.store(0x2000, 0x7f)
+        assert machine.load(0x4000) == 0x7f
+        machine.store(0x2000, 0x80)
+        assert machine.load(0x4000) == if size > 0x200000 { 0x80 } else { 1 }
+    }
+}

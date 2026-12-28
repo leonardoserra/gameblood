@@ -1,0 +1,354 @@
+namespace gb
+
+priv const ZERO: u8 = 0x80
+priv const SUBTRACT: u8 = 0x40
+priv const HALF: u8 = 0x20
+priv const CARRY: u8 = 0x10
+
+/// Master clock units.
+priv const SPEED_PAUSE: u64 = 0x20000
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Running
+    /// EI takes effect after the next instruction.
+    Enabling
+    /// HALT with an interrupt pending and IME off: the next opcode fetch does not advance PC.
+    HaltBug
+    Halted
+    Stopped
+    /// An opcode that does not exist. Only power-off helps.
+    Locked
+}
+
+@derive(Copy, Eq)
+pub struct Cpu {
+    pub f: u8
+    pub a: u8
+    pub c: u8
+    pub b: u8
+    pub e: u8
+    pub d: u8
+    pub l: u8
+    pub h: u8
+    pub sp: u16
+    pub pc: u16
+    pub ime: bool
+    pub mode: Mode
+}
+
+/// Registers as the boot ROM leaves them.
+@overflow(wrap)
+fn Cpu.booted(model: Model, color: bool, rom: Vec<u8>) -> Cpu {
+    let cpu = Cpu { f: 0x80, a: 0x11, c: 0, b: 0, e: 0x56, d: 0xff, l: 0x0d, h: 0, sp: 0xfffe, pc: 0x100, ime: false, mode: .Running }
+    if model == .Pocket {
+        cpu.a = 0xff
+        if rom[0x14d] != 0 { cpu.f |= HALF | CARRY }
+        cpu.set_bc(0x0013)
+        cpu.set_de(0x00d8)
+        cpu.set_hl(0x014d)
+    } else if !color {
+        // Leftovers of the search for a palette, which goes by the title of the publisher's own games.
+        if rom[0x14b] == 1 || (rom[0x14b] == 0x33 && rom[0x144] == '0' && rom[0x145] == '1') {
+            for x in rom[0x134..0x144] { cpu.b += x }
+        }
+        cpu.set_de(0x0008)
+        cpu.set_hl(if cpu.b == 0x43 || cpu.b == 0x58 { 0x991a } else { 0x007c })
+    }
+    cpu
+}
+
+fn Cpu.sync(mut cpu: Cpu, mut s: chip.Sync) {
+    s.u8(mut cpu.f)
+    s.u8(mut cpu.a)
+    s.u8(mut cpu.c)
+    s.u8(mut cpu.b)
+    s.u8(mut cpu.e)
+    s.u8(mut cpu.d)
+    s.u8(mut cpu.l)
+    s.u8(mut cpu.h)
+    s.u16(mut cpu.sp)
+    s.u16(mut cpu.pc)
+    s.bool(mut cpu.ime)
+    let mode: u8 = match cpu.mode {
+        .Running => 0
+        .Enabling => 1
+        .HaltBug => 2
+        .Halted => 3
+        .Stopped => 4
+        .Locked => 5
+    }
+    s.u8(mut mode)
+    cpu.mode = match mode {
+        1 => .Enabling
+        2 => .HaltBug
+        3 => .Halted
+        4 => .Stopped
+        5 => .Locked
+        _ => .Running
+    }
+}
+
+/// Runs one instruction, enters one interrupt handler, or lets a halted CPU sleep until the next event.
+@overflow(wrap)
+pub fn Gb.step(mut gb: Gb) {
+    if gb.cpu.mode != .Running { return gb.step_idle() }
+    let op = gb.fetch()
+    // Interrupts are sampled during the opcode fetch, which is then thrown away. A video request
+    // comes too late in its M-cycle for that sample, though a halted CPU still wakes on it.
+    if gb.requested & gb.enabled & 0x1f != 0 && gb.cpu.ime && !gb.only_late_requests() {
+        return gb.interrupt()
+    }
+    gb.execute(op)
+}
+
+@overflow(wrap)
+priv fn Gb.step_idle(mut gb: Gb) {
+    match gb.cpu.mode {
+        .Enabling => {
+            gb.cpu.mode = .Running
+            gb.cpu.ime = true
+            let op = gb.fetch()
+            gb.execute(op)
+        }
+        .HaltBug => {
+            gb.cpu.mode = .Running
+            let op = gb.fetch()
+            gb.cpu.pc -= 1
+            gb.execute(op)
+        }
+        .Halted => {
+            if gb.requested & gb.enabled & 0x1f != 0 {
+                gb.cpu.mode = .Running
+                gb.wake = NEVER
+                gb.schedule()
+            } else {
+                gb.sleep()
+            }
+        }
+        .Running | .Stopped | .Locked => gb.sleep()
+    }
+}
+
+/// Moves to the first M-cycle at or after the next event.
+@overflow(wrap)
+priv fn Gb.sleep(mut gb: Gb) {
+    let wait = std.num.min(gb.next - gb.now, FRAME)
+    gb.now += (wait + gb.step - 1) & ~(gb.step - 1)
+    if gb.now >= gb.next { gb.run_events() }
+}
+
+priv fn Gb.only_late_requests(gb: Gb) -> bool {
+    gb.video.request_at == gb.now && gb.requested & gb.enabled & ~gb.video.request == 0
+}
+
+fn Gb.halt(mut gb: Gb) {
+    if gb.requested & gb.enabled & 0x1f == 0 {
+        gb.cpu.mode = .Halted
+    } else if gb.cpu.ime {
+        // The handler returns to the HALT itself.
+        gb.cpu.pc = gb.cpu.pc.wrapping_sub(1)
+    } else {
+        gb.cpu.mode = .HaltBug
+    }
+}
+
+/// STOP skips its second byte unless an interrupt is pending. With a selected key held it acts as HALT.
+@overflow(wrap)
+fn Gb.stop(mut gb: Gb) {
+    let pending = gb.requested & gb.enabled & 0x1f != 0
+    if !pending { gb.cpu.pc += 1 }
+    if gb.joypad.lines != 0xf {
+        if !pending { gb.cpu.mode = .Halted }
+        return
+    }
+    if gb.speed_armed { return gb.change_speed(pending) }
+    gb.cpu.mode = .Stopped
+    gb.write_div()
+    // The system counter stands still, and with it the timer and the link port.
+    gb.timer.due = NEVER
+    gb.serial.due = NEVER
+    gb.schedule()
+}
+
+/// The CPU sleeps as in HALT while the clock settles, except when an interrupt is already pending.
+@overflow(wrap)
+priv fn Gb.change_speed(mut gb: Gb, pending: bool) {
+    gb.write_div()
+    gb.speed_armed = false
+    gb.step = 12 - gb.step
+    gb.schedule_serial()
+    gb.schedule_timer()
+    if !pending {
+        gb.cpu.mode = .Halted
+        gb.wake = gb.now + SPEED_PAUSE
+        gb.schedule()
+    }
+}
+
+fn Gb.leave_stop(mut gb: Gb) {
+    gb.cpu.mode = .Running
+    gb.timer.zero_at = gb.now
+    if gb.timer.reloading { gb.timer.due = gb.now }
+    gb.schedule_serial()
+    gb.schedule_timer()
+}
+
+@overflow(wrap)
+priv fn Gb.interrupt(mut gb: Gb) {
+    gb.cpu.ime = false
+    gb.cpu.pc -= 1
+    gb.tick()
+    gb.tick()
+    gb.cpu.sp -= 1
+    gb.write(gb.cpu.sp, (gb.cpu.pc >> 8).to_u8())
+    // The vector is chosen between the two pushes, so the first can still cancel the interrupt
+    // by overwriting IE. PC then becomes 0.
+    let enabled = gb.enabled
+    gb.cpu.sp -= 1
+    gb.tick()
+    // IF is read before the second push lands, which matters when it lands on IF.
+    let pending = gb.requested & enabled & 0x1f
+    gb.store(gb.cpu.sp, gb.cpu.pc.to_u8())
+    gb.cpu.pc = 0
+    for bit in 0..5u8 {
+        if pending & (1 << bit) != 0 {
+            gb.requested &= ~(1 << bit)
+            gb.cpu.pc = 0x40 + bit.to_u16() * 8
+            break
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn Gb.fetch(mut gb: Gb) -> u8 {
+    let at = gb.cpu.pc
+    gb.cpu.pc += 1
+    gb.read(at)
+}
+
+@overflow(wrap)
+fn Gb.fetch_word(mut gb: Gb) -> u16 {
+    let low = gb.fetch().to_u16()
+    let high = gb.fetch().to_u16()
+    (high << 8) | low
+}
+
+fn Gb.write_hl(mut gb: Gb, value: u8) { gb.write(gb.cpu.hl(), value) }
+
+@overflow(wrap)
+fn Gb.push(mut gb: Gb, word: u16) {
+    gb.cpu.sp -= 1
+    gb.write(gb.cpu.sp, (word >> 8).to_u8())
+    gb.cpu.sp -= 1
+    gb.write(gb.cpu.sp, word.to_u8())
+}
+
+@overflow(wrap)
+fn Gb.pop(mut gb: Gb) -> u16 {
+    let low = gb.read(gb.cpu.sp).to_u16()
+    gb.cpu.sp += 1
+    let high = gb.read(gb.cpu.sp).to_u16()
+    gb.cpu.sp += 1
+    (high << 8) | low
+}
+
+@overflow(wrap)
+fn Gb.jump_relative(mut gb: Gb, taken: bool) {
+    let offset = gb.fetch().to_i8().to_u16()
+    if taken {
+        gb.tick()
+        gb.cpu.pc += offset
+    }
+}
+
+fn Gb.jump(mut gb: Gb, taken: bool) {
+    let to = gb.fetch_word()
+    if taken {
+        gb.tick()
+        gb.cpu.pc = to
+    }
+}
+
+fn Gb.call(mut gb: Gb, taken: bool) {
+    let to = gb.fetch_word()
+    if taken {
+        gb.tick()
+        gb.push(gb.cpu.pc)
+        gb.cpu.pc = to
+    }
+}
+
+fn Gb.return_now(mut gb: Gb) {
+    let to = gb.pop()
+    gb.tick()
+    gb.cpu.pc = to
+}
+
+fn Gb.return_if(mut gb: Gb, taken: bool) {
+    gb.tick()
+    if taken { gb.return_now() }
+}
+
+fn Gb.restart(mut gb: Gb, to: u16) {
+    gb.tick()
+    gb.push(gb.cpu.pc)
+    gb.cpu.pc = to
+}
+
+/// SP plus a signed operand. The flags come from the unsigned addition of the low bytes.
+@overflow(wrap)
+fn Gb.add_sp(mut gb: Gb) -> u16 {
+    let offset = gb.fetch().to_i8().to_u16()
+    let sp = gb.cpu.sp
+    let half: u8 = if (sp & 0xf) + (offset & 0xf) > 0xf { HALF } else { 0 }
+    let carry: u8 = if (sp & 0xff) + (offset & 0xff) > 0xff { CARRY } else { 0 }
+    gb.cpu.f = half | carry
+    sp + offset
+}
+
+/// The CB page: bits 0-2 pick the operand, bits 3-7 the operation.
+@overflow(wrap)
+fn Gb.execute_bits(mut gb: Gb) {
+    let op = gb.fetch()
+    let x = match op & 7 {
+        0 => gb.cpu.b
+        1 => gb.cpu.c
+        2 => gb.cpu.d
+        3 => gb.cpu.e
+        4 => gb.cpu.h
+        5 => gb.cpu.l
+        6 => gb.read(gb.cpu.hl())
+        _ => gb.cpu.a
+    }
+    let bit = 1u8 << ((op >> 3) & 7)
+    let y = match op >> 6 {
+        0 => match op >> 3 {
+            0 => gb.cpu.rlc(x)
+            1 => gb.cpu.rrc(x)
+            2 => gb.cpu.rl(x)
+            3 => gb.cpu.rr(x)
+            4 => gb.cpu.shifted(x << 1, x >> 7)
+            5 => gb.cpu.shifted((x >> 1) | (x & 0x80), x & 1)
+            6 => gb.cpu.shifted((x << 4) | (x >> 4), 0)
+            _ => gb.cpu.shifted(x >> 1, x & 1)
+        }
+        1 => {
+            gb.cpu.f = (gb.cpu.f & CARRY) | HALF | zero_flag(x & bit)
+            return
+        }
+        2 => x & ~bit
+        _ => x | bit
+    }
+    match op & 7 {
+        0 => gb.cpu.b = y
+        1 => gb.cpu.c = y
+        2 => gb.cpu.d = y
+        3 => gb.cpu.e = y
+        4 => gb.cpu.h = y
+        5 => gb.cpu.l = y
+        6 => gb.write_hl(y)
+        _ => gb.cpu.a = y
+    }
+}

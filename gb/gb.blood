@@ -1,0 +1,204 @@
+namespace gb
+
+@derive(Copy, Eq)
+pub enum Model {
+    Pocket
+    Color
+}
+
+/// Master clock units (8.388608 MHz) in one frame of 154 lines of 456 dots.
+pub const FRAME: u64 = 154 * LINE
+/// Master clock units in one second.
+pub const SECOND: u64 = 8_388_608
+/// Due time of an event that is not scheduled.
+priv const NEVER: u64 = std.u64.MAX
+
+const VBLANK_IRQ: u8 = 1
+const STAT_IRQ: u8 = 2
+const TIMER_IRQ: u8 = 4
+const SERIAL_IRQ: u8 = 8
+const JOYPAD_IRQ: u8 = 16
+
+@derive(Eq)
+pub struct Gb {
+    pub model: Model
+    /// A Color console running a cartridge that asks for the Color functions.
+    pub color: bool
+    pub cpu: Cpu
+    /// Master clock. One PPU dot is 2 units.
+    pub now: u64
+    /// Earliest due time of any event.
+    pub next: u64
+    /// Master clock units in one M-cycle: 8 at normal speed, 4 at double speed.
+    pub step: u64
+    /// KEY1 bit 0: the next STOP changes the speed.
+    pub speed_armed: bool
+    /// End of the pause after a speed change.
+    pub wake: u64
+    /// Ends `run_frame` when no VBlank comes, as with the LCD off.
+    pub frame_end: u64
+    pub frame_done: bool
+    /// IF, without the unused upper bits.
+    pub requested: u8
+    /// IE.
+    pub enabled: u8
+    pub timer: Timer
+    pub serial: Serial
+    pub joypad: Joypad
+    pub dma: Dma
+    pub video: Video
+    pub cartridge: Cartridge
+    pub vram: Vec<u8>
+    pub vram_bank: u8
+    pub wram: Vec<u8>
+    /// Register WBK. Bank 0 selects bank 1.
+    pub wram_select: u8
+    pub oam: [u8; 160]
+    pub hram: [u8; 128]
+    /// FF10-FF3F.
+    pub sound: [u8; 48]
+    /// FF72-FF75, Color registers without a known purpose.
+    pub scratch: [u8; 4]
+}
+
+pub fn Gb.new(move rom: Vec<u8>, model: Model) -> Gb fails { CartridgeError } {
+    let cartridge = Cartridge.new(move rom)?
+    let color = model == .Color && cartridge.rom[0x143] & 0x80 != 0
+    // The system counter does not stand at 0 when the boot ROM hands over, and `Timer.zero_at` is 0 here.
+    let counter: u64 = if model == .Color { 0x2674 } else { 0xabc8 }
+    let now = counter * 2
+    let gb = Gb {
+        model
+        color
+        cpu: Cpu.booted(model, color, cartridge.rom)
+        now
+        next: 0
+        step: 8
+        speed_armed: false
+        wake: NEVER
+        frame_end: NEVER
+        frame_done: false
+        requested: VBLANK_IRQ
+        enabled: 0
+        timer: Timer.booted(counter)
+        serial: Serial.booted()
+        joypad: Joypad.booted()
+        dma: Dma.booted(model)
+        video: Video.booted(now)
+        cartridge: move cartridge
+        vram: Vec.filled<u8>(0x4000, 0)
+        vram_bank: 0
+        wram: Vec.filled<u8>(0x8000, 0)
+        wram_select: 0
+        oam: [0u8; 160]
+        hram: [0u8; 128]
+        sound: SOUND_BOOT
+        scratch: [0u8; 4]
+    }
+    gb.schedule()
+    gb
+}
+
+/// Runs to the start of the next VBlank, or for one frame's worth of time when none comes.
+@overflow(wrap)
+pub fn Gb.run_frame(mut gb: Gb) {
+    gb.frame_done = false
+    gb.frame_end = gb.now + FRAME
+    gb.schedule()
+    while !gb.frame_done { gb.step() }
+    gb.frame_end = NEVER
+    gb.schedule()
+}
+
+/// Bits: A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128. Higher bits are ignored.
+pub fn Gb.set_keys(mut gb: Gb, keys: u32) {
+    gb.joypad.keys = keys.to_u8()
+    gb.update_joypad()
+}
+
+/// Wall time that passed while the game was closed. It only moves the cartridge clock.
+pub fn Gb.advance_clock(mut gb: Gb, seconds: u64) {
+    gb.cartridge.clock.catch_up(gb.now)
+    gb.cartridge.clock.add_seconds(seconds)
+}
+
+/// Replaces `out` with the battery-backed memory: empty when the cartridge has no battery.
+/// `unix_seconds` stamps the clock footer, which other emulators read.
+pub fn Gb.save_data(mut gb: Gb, mut out: Vec<u8>, unix_seconds: u64) {
+    out.clear()
+    if !gb.cartridge.battery { return }
+    out.push_bytes(gb.cartridge.ram)
+    if gb.cartridge.has_clock {
+        gb.cartridge.clock.catch_up(gb.now)
+        gb.cartridge.clock.push_footer(mut out, unix_seconds)
+    }
+}
+
+/// Refuses data whose size does not fit the cartridge. The clock moves on by the time between
+/// the stamp in the file and `unix_seconds`.
+pub fn Gb.load_data(mut gb: Gb, data: [u8], unix_seconds: u64) -> bool {
+    let size = gb.cartridge.ram.len()
+    let footer = gb.cartridge.has_clock && data.len() == size + FOOTER
+    if !gb.cartridge.battery || !(footer || data.len() == size) { return false }
+    gb.cartridge.ram.clear()
+    gb.cartridge.ram.push_bytes(data[..size])
+    if footer {
+        let saved_at = gb.cartridge.clock.load_footer(data[size..], gb.now)
+        if unix_seconds > saved_at { gb.cartridge.clock.add_seconds(unix_seconds - saved_at) }
+    }
+    true
+}
+
+/// The complete state except the ROM: load it into a machine made from the same ROM and model.
+pub fn Gb.sync(mut gb: Gb, mut s: chip.Sync) {
+    gb.cpu.sync(mut s)
+    s.u64(mut gb.now)
+    s.u64(mut gb.step)
+    s.bool(mut gb.speed_armed)
+    s.u64(mut gb.wake)
+    s.u8(mut gb.requested)
+    s.u8(mut gb.enabled)
+    gb.timer.sync(mut s)
+    gb.serial.sync(mut s)
+    gb.joypad.sync(mut s)
+    gb.dma.sync(mut s)
+    gb.video.sync(mut s)
+    gb.cartridge.sync(mut s)
+    s.bytes(mut gb.vram)
+    s.u8(mut gb.vram_bank)
+    s.bytes(mut gb.wram)
+    s.u8(mut gb.wram_select)
+    s.bytes(mut gb.oam)
+    s.bytes(mut gb.hram)
+    s.bytes(mut gb.sound)
+    s.bytes(mut gb.scratch)
+    gb.schedule()
+}
+
+@inline(never)
+fn Gb.run_events(mut gb: Gb) {
+    while gb.now >= gb.next {
+        if gb.now >= gb.video.due { gb.video_event() }
+        if gb.now >= gb.timer.due { gb.timer_event() }
+        if gb.now >= gb.serial.due { gb.serial_edge() }
+        if gb.now >= gb.dma.due() { gb.dma_event() }
+        if gb.now >= gb.wake {
+            gb.wake = NEVER
+            if gb.cpu.mode == .Halted { gb.cpu.mode = .Running }
+        }
+        if gb.now >= gb.frame_end {
+            gb.frame_end = NEVER
+            gb.frame_done = true
+        }
+        gb.schedule()
+    }
+}
+
+/// Call after any change to a due time.
+fn Gb.schedule(mut gb: Gb) {
+    let next = std.num.min(gb.video.due, gb.timer.due)
+    next = std.num.min(next, gb.serial.due)
+    next = std.num.min(next, gb.dma.due())
+    next = std.num.min(next, gb.wake)
+    gb.next = std.num.min(next, gb.frame_end)
+}

@@ -1,0 +1,166 @@
+namespace gb
+
+/// Bits of FF10-FF3F that read as 1.
+priv const SOUND_UNREADABLE: [u8; 48] = [
+    0x80, 0x3f, 0x00, 0xff, 0xbf, 0xff, 0x3f, 0x00, 0xff, 0xbf, 0x7f, 0xff, 0x9f, 0xff, 0xbf, 0xff,
+    0xff, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x70, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+]
+/// FF10-FF3F as the boot ROM leaves them.
+priv const SOUND_BOOT: [u8; 48] = [
+    0x80, 0xbf, 0xf3, 0xff, 0xbf, 0xff, 0x3f, 0x00, 0xff, 0xbf, 0x7f, 0xff, 0x9f, 0xff, 0xbf, 0xff,
+    0xff, 0x00, 0x00, 0xbf, 0x77, 0xf3, 0xf1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+]
+
+/// One M-cycle.
+@inline(always)
+@overflow(wrap)
+fn Gb.tick(mut gb: Gb) {
+    gb.now += gb.step
+    if gb.now >= gb.next { gb.run_events() }
+}
+
+/// An access takes one M-cycle and happens at its end.
+@inline
+fn Gb.read(mut gb: Gb, at: u16) -> u8 {
+    gb.tick()
+    gb.load(at)
+}
+
+@inline
+fn Gb.write(mut gb: Gb, at: u16, value: u8) {
+    gb.tick()
+    gb.store(at, value)
+}
+
+/// Index into the 8 work RAM banks for C000-FFFF.
+@inline(always)
+@overflow(wrap)
+priv fn Gb.wram_index(gb: Gb, at: u16) -> u64 {
+    let bank: u64 = if at & 0x1000 == 0 { 0 } else { std.num.max(gb.wram_select, 1).to_u64() }
+    (bank << 12) | (at & 0xfff).to_u64()
+}
+
+/// What the CPU would read now. Takes no time and changes nothing.
+@inline
+@overflow(wrap)
+pub fn Gb.load(gb: Gb, at: u16) -> u8 {
+    if at < 0x8000 {
+        let bank = if at < 0x4000 { gb.cartridge.low } else { gb.cartridge.high }
+        gb.cartridge.rom[bank | (at & 0x3fff).to_u64()]
+    } else {
+        gb.load_ram(at)
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn Gb.load_ram(gb: Gb, at: u16) -> u8 {
+    match at >> 13 {
+        4 => gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()]
+        5 => gb.cartridge.read_ram(at)
+        6 => gb.wram[gb.wram_index(at)]
+        _ => if at < 0xfe00 { gb.wram[gb.wram_index(at)] } else { gb.load_high(at) }
+    }
+}
+
+@overflow(wrap)
+fn Gb.store(mut gb: Gb, at: u16, value: u8) {
+    match at >> 13 {
+        0 | 1 | 2 | 3 => gb.cartridge.write_register(at, value, gb.now)
+        4 => gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()] = value
+        5 => gb.cartridge.write_ram(at, value, gb.now)
+        6 => gb.wram[gb.wram_index(at)] = value
+        _ => if at < 0xfe00 { gb.wram[gb.wram_index(at)] = value } else { gb.store_high(at, value) }
+    }
+}
+
+@overflow(wrap)
+priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
+    let low = at.to_u8()
+    if at < 0xff00 {
+        return if gb.dma.active {
+            0xff
+        } else if low < 160 {
+            gb.oam[low]
+        } else if gb.model == .Color {
+            (low & 0xf0) | (low >> 4)
+        } else {
+            0
+        }
+    }
+    if low >= 0x80 && low != 0xff { return gb.hram[low & 0x7f] }
+    match low {
+        0x00 => 0xc0 | gb.joypad.select | gb.joypad.lines
+        0x01 => gb.serial.sb
+        0x02 => gb.serial.sc | if gb.color { 0x7c } else { 0x7e }
+        0x04 => (gb.counter() >> 8).to_u8()
+        0x05 => gb.tima()
+        0x06 => gb.timer.tma
+        0x07 => gb.timer.tac | 0xf8
+        0x0f => gb.requested | 0xe0
+        0x40 => gb.video.lcdc
+        0x41 => gb.video.read_stat()
+        0x42 => gb.video.scy
+        0x43 => gb.video.scx
+        0x44 => gb.video.ly
+        0x45 => gb.video.lyc
+        0x46 => gb.dma.source
+        0x47 => gb.video.bgp
+        0x48 => gb.video.obp0
+        0x49 => gb.video.obp1
+        0x4a => gb.video.wy
+        0x4b => gb.video.wx
+        0x4d if gb.color => 0x7e | if gb.step == 4 { 0x80 } else { 0 } | if gb.speed_armed { 1 } else { 0 }
+        0x4f if gb.model == .Color => gb.vram_bank | 0xfe
+        0x70 if gb.color => gb.wram_select | 0xf8
+        0x72 | 0x73 if gb.model == .Color => gb.scratch[low - 0x72]
+        0x74 if gb.color => gb.scratch[2]
+        0x75 if gb.model == .Color => gb.scratch[3] | 0x8f
+        0xff => gb.enabled
+        _ => {
+            let sound = low - 0x10
+            if sound < 48 { gb.sound[sound] | SOUND_UNREADABLE[sound] } else { 0xff }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn Gb.store_high(mut gb: Gb, at: u16, value: u8) {
+    let low = at.to_u8()
+    if at < 0xff00 {
+        if low < 160 && !gb.dma.active { gb.oam[low] = value }
+        return
+    }
+    if low >= 0x80 && low != 0xff {
+        gb.hram[low & 0x7f] = value
+        return
+    }
+    match low {
+        0x00 => {
+            gb.joypad.select = value & 0x30
+            gb.update_joypad()
+        }
+        0x01 => gb.serial.sb = value
+        0x02 => gb.write_sc(value)
+        0x04 => gb.write_div()
+        0x05 => gb.write_tima(value)
+        0x06 => gb.write_tma(value)
+        0x07 => gb.write_tac(value)
+        0x0f => gb.requested = value & 0x1f
+        0x46 => gb.write_dma(value)
+        0x40 | 0x41 | 0x42 | 0x43 | 0x45 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b => gb.write_video(low, value)
+        0x4d if gb.color => gb.speed_armed = value & 1 != 0
+        0x4f if gb.color => gb.vram_bank = value & 1
+        0x70 if gb.color => gb.wram_select = value & 7
+        0x72 | 0x73 if gb.model == .Color => gb.scratch[low - 0x72] = value
+        0x74 if gb.color => gb.scratch[2] = value
+        0x75 if gb.model == .Color => gb.scratch[3] = value
+        0xff => gb.enabled = value
+        _ => {
+            let sound = low - 0x10
+            if sound < 48 { gb.sound[sound] = value }
+        }
+    }
+}
