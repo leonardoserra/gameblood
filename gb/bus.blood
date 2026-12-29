@@ -46,6 +46,7 @@ priv fn Gb.wram_index(gb: Gb, at: u16) -> u64 {
 @inline
 @overflow(wrap)
 pub fn Gb.load(gb: Gb, at: u16) -> u8 {
+    if gb.dma.active && gb.on_dma_bus(at) { return gb.oam[gb.dma_index()] }
     if at < 0x8000 {
         let bank = if at < 0x4000 { gb.cartridge.low } else { gb.cartridge.high }
         gb.cartridge.rom[bank | (at & 0x3fff).to_u64()]
@@ -58,7 +59,7 @@ pub fn Gb.load(gb: Gb, at: u16) -> u8 {
 @overflow(wrap)
 priv fn Gb.load_ram(gb: Gb, at: u16) -> u8 {
     match at >> 13 {
-        4 => gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()]
+        4 => if gb.vram_readable() { gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()] } else { 0xff }
         5 => gb.cartridge.read_ram(at)
         6 => gb.wram[gb.wram_index(at)]
         _ => if at < 0xfe00 { gb.wram[gb.wram_index(at)] } else { gb.load_high(at) }
@@ -67,9 +68,13 @@ priv fn Gb.load_ram(gb: Gb, at: u16) -> u8 {
 
 @overflow(wrap)
 fn Gb.store(mut gb: Gb, at: u16, value: u8) {
+    if gb.dma.active && gb.on_dma_bus(at) { return gb.write_dma_byte(value) }
     match at >> 13 {
         0 | 1 | 2 | 3 => gb.cartridge.write_register(at, value, gb.now)
-        4 => gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()] = value
+        4 => if !gb.drawing() {
+            gb.finish_line()
+            gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()] = value
+        }
         5 => gb.cartridge.write_ram(at, value, gb.now)
         6 => gb.wram[gb.wram_index(at)] = value
         _ => if at < 0xfe00 { gb.wram[gb.wram_index(at)] = value } else { gb.store_high(at, value) }
@@ -80,7 +85,7 @@ fn Gb.store(mut gb: Gb, at: u16, value: u8) {
 priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
     let low = at.to_u8()
     if at < 0xff00 {
-        return if gb.dma.active {
+        return if !gb.oam_readable() {
             0xff
         } else if low < 160 {
             gb.oam[low]
@@ -101,7 +106,7 @@ priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
         0x07 => gb.timer.tac | 0xf8
         0x0f => gb.requested | 0xe0
         0x40 => gb.video.lcdc
-        0x41 => gb.video.read_stat()
+        0x41 => gb.read_stat()
         0x42 => gb.video.scy
         0x43 => gb.video.scx
         0x44 => gb.video.ly
@@ -114,10 +119,17 @@ priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
         0x4b => gb.video.wx
         0x4d if gb.color => 0x7e | if gb.step == 4 { 0x80 } else { 0 } | if gb.speed_armed { 1 } else { 0 }
         0x4f if gb.model == .Color => gb.vram_bank | 0xfe
+        0x55 if gb.color => gb.hdma.status()
+        0x56 if gb.color => gb.infrared | 0x3e
+        0x68 | 0x6a if gb.model == .Color => gb.video.palette_index[(low >> 1) & 1] | 0x40
+        0x69 | 0x6b if gb.color => gb.read_color(((low >> 1) & 1).to_u64())
+        0x6c if gb.color => gb.video.opri | 0xfe
         0x70 if gb.color => gb.wram_select | 0xf8
         0x72 | 0x73 if gb.model == .Color => gb.scratch[low - 0x72]
         0x74 if gb.color => gb.scratch[2]
         0x75 if gb.model == .Color => gb.scratch[3] | 0x8f
+        // PCM12 and PCM34, the levels of four silent channels.
+        0x76 | 0x77 if gb.model == .Color => 0
         0xff => gb.enabled
         _ => {
             let sound = low - 0x10
@@ -130,7 +142,7 @@ priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
 priv fn Gb.store_high(mut gb: Gb, at: u16, value: u8) {
     let low = at.to_u8()
     if at < 0xff00 {
-        if low < 160 && !gb.dma.active { gb.oam[low] = value }
+        if low < 160 && gb.oam_writable() { gb.oam[low] = value }
         return
     }
     if low >= 0x80 && low != 0xff {
@@ -153,6 +165,11 @@ priv fn Gb.store_high(mut gb: Gb, at: u16, value: u8) {
         0x40 | 0x41 | 0x42 | 0x43 | 0x45 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b => gb.write_video(low, value)
         0x4d if gb.color => gb.speed_armed = value & 1 != 0
         0x4f if gb.color => gb.vram_bank = value & 1
+        0x51 | 0x52 | 0x53 | 0x54 | 0x55 if gb.color => gb.write_hdma(low, value)
+        0x56 if gb.color => gb.infrared = value & 0xc1
+        0x68 | 0x6a if gb.color => gb.video.palette_index[(low >> 1) & 1] = value & 0xbf
+        0x69 | 0x6b if gb.color => gb.write_color(((low >> 1) & 1).to_u64(), value)
+        0x6c if gb.color => gb.video.opri = value & 1
         0x70 if gb.color => gb.wram_select = value & 7
         0x72 | 0x73 if gb.model == .Color => gb.scratch[low - 0x72] = value
         0x74 if gb.color => gb.scratch[2] = value

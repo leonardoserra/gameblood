@@ -1,0 +1,296 @@
+namespace gb
+
+pub const WIDTH: u64 = 160
+pub const HEIGHT: u64 = 144
+
+/// Dots between the start of drawing and the first pixel: two tile fetches, the first thrown away.
+priv const LEAD: u64 = 13
+/// One bit in each of 8 bytes. A line is put together 8 pixels at a time, one byte per pixel.
+priv const EACH: u64 = 0x0101_0101_0101_0101
+/// Room to the left of the first pixel in a line buffer, for tiles and objects that begin outside.
+priv const MARGIN: u64 = 8
+
+// A pixel in a line buffer: colour number in bits 0-1, palette in bits 2-4, and these.
+priv const OBJECT: u8 = 0x20
+/// Background: in front of all objects. Object: behind background colours 1-3.
+priv const PRIORITY: u8 = 0x80
+
+/// The 8 pixels of a tile row, leftmost in the lowest byte, from the two bytes of its colour bits.
+@inline(always)
+@overflow(wrap)
+priv fn tile_pixels(bits: u16, mirrored: bool) -> u64 {
+    // Each factor bit puts one bit of the byte at the top of a byte of its own.
+    let low = (((bits & 0xff).to_u64() * 0x8040_2010_0804_0201) >> 7) & EACH
+    let high = (((bits >> 8).to_u64() * 0x8040_2010_0804_0201) >> 7) & EACH
+    let pixels = low | (high << 1)
+    if mirrored { pixels.swap_bytes() } else { pixels }
+}
+
+/// 0xff in each byte whose lowest bit is set.
+@inline(always)
+@overflow(wrap)
+priv fn mask(bits: u64) -> u64 { (bits & EACH) * 0xff }
+
+/// Picks the first 10 objects that touch this line, and sorts them from front to back.
+@overflow(wrap)
+fn Gb.select_objects(mut gb: Gb) {
+    gb.video.object_count = 0
+    // The scan sees nothing while a transfer writes to OAM.
+    if gb.video.phase == .FirstScan || gb.dma.active { return }
+    let height: u8 = if gb.video.lcdc & 4 != 0 { 16 } else { 8 }
+    let count: u64 = 0
+    let entry: u64 = 0
+    while entry < 160 && count < 40 {
+        if gb.video.line + 16 - gb.oam[entry] < height {
+            let x = gb.oam[entry + 1]
+            let to = count
+            if gb.video.opri != 0 {
+                while to > 0 && gb.video.objects[to - 3] > x {
+                    for i in 0..4u64 { gb.video.objects[to + i] = gb.video.objects[to - 4 + i] }
+                    to -= 4
+                }
+            }
+            for i in 0..4u64 { gb.video.objects[to + i] = gb.oam[entry + i] }
+            count += 4
+        }
+        entry += 4
+    }
+    gb.video.object_count = (count / 4).to_u8()
+}
+
+/// WX of the window in this line, or 255 when the line has none. It begins at pixel WX - 7.
+@overflow(wrap)
+priv fn Video.window_at(v: Video) -> u64 {
+    if v.window_open { return v.window_x.to_u64() }
+    let ahead = std.num.max(v.wx, 7) - 7 >= v.drawn
+    if v.lcdc & 0x20 != 0 && v.window_armed && v.wx <= 166 && ahead { v.wx.to_u64() } else { 255 }
+}
+
+/// Settles what a write to a video register can no longer change in the line that is being drawn.
+@overflow(wrap)
+fn Gb.catch_up_line(mut gb: Gb, register: u8, value: u8) {
+    let passed = gb.video.drawing_for(gb.now)
+    let count = std.num.min(passed, WIDTH)
+    while count > 0 && gb.dots_until(count) > passed { count -= 1 }
+    let step = gb.fetch_step(register, value)
+    if step != 0 {
+        count = gb.fetched_after(count, passed, step)
+    } else if gb.model == .Pocket && count > 0 {
+        // The write still reaches the pixel that is just leaving.
+        count -= 1
+    }
+    gb.draw_to(count)
+    let window = gb.video.window_at()
+    if !gb.video.window_open && window != 255 && gb.dots_until(std.num.max(window, 7) - 7) < passed {
+        gb.video.window_open = true
+        gb.video.window_x = window.to_u8()
+    }
+}
+
+/// How many dots into the fetch of a background tile the PPU reads what this write changes. The map
+/// comes first, then the pixels. 0 for what acts on the pixels as they leave.
+priv fn Gb.fetch_step(gb: Gb, register: u8, value: u8) -> u64 {
+    let changed: u8 = match register {
+        0x40 => value ^ gb.video.lcdc
+        0x42 | 0x43 => 0x08
+        _ => 0
+    }
+    if changed & 0x10 != 0 { 4 } else if changed & 0x48 == 0 { 0 } else if gb.model == .Pocket { 2 } else { 1 }
+}
+
+/// The end of the tiles whose fetch is at least `step` dots old when `count` pixels are out. Each
+/// tile is fetched while the one before it leaves.
+@overflow(wrap)
+priv fn Gb.fetched_after(gb: Gb, count: u64, passed: u64, step: u64) -> u64 {
+    let fine = (gb.video.fine & 7).to_u64()
+    if count == 0 && !gb.video.window_open && passed + 8 + fine < gb.dots_until(0) + step { return 0 }
+    let origin = if gb.video.window_open { gb.video.window_x.to_u64() + 1 } else { 8 - fine }
+    let end = count + ((origin - count) & 7)
+    if end == 0 { end = 8 }
+    let before = std.num.max(end, 8) - 8
+    if passed + 8 >= gb.dots_until(before) + end - before + step { end += 8 }
+    std.num.min(end, WIDTH)
+}
+
+/// Bits 0-2 of SCX say how many pixels of the first tile are thrown away. Each of these pixels
+/// compares anew, so a write counts until the match, and a match that was missed comes 8 dots later.
+@overflow(wrap)
+fn Gb.change_fine(mut gb: Gb) {
+    let compared = gb.video.drawing_for(gb.now)
+    let fine = gb.video.scx & 7
+    if compared > 5 + gb.video.fine.to_u64() { return }
+    gb.video.fine = if compared > 5 + fine.to_u64() { fine + 8 } else { fine }
+}
+
+/// Dots from the start of drawing until `count` pixels are on the LCD. The window and every object
+/// that begins before that point hold the line up.
+@overflow(wrap)
+fn Gb.dots_until(gb: Gb, count: u64) -> u64 {
+    let window = gb.video.window_at()
+    let fine = gb.video.fine.to_u64()
+    let dots = LEAD + fine + count
+    if std.num.max(window, 7) < count + 7 { dots += 6 }
+    // The Color fetches objects even when they are switched off.
+    if gb.model == .Pocket && gb.video.lcdc & 2 == 0 { return dots }
+    // The first object in a tile also waits for the fetch of that tile, which is why only the one
+    // furthest left in each tile counts.
+    let waits: [u64; 64] = [0; 64]
+    for i in 0..gb.video.object_count.to_u64() {
+        let x = gb.video.objects[i * 4 + 1].to_u64()
+        if x >= count + 8 { continue }
+        dots += 6
+        let at = if x > window { x - 1 - window } else { 256 + x + fine }
+        let wait = if x == 0 { 5 } else { 5 - std.num.min(at & 7, 5) }
+        let tile = (at >> 3) & 63
+        if wait > waits[tile] {
+            dots += wait - waits[tile]
+            waits[tile] = wait
+        }
+    }
+    dots
+}
+
+/// Brings the picture up to `end` pixels of the current line, with the registers as they are.
+@overflow(wrap)
+fn Gb.draw_to(mut gb: Gb, end: u64) {
+    let from = gb.video.drawn.to_u64()
+    if end <= from { return }
+    let window = gb.video.window_at()
+    gb.video.drawn = end.to_u8()
+    let start = std.num.max(window, 7) - 7
+    if !gb.video.window_open && start >= from && start < end {
+        gb.video.window_open = true
+        gb.video.window_x = window.to_u8()
+    }
+    if !gb.draw || gb.video.hidden { return }
+
+    let row: [u8; 192] = [0u8; 192]
+    // Without the Color functions LCDC bit 0 turns background and window off.
+    if gb.color || gb.video.lcdc & 1 != 0 {
+        let split = if gb.video.window_open && gb.video.lcdc & 0x20 != 0 { std.num.max(start, from) } else { end }
+        if from < split {
+            let map: u64 = if gb.video.lcdc & 8 != 0 { 0x1c00 } else { 0x1800 }
+            // The PPU adds SCX to the place of the tile, one pixel further on the Pocket. That only
+            // shows when bits 0-2 of SCX have changed since the line began.
+            let inside = (from + gb.video.fine.to_u64()) & 7
+            let place = gb.video.scx.to_u64() + from - inside + if gb.model == .Pocket { 1 } else { 0 }
+            let column = (place & 0xf8) + inside
+            gb.draw_tiles(mut row, from, split, map, column, gb.video.line + gb.video.scy)
+        }
+        if split < end {
+            let map: u64 = if gb.video.lcdc & 0x40 != 0 { 0x1c00 } else { 0x1800 }
+            gb.draw_tiles(mut row, split, end, map, split + 7 - window, gb.video.window_line)
+        }
+    }
+    if gb.video.object_count != 0 && gb.video.lcdc & 2 != 0 { gb.draw_objects(mut row) }
+
+    let colors = gb.video.colors
+    if !gb.color {
+        for i in 0..4u64 {
+            let shift = i.to_u8() * 2
+            colors[i] = gb.video.colors[(gb.video.bgp >> shift) & 3]
+            colors[32 + i] = gb.video.colors[32 + ((gb.video.obp0 >> shift) & 3)]
+            colors[36 + i] = gb.video.colors[36 + ((gb.video.obp1 >> shift) & 3)]
+        }
+    }
+    let to = gb.video.line.to_u64() * WIDTH
+    let out = gb.frame.slice_mut(to + from, to + end)
+    let pixels = row[MARGIN + from..MARGIN + end]
+    for i in 0..end - from { out[i] = colors[pixels[i] & 63] }
+}
+
+/// Tiles of one of the two maps for pixels `from` to `end`. `column` and `line` are places in the
+/// 256x256 pixels of the map.
+@overflow(wrap)
+priv fn Gb.draw_tiles(gb: Gb, mut row: [u8], from: u64, end: u64, map: u64, column: u64, line: u8) {
+    let vram: [u8] = gb.vram
+    let cells = map + (line >> 3).to_u64() * 32
+    let tile_line = (line & 7).to_u64()
+    let to = MARGIN + from - (column & 7)
+    let cell = column >> 3
+    while to < MARGIN + end {
+        let at = cells + (cell & 31)
+        let number = vram[at].to_u64()
+        // Numbers below 128 are counted from 9000 when LCDC bit 4 is off.
+        let data = if gb.video.lcdc & 0x10 == 0 && number < 128 { 0x1000 + number * 16 } else { number * 16 }
+        if gb.color {
+            let attributes = vram[0x2000 + at]
+            data += (attributes & 8).to_u64() << 10
+            data += (if attributes & 0x40 != 0 { 7 - tile_line } else { tile_line }) * 2
+            let pixels = tile_pixels(std.bytes.load_u16_le(vram, data), attributes & 0x20 != 0)
+            let common = ((attributes & 7) << 2) | (attributes & PRIORITY)
+            std.bytes.store_u64_le_slice(mut row, to, pixels | common.to_u64() * EACH)
+        } else {
+            std.bytes.store_u64_le_slice(mut row, to, tile_pixels(std.bytes.load_u16_le(vram, data + tile_line * 2), false))
+        }
+        to += 8
+        cell += 1
+    }
+}
+
+/// Objects are first merged with each other, front to back, and only then with the background: one
+/// that hides behind the background still covers the objects behind it.
+@overflow(wrap)
+priv fn Gb.draw_objects(gb: Gb, mut row: [u8]) {
+    let vram: [u8] = gb.vram
+    let merged: [u8; 192] = [0u8; 192]
+    let height: u8 = if gb.video.lcdc & 4 != 0 { 16 } else { 8 }
+    let entry = gb.video.object_count.to_u64() * 4
+    while entry > 0 {
+        entry -= 4
+        let x = gb.video.objects[entry + 1].to_u64()
+        if x >= WIDTH + 8 { continue }
+        let attributes = gb.video.objects[entry + 3]
+        let line = (gb.video.line + 16 - gb.video.objects[entry]) & (height - 1)
+        if attributes & 0x40 != 0 { line = height - 1 - line }
+        let number = gb.video.objects[entry + 2]
+        if height == 16 { number &= 0xfe }
+        let data = number.to_u64() * 16 + line.to_u64() * 2
+        let palette = (attributes >> 4) & 1
+        if gb.color {
+            data += (attributes & 8).to_u64() << 10
+            palette = attributes & 7
+        }
+        let pixels = tile_pixels(std.bytes.load_u16_le(vram, data), attributes & 0x20 != 0)
+        let opaque = mask(pixels | (pixels >> 1))
+        let common = ((palette << 2) | OBJECT | (attributes & PRIORITY)).to_u64() * EACH
+        let behind = std.bytes.load_u64_le(merged, x)
+        std.bytes.store_u64_le_slice(mut merged, x, (behind & ~opaque) | ((pixels | common) & opaque))
+    }
+    // In Color mode, LCDC bit 0 off puts every object in front.
+    let ranked: u64 = if gb.color && gb.video.lcdc & 1 == 0 { 0 } else { EACH }
+    let at: u64 = MARGIN
+    while at < MARGIN + WIDTH {
+        let front = std.bytes.load_u64_le(merged, at)
+        if front != 0 {
+            let back = std.bytes.load_u64_le(row, at)
+            let covered = (back | (back >> 1)) & ((front | back) >> 7) & ranked
+            let shown = mask((front >> 5) & ~covered)
+            std.bytes.store_u64_le_slice(mut row, at, (front & shown) | (back & ~shown))
+        }
+        at += 8
+    }
+}
+
+/// White, as an LCD that is off.
+fn Gb.clear_frame(mut gb: Gb) {
+    let white: u16 = if gb.model == .Pocket { 0 } else { 0x7fff }
+    for i in 0..WIDTH * HEIGHT { gb.frame[i] = white }
+}
+
+/// Writes the frame as 160x144 RGBA pixels. `shades` are the colours of a Pocket, lightest first,
+/// as 0xAABBGGRR.
+@overflow(wrap)
+pub fn Gb.write_rgba(gb: Gb, shades: [u32; 4], mut out: [u8]) {
+    for i in 0..WIDTH * HEIGHT {
+        let x = gb.frame[i]
+        let rgba = if gb.model == .Pocket {
+            shades[x & 3]
+        } else {
+            let wide = x.to_u32()
+            let spread = ((wide & 0x1f) << 3) | ((wide & 0x3e0) << 6) | ((wide & 0x7c00) << 9)
+            0xff00_0000 | spread | ((spread >> 5) & 0x0007_0707)
+        }
+        std.bytes.store_u32_le_slice(mut out, i * 4, rgba)
+    }
+}

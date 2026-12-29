@@ -3,26 +3,45 @@ namespace gb
 /// Master clock units in one line of 456 dots.
 priv const LINE: u64 = 912
 priv const DOT: u64 = 2
-/// Dots into a line at which drawing starts and, with nothing to slow it down, ends.
-const DRAW: u64 = 80
-const BLANK: u64 = DRAW + 172
-/// Dots into line 153 at which LY starts to read 0.
-const WRAP: u64 = 4
+
+// Positions in a line, in dots. LY changes at dot 0.
+/// The PPU reports its new mode and compares the new LY one dot after LY changes.
+priv const SETTLED: u64 = 1
+/// The OAM scan leaves OAM alone here on Pocket, but closes video RAM for reading.
+priv const SCANNED: u64 = 77
+/// Drawing starts.
+priv const DRAW: u64 = 81
+/// In line 153, LY reads 0, stops being compared as 153, and is compared as 0.
+priv const WRAP: u64 = 3
+priv const UNMATCHED: u64 = 5
+priv const REMATCHED: u64 = 9
+
+// The interrupt sources of STAT, at the places of their enable bits.
+priv const SOURCE_BLANK: u8 = 0x08
+priv const SOURCE_VBLANK: u8 = 0x10
+priv const SOURCE_SCAN: u8 = 0x20
+priv const SOURCE_LYC: u8 = 0x40
 
 @derive(Copy, Eq)
 pub enum Phase {
     Off
     /// The first line after the LCD is switched on has no OAM scan and reports mode 0 in its place.
     FirstScan
+    /// Up to `SETTLED`: LY is new, the mode is still the old one.
+    LineStart
     Scan
     Draw
     HBlank
+    /// Up to `SETTLED` in lines 144-153.
+    VBlankStart
     VBlank
-    /// The rest of line 153, with LY at 0.
+    /// Line 153 with LY at 0: compared as 153, not compared, compared as 0.
+    Wrap
+    WrapGap
     LastLine
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Video {
     pub lcdc: u8
     /// The four interrupt enable bits of STAT.
@@ -36,26 +55,68 @@ pub struct Video {
     pub obp1: u8
     pub wy: u8
     pub wx: u8
+    /// OPRI: 1 when the object further left wins, as on Pocket, 0 when the one first in OAM wins.
+    pub opri: u8
+    /// BGPI and OBPI: colour memory address, and bit 7 to advance it after each write.
+    pub palette_index: [u8; 2]
+    /// 8 background and 8 object palettes of 4 colours. Without the Color functions BGP, OBP0 and
+    /// OBP1 pick from the first palette of the background and the first two of the objects.
+    pub colors: [u16; 64]
     pub phase: Phase
     pub line: u8
     /// Master time at which the current line began.
     pub line_at: u64
+    /// The last comparison of LY with LYC.
+    pub matched: bool
     /// The wire shared by all STAT interrupt sources. Only its rising edge requests the interrupt.
     pub stat_line: bool
-    /// Interrupts requested at `request_at`.
-    pub request: u8
-    pub request_at: u64
     pub due: u64
+    /// The LCD shows no picture in the first frame after it is switched on.
+    pub hidden: bool
+    /// Pixels of the current line that are on the LCD.
+    pub drawn: u8
+    /// SCX % 8 at the start of drawing. Later writes do not move the line within a tile.
+    pub fine: u8
+    /// LY was equal to WY earlier in this frame.
+    pub window_armed: bool
+    /// The window has begun in this line, with this WX.
+    pub window_open: bool
+    pub window_x: u8
+    /// Lines of the window shown so far in this frame.
+    pub window_line: u8
+    /// OAM entries (Y, X, tile, attributes) of the objects in this line, the one in front first.
+    pub objects: [u8; 40]
+    pub object_count: u8
 }
 
-/// The monochrome boot ROM hands over 60 dots before line 0 begins.
+/// `ahead` is the number of dots until line 0 begins.
 @overflow(wrap)
-fn Video.booted(now: u64) -> Video {
-    let line_at = now - 396 * DOT
+fn Video.booted(now: u64, ahead: u64, model: Model, color: bool) -> Video {
+    let lines = (ahead + 455) / 456
+    let line_at = now + ahead * DOT - lines * LINE
+    let last = lines == 1
+    let colors: [u16; 64] = [0x7fff; 64]
+    if !color {
+        let start: [u16; 12] = if model == .Pocket {
+            [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+        } else {
+            // What the boot ROM gives a cartridge it does not know.
+            [0x7fff, 0x1bef, 0x6180, 0, 0x7fff, 0x421f, 0x1cf2, 0, 0x7fff, 0x421f, 0x1cf2, 0]
+        }
+        for i in 0..4u64 { colors[i] = start[i] }
+        for i in 0..8u64 { colors[32 + i] = start[4 + i] }
+    }
     Video {
-        lcdc: 0x91, stat: 0, scy: 0, scx: 0, ly: 0, lyc: 0
+        lcdc: 0x91, stat: 0, scy: 0, scx: 0, ly: if last { 0 } else { (154 - lines).to_u8() }, lyc: 0
         bgp: 0xfc, obp0: 0xff, obp1: 0xff, wy: 0, wx: 0
-        phase: .LastLine, line: 153, line_at, stat_line: false, request: 0, request_at: 0, due: line_at + LINE
+        opri: if color { 0 } else { 1 }
+        palette_index: [0x88, 0x90]
+        colors
+        phase: if last { .LastLine } else { .VBlank }, line: (154 - lines).to_u8(), line_at
+        matched: last, stat_line: false, due: line_at + LINE
+        hidden: false, drawn: 0, fine: 0
+        window_armed: false, window_open: false, window_x: 0, window_line: 0
+        objects: [0u8; 40], object_count: 0
     }
 }
 
@@ -71,45 +132,111 @@ fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u8(mut v.obp1)
     s.u8(mut v.wy)
     s.u8(mut v.wx)
+    s.u8(mut v.opri)
+    s.bytes(mut v.palette_index)
+    for i in 0..64u64 { s.u16(mut v.colors[i]) }
     let phase: u8 = match v.phase {
         .Off => 0
         .FirstScan => 1
-        .Scan => 2
-        .Draw => 3
-        .HBlank => 4
-        .VBlank => 5
-        .LastLine => 6
+        .LineStart => 2
+        .Scan => 3
+        .Draw => 4
+        .HBlank => 5
+        .VBlankStart => 6
+        .VBlank => 7
+        .Wrap => 8
+        .WrapGap => 9
+        .LastLine => 10
     }
     s.u8(mut phase)
     v.phase = match phase {
         1 => .FirstScan
-        2 => .Scan
-        3 => .Draw
-        4 => .HBlank
-        5 => .VBlank
-        6 => .LastLine
+        2 => .LineStart
+        3 => .Scan
+        4 => .Draw
+        5 => .HBlank
+        6 => .VBlankStart
+        7 => .VBlank
+        8 => .Wrap
+        9 => .WrapGap
+        10 => .LastLine
         _ => .Off
     }
     s.u8(mut v.line)
     s.u64(mut v.line_at)
+    s.bool(mut v.matched)
     s.bool(mut v.stat_line)
-    s.u8(mut v.request)
-    s.u64(mut v.request_at)
     s.u64(mut v.due)
+    s.bool(mut v.hidden)
+    s.u8(mut v.drawn)
+    s.u8(mut v.fine)
+    s.bool(mut v.window_armed)
+    s.bool(mut v.window_open)
+    s.u8(mut v.window_x)
+    s.u8(mut v.window_line)
+    s.bytes(mut v.objects)
+    s.u8(mut v.object_count)
 }
 
-priv fn Video.mode(v: Video) -> u8 {
-    match v.phase {
+/// The PPU keeps video memory to itself. At normal speed it lets go one dot before HBlank begins.
+@overflow(wrap)
+fn Gb.drawing(gb: Gb) -> bool {
+    gb.video.phase == .Draw && (gb.step == 4 || gb.now + DOT < gb.video.due)
+}
+
+fn Gb.read_stat(gb: Gb) -> u8 {
+    let v = gb.video
+    let mode: u8 = match v.phase {
         .Off | .FirstScan | .HBlank => 0
-        .VBlank | .LastLine => 1
+        // The Color still reports the end of VBlank.
+        .LineStart => if v.line == 0 && gb.model == .Color { 1 } else { 0 }
+        .VBlankStart => if v.line == 144 { 0 } else { 1 }
+        .VBlank | .Wrap | .WrapGap | .LastLine => 1
         .Scan => 2
-        .Draw => 3
+        .Draw => if gb.drawing() { 3 } else { 0 }
+    }
+    let same: u8 = if v.matched && (v.compares() || v.phase == .Off) { 4 } else { 0 }
+    0x80 | v.stat | same | mode
+}
+
+/// For one dot after LY changes nothing is compared, except in line 0, where LY has been 0 for long.
+priv fn Video.compares(v: Video) -> bool {
+    match v.phase {
+        .LineStart => v.line == 0
+        .Off | .VBlankStart | .WrapGap => false
+        _ => true
     }
 }
 
-fn Video.read_stat(v: Video) -> u8 {
-    let same: u8 = if v.ly == v.lyc { 4 } else { 0 }
-    0x80 | v.stat | same | v.mode()
+@overflow(wrap)
+priv fn Video.past(v: Video, now: u64, dot: u64) -> bool { now >= v.line_at + dot * DOT }
+
+/// Dots since drawing began.
+@overflow(wrap)
+fn Video.drawing_for(v: Video, now: u64) -> u64 { (now - v.line_at) / DOT - DRAW }
+
+/// A line is drawn when its HBlank begins. A write that comes earlier must not reach that line.
+fn Gb.finish_line(mut gb: Gb) {
+    if gb.video.phase == .Draw && !gb.drawing() { gb.draw_to(WIDTH) }
+}
+
+fn Gb.vram_readable(gb: Gb) -> bool {
+    !gb.drawing() && !(gb.video.phase == .Scan && gb.model == .Pocket && gb.video.past(gb.now, SCANNED))
+}
+
+fn Gb.oam_readable(gb: Gb) -> bool {
+    match gb.video.phase {
+        .LineStart | .Scan => false
+        _ => !gb.drawing() && !gb.dma.active
+    }
+}
+
+fn Gb.oam_writable(gb: Gb) -> bool {
+    match gb.video.phase {
+        .LineStart => gb.model == .Pocket && !gb.dma.active
+        .Scan => gb.model == .Pocket && gb.video.past(gb.now, SCANNED) && !gb.dma.active
+        _ => !gb.drawing() && !gb.dma.active
+    }
 }
 
 @overflow(wrap)
@@ -121,59 +248,105 @@ priv fn Gb.enter(mut gb: Gb, phase: Phase, until: u64) {
 fn Gb.video_event(mut gb: Gb) {
     match gb.video.phase {
         .Off => gb.video.due = NEVER
-        .FirstScan | .Scan => gb.enter(.Draw, BLANK)
-        .Draw => gb.enter(.HBlank, 456)
+        .FirstScan | .Scan => gb.begin_drawing()
+        .Draw => gb.begin_hblank()
         .HBlank | .LastLine => gb.begin_line()
-        .VBlank => if gb.video.line == 153 && gb.video.ly != 0 {
+        .LineStart => {
+            if gb.video.line == 0 { gb.announce_scan() }
+            gb.enter(.Scan, DRAW)
+        }
+        .VBlankStart => {
+            if gb.video.line == 144 {
+                gb.requested |= VBLANK_IRQ
+                gb.frame_done = true
+            }
+            gb.enter(.VBlank, if gb.video.line == 153 { WRAP } else { 456 })
+        }
+        .VBlank => if gb.video.line == 153 {
             gb.video.ly = 0
-            gb.enter(.LastLine, 456)
+            gb.enter(.Wrap, UNMATCHED)
         } else {
             gb.begin_line()
         }
+        .Wrap => gb.enter(.WrapGap, REMATCHED)
+        .WrapGap => gb.enter(.LastLine, 456)
     }
     gb.update_stat_line(gb.video.stat)
 }
 
 @overflow(wrap)
 priv fn Gb.begin_line(mut gb: Gb) {
+    gb.hdma.waiting = false
     gb.video.line_at += LINE
-    gb.video.line = if gb.video.line >= 153 { 0 } else { gb.video.line + 1 }
-    gb.video.ly = gb.video.line
-    if gb.video.line < 144 {
-        gb.enter(.Scan, DRAW)
+    if gb.video.phase == .LastLine {
+        gb.video.line = 0
+        gb.video.window_armed = false
+        gb.video.window_line = 0
+        gb.video.hidden = false
     } else {
-        gb.enter(.VBlank, if gb.video.line == 153 { WRAP } else { 456 })
-        if gb.video.line == 144 {
-            gb.request_video(VBLANK_IRQ)
-            gb.frame_done = true
-        }
+        gb.video.line += 1
+    }
+    gb.video.ly = gb.video.line
+    gb.arm_window()
+    if gb.video.line == 144 { gb.announce_scan() }
+    gb.enter(if gb.video.line < 144 { .LineStart } else { .VBlankStart }, SETTLED)
+}
+
+/// The STAT wire goes up for a moment when a scan begins, and in line 144 even without a scan.
+priv fn Gb.announce_scan(mut gb: Gb) {
+    if gb.video.stat & SOURCE_SCAN != 0 && !gb.video.stat_line {
+        gb.requested |= STAT_IRQ
+        gb.video.stat_line = true
     }
 }
 
-priv fn Gb.request_video(mut gb: Gb, irq: u8) {
-    if gb.video.request_at != gb.now { gb.video.request = 0 }
-    gb.video.request |= irq
-    gb.video.request_at = gb.now
-    gb.requested |= irq
+priv fn Gb.begin_drawing(mut gb: Gb) {
+    gb.video.drawn = 0
+    gb.video.fine = gb.video.scx & 7
+    gb.select_objects()
+    gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
+}
+
+@overflow(wrap)
+priv fn Gb.begin_hblank(mut gb: Gb) {
+    gb.draw_to(WIDTH)
+    if gb.video.window_open {
+        gb.video.window_open = false
+        gb.video.window_line += 1
+    }
+    gb.enter(.HBlank, 456)
+    if gb.hdma.active { gb.request_block() }
 }
 
 /// `enables` are the interrupt enable bits of STAT.
 priv fn Gb.update_stat_line(mut gb: Gb, enables: u8) {
-    let source: u8 = match gb.video.phase {
-        .Off | .FirstScan | .Draw => 0
-        .HBlank => 8
-        .VBlank | .LastLine => 0x10
-        .Scan => 0x20
+    if gb.video.compares() {
+        gb.video.matched = gb.video.lyc == match gb.video.phase {
+            .Wrap => 153
+            _ => gb.video.ly
+        }
     }
-    if gb.video.phase != .Off && gb.video.ly == gb.video.lyc { source |= 0x40 }
+    let source: u8 = match gb.video.phase {
+        .HBlank => SOURCE_BLANK
+        .LineStart => if gb.video.line == 0 { SOURCE_VBLANK } else { SOURCE_SCAN }
+        .VBlankStart => if gb.video.line == 144 { SOURCE_BLANK } else { SOURCE_VBLANK }
+        .VBlank | .Wrap | .WrapGap | .LastLine => SOURCE_VBLANK
+        .Off | .FirstScan | .Scan | .Draw => 0
+    }
+    if gb.video.matched { source |= SOURCE_LYC }
     let high = source & enables != 0
-    if high && !gb.video.stat_line { gb.request_video(STAT_IRQ) }
+    if high && !gb.video.stat_line { gb.requested |= STAT_IRQ }
     gb.video.stat_line = high
 }
 
-/// Every write to FF40-FF4B except the OAM transfer. Events up to `now` have run, so the state is
-/// that of the dot `(now - line_at) / DOT` of the current line.
+priv fn Gb.arm_window(mut gb: Gb) {
+    if gb.video.lcdc & 0x20 != 0 && gb.video.line == gb.video.wy { gb.video.window_armed = true }
+}
+
+/// Every write to FF40-FF4B except the OAM transfer. Events up to `now` have run.
 fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
+    // The pixels already on the LCD keep the old value.
+    if gb.video.phase == .Draw { gb.catch_up_line(register, value) }
     match register {
         0x40 => gb.write_lcdc(value)
         0x41 => {
@@ -183,7 +356,10 @@ fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
             gb.update_stat_line(gb.video.stat)
         }
         0x42 => gb.video.scy = value
-        0x43 => gb.video.scx = value
+        0x43 => {
+            gb.video.scx = value
+            if gb.video.phase == .Draw { gb.change_fine() }
+        }
         0x45 => {
             gb.video.lyc = value
             gb.update_stat_line(gb.video.stat)
@@ -191,9 +367,17 @@ fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
         0x47 => gb.video.bgp = value
         0x48 => gb.video.obp0 = value
         0x49 => gb.video.obp1 = value
-        0x4a => gb.video.wy = value
+        0x4a => {
+            gb.video.wy = value
+            gb.arm_window()
+        }
         0x4b => gb.video.wx = value
         _ => {}
+    }
+    // The window or the objects may come or go, and with them the time they take.
+    if gb.video.phase == .Draw {
+        gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
+        gb.schedule()
     }
 }
 
@@ -201,17 +385,48 @@ fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
 priv fn Gb.write_lcdc(mut gb: Gb, value: u8) {
     let changed = gb.video.lcdc ^ value
     gb.video.lcdc = value
+    gb.arm_window()
     if changed & 0x80 == 0 { return }
     gb.video.line = 0
     gb.video.ly = 0
+    gb.video.window_open = false
+    gb.video.window_armed = false
+    gb.video.window_line = 0
     if value & 0x80 != 0 {
         // The first line is 4 dots short.
         gb.video.line_at = gb.now - 4 * DOT
+        gb.video.hidden = true
+        gb.arm_window()
         gb.enter(.FirstScan, DRAW)
     } else {
         gb.video.phase = .Off
         gb.video.due = NEVER
+        gb.clear_frame()
     }
     gb.update_stat_line(gb.video.stat)
     gb.schedule()
+}
+
+/// `bank` is 0 for the background and 1 for the objects.
+fn Gb.read_color(gb: Gb, bank: u64) -> u8 {
+    if gb.video.phase == .Draw { return 0xff }
+    let index = gb.video.palette_index[bank]
+    let color = gb.video.colors[bank * 32 + ((index >> 1) & 31).to_u64()]
+    if index & 1 != 0 { (color >> 8).to_u8() } else { color.to_u8() }
+}
+
+/// The address advances even when the write is lost because the PPU is drawing.
+@overflow(wrap)
+fn Gb.write_color(mut gb: Gb, bank: u64, value: u8) {
+    let index = gb.video.palette_index[bank]
+    if gb.video.phase != .Draw {
+        let at = bank * 32 + ((index >> 1) & 31).to_u64()
+        let color = gb.video.colors[at]
+        gb.video.colors[at] = if index & 1 != 0 {
+            (color & 0xff) | (value.to_u16() << 8)
+        } else {
+            (color & 0xff00) | value.to_u16()
+        }
+    }
+    if index & 0x80 != 0 { gb.video.palette_index[bank] = 0x80 | ((index + 1) & 0x3f) }
 }

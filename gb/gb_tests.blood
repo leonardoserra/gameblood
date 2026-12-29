@@ -93,6 +93,7 @@ fn stir(mut machine: Gb, mut state: u64, writes: u64) {
 
 test "a loaded state equals the original in every field and stays equal" {
     let lcd_on: u64 = 0
+    let mid_line: u64 = 0
     for seed in 1..400u64 {
         let state = seed * 0x9e37_79b9
         let kind: u8 = match seed % 4 {
@@ -105,9 +106,23 @@ test "a loaded state equals the original in every field and stays equal" {
         let model: Model = if seed % 2 == 0 { .Pocket } else { .Color }
         let machine = Gb.new(rom.clone(), model)?
         let copy = Gb.new(move rom, model)?
+        let blank = copy.frame.clone()
         // The copy has a different past, so a field the state leaves out keeps its own value.
         stir(mut machine, mut state, 200 + seed)
         stir(mut copy, mut state, 300)
+        // Half of the states are taken in the middle of a line that is partly drawn.
+        let steps: u64 = 0
+        while seed % 4 < 2 && steps < 500 && !(machine.video.phase == .Draw && machine.video.drawing_for(machine.now) > 40) {
+            machine.step()
+            steps += 1
+        }
+        // Others while a block of video RAM is about to move.
+        if seed % 4 == 3 && model == .Color { machine.store(0xff55, 0xff) }
+        while seed % 4 == 3 && steps < 500 && machine.hdma.due == NEVER {
+            machine.step()
+            steps += 1
+        }
+        if machine.video.phase == .Draw { machine.store(0xff43, random(mut state).to_u8()) }
         assert machine != copy
         let r = chip.Sync.reader(saved(mut machine))
         copy.sync(mut r)
@@ -115,16 +130,20 @@ test "a loaded state equals the original in every field and stays equal" {
         // Loading marks the battery file as outdated on purpose.
         machine.cartridge.dirty = machine.cartridge.battery
         machine.frame_done = copy.frame_done
+        // The picture is not part of the state, and the old one must not stay.
+        assert copy.frame == blank
+        copy.frame = machine.frame.clone()
         assert machine == copy
+        if machine.video.phase == .Draw && machine.video.drawn > 0 { mid_line += 1 }
         let same = state
         stir(mut machine, mut state, 100)
         stir(mut copy, mut same, 100)
-        machine.run_frame()
-        copy.run_frame()
+        machine.run_frame(true)
+        copy.run_frame(true)
         assert machine == copy
         if machine.video.phase != .Off { lcd_on += 1 }
     }
-    assert lcd_on > 20
+    assert lcd_on > 20 && mid_line > 50
 }
 
 test "a loaded state marks the battery file as outdated" {
@@ -145,12 +164,160 @@ test "a truncated state is refused wherever it is cut" {
     }
 }
 
+/// A machine with random video memory, objects, colours and scroll registers, and everything switched on.
+fn painted(model: Model, color: bool, mut state: u64) -> Gb fails { CartridgeError } {
+    let rom = test_rom(0x10, 3, BUSY)
+    rom[0x143] = if color { 0x80 } else { 0 }
+    let machine = Gb.new(move rom, model)?
+    for i in 0..0x4000u64 { machine.vram[i] = random(mut state).to_u8() }
+    for i in 0..160u64 { machine.oam[i] = random(mut state).to_u8() }
+    for i in 0..160u64 { machine.wram[i] = random(mut state).to_u8() }
+    for i in 0..64u64 { machine.video.colors[i] = if model == .Pocket { (i & 3).to_u16() } else { random(mut state).to_u16() & 0x7fff } }
+    for register in 0x42..0x4cu8 {
+        if register != 0x44 && register != 0x46 { machine.write_video(register, random(mut state).to_u8()) }
+    }
+    machine.write_video(0x4a, random(mut state).to_u8() % 100)
+    machine.write_video(0x40, random(mut state).to_u8() | 0xa2)
+    machine
+}
+
 test "a frame allocates nothing" {
-    let machine = Gb.new(test_rom(0x10, 3, BUSY), .Color)?
-    machine.run_frame()
-    let before = std.perf.heap_allocs()
-    for _ in 0..60u64 { machine.run_frame() }
-    assert std.perf.heap_allocs() == before
+    let state: u64 = 5
+    for model in [Model.Pocket, Model.Color] {
+        let machine = painted(model, model == .Color, mut state)?
+        machine.run_frame(true)
+        let before = std.perf.heap_allocs()
+        for _ in 0..60u64 { machine.run_frame(true) }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "a frame without a picture leaves the machine in the same state" {
+    for seed in 1..200u64 {
+        let state = seed * 0x9e37_79b9
+        let model: Model = if seed % 2 == 0 { .Pocket } else { .Color }
+        let machine = painted(model, seed % 4 == 1, mut state)?
+        let blind = painted(model, seed % 4 == 1, mut state)?
+        let r = chip.Sync.reader(saved(mut machine))
+        blind.sync(mut r)
+        let same = state
+        for _ in 0..6u64 {
+            machine.draw = true
+            stir(mut machine, mut state, 60)
+            machine.run_frame(true)
+            blind.draw = false
+            stir(mut blind, mut same, 60)
+            blind.run_frame(false)
+        }
+        assert saved(mut machine) == saved(mut blind)
+    }
+}
+
+test "random video memory and registers never trap" {
+    let pictures: u64 = 0
+    for seed in 1..400u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = painted(if seed % 4 == 0 { .Pocket } else { .Color }, seed % 4 != 1, mut state)?
+        for _ in 0..3u64 { machine.run_frame(true) }
+        let first = machine.frame[0]
+        for x in machine.frame {
+            if x != first {
+                pictures += 1
+                break
+            }
+        }
+        for _ in 0..4u64 {
+            stir(mut machine, mut state, 300)
+            machine.run_frame(true)
+        }
+    }
+    // The pictures must not all be blank for this test to mean anything.
+    assert pictures > 350
+}
+
+/// Shows tile 1, all colour 3, as an object at the top left, on a background of colour 1.
+fn scene(model: Model) -> Gb fails { CartridgeError } {
+    let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), model)?
+    machine.run_frame(true)
+    for i in 0..8u64 { machine.vram[i * 2] = 0xff }
+    for i in 16..32u64 { machine.vram[i] = 0xff }
+    machine.oam[0] = 16
+    machine.oam[1] = 8
+    machine.oam[2] = 1
+    machine.store(0xff47, 0xe4)
+    machine.store(0xff48, 0xe4)
+    machine.store(0xff40, 0x93)
+    machine
+}
+
+test "an object with the priority bit hides behind background colours 1 to 3" {
+    let machine = scene(.Pocket)?
+    machine.run_frame(true)
+    assert machine.frame[7] == 3 && machine.frame[8] == 1 && machine.frame[7 * WIDTH] == 3 && machine.frame[8 * WIDTH] == 1
+    machine.oam[3] = 0x80
+    machine.run_frame(true)
+    assert machine.frame[7] == 1
+}
+
+test "a hidden object still covers the objects behind it" {
+    let machine = scene(.Pocket)?
+    for i in 0..3u64 { machine.oam[4 + i] = machine.oam[i] }
+    machine.run_frame(true)
+    assert machine.frame[7] == 3
+    machine.oam[3] = 0x80
+    machine.run_frame(true)
+    assert machine.frame[7] == 1
+}
+
+test "the eleventh object of a line is not shown" {
+    let machine = scene(.Pocket)?
+    for i in 0..11u64 {
+        machine.oam[i * 4] = 16
+        machine.oam[i * 4 + 1] = (8 + i * 10).to_u8()
+        machine.oam[i * 4 + 2] = 1
+    }
+    machine.run_frame(true)
+    assert machine.frame[90] == 3 && machine.frame[100] == 1
+}
+
+test "a write during drawing changes only the pixels still to come" {
+    let machine = scene(.Pocket)?
+    machine.run_frame(true)
+    while machine.video.line != 20 || machine.video.phase != .Draw || machine.video.drawing_for(machine.now) < 80 { machine.step() }
+    machine.store(0xff47, 0xff)
+    machine.run_frame(true)
+    let row = 20 * WIDTH
+    assert machine.frame[row] == 1 && machine.frame[row + 40] == 1
+    assert machine.frame[row + 100] == 3 && machine.frame[row + 159] == 3
+}
+
+test "the first frame after the LCD is switched on is white, and so is an LCD that is off" {
+    for model in [Model.Pocket, Model.Color] {
+        let machine = scene(model)?
+        machine.run_frame(true)
+        let white: u16 = if model == .Pocket { 0 } else { 0x7fff }
+        assert machine.frame[100] != white
+        machine.store(0xff40, 0x13)
+        assert machine.frame[100] == white
+        machine.store(0xff40, 0x93)
+        machine.run_frame(true)
+        assert machine.frame[100] == white
+        machine.run_frame(true)
+        assert machine.frame[100] != white
+    }
+}
+
+test "RGBA pixels take the given shades on Pocket and widen 5 bits to 8 on Color" {
+    let shades: [u32; 4] = [0xff11_1111, 0xff22_2222, 0xff33_3333, 0xff44_4444]
+    let out: Vec<u8> = Vec.filled(WIDTH * HEIGHT * 4, 0)
+    let machine = scene(.Pocket)?
+    machine.frame[1] = 2
+    machine.write_rgba(shades, mut out)
+    assert out[4] == 0x33 && out[7] == 0xff
+    machine = scene(.Color)?
+    machine.frame[1] = 0x7c00 | (16 << 5) | 1
+    machine.write_rgba(shades, mut out)
+    assert out[4] == 8 && out[5] == 132 && out[6] == 255 && out[7] == 255
 }
 
 test "random programs never trap on any cartridge" {
@@ -163,13 +330,13 @@ test "random programs never trap on any cartridge" {
             let rom = random_rom(kind, (seed % 6).to_u8(), 0x8000 << (seed % 3), mut state)
             for model in [Model.Pocket, Model.Color] {
                 let machine = Gb.new(rom.clone(), model)?
+                let start = machine.now
                 for _ in 0..4u64 {
                     machine.set_keys(random(mut state).to_u32())
-                    let start = machine.now
-                    machine.run_frame()
-                    assert machine.now > start
+                    machine.run_frame(true)
                     frames += 1
                 }
+                assert machine.now > start + FRAME
                 if machine.cpu.mode == .Running { running += 1 }
             }
         }
@@ -182,23 +349,24 @@ test "random programs never trap on any cartridge" {
 test "a halted CPU sleeps through a frame in a few steps" {
     // IE = VBlank, EI, HALT, JR to the HALT.
     let machine = Gb.new(test_rom(0, 0, [0x3e, 0x01, 0xe0, 0xff, 0xfb, 0x76, 0x18, 0xfd]), .Pocket)?
-    machine.run_frame()
-    machine.run_frame()
+    machine.run_frame(true)
+    machine.run_frame(true)
     let steps: u64 = 0
     let end = machine.now + FRAME
     while machine.now < end {
         machine.step()
         steps += 1
     }
-    assert steps < 600
+    // 4 in each line that is drawn, and a few more.
+    assert steps < 620
 }
 
 test "with the LCD off a frame still takes one frame of time" {
     let machine = Gb.new(test_rom(0, 0, [0xaf, 0xe0, 0x40, 0x76]), .Pocket)?
-    machine.run_frame()
-    machine.run_frame()
+    machine.run_frame(true)
+    machine.run_frame(true)
     let start = machine.now
-    machine.run_frame()
+    machine.run_frame(true)
     assert machine.now == start + FRAME
 }
 
@@ -210,7 +378,7 @@ test "STOP freezes DIV and the timer until a selected key goes down" {
     while machine.cpu.mode == .Running { machine.step() }
     let tima = machine.timer.tima
     let stopped_at = machine.now
-    for _ in 0..3u64 { machine.run_frame() }
+    for _ in 0..3u64 { machine.run_frame(true) }
     machine.set_keys(16)
     assert machine.cpu.mode == .Stopped && machine.requested == 0
     // DIV would not stand at 0 by chance now, nor TIMA at its old value.
@@ -224,7 +392,7 @@ test "STOP freezes DIV and the timer until a selected key goes down" {
 test "a key pressed between frames wakes a halted CPU at once" {
     // LCD off, IE = joypad, JOYP selects the buttons, HALT.
     let machine = Gb.new(test_rom(0, 0, [0xaf, 0xe0, 0x40, 0x3e, 0x10, 0xe0, 0xff, 0xe0, 0x00, 0x76]), .Pocket)?
-    machine.run_frame()
+    machine.run_frame(true)
     assert machine.cpu.mode == .Halted
     let pressed_at = machine.now
     machine.set_keys(1)
@@ -246,6 +414,7 @@ test "the interrupt vector is chosen before the low byte of PC lands on IF" {
 test "an OAM transfer from beyond DFFF reads work RAM on Pocket and nothing on Color" {
     for model in [Model.Pocket, Model.Color] {
         let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), model)?
+        machine.store(0xff40, 0)
         machine.store(0xde07, 0x5a)
         machine.store(0xff46, 0xfe)
         for _ in 0..200u64 { machine.step() }
@@ -255,9 +424,48 @@ test "an OAM transfer from beyond DFFF reads work RAM on Pocket and nothing on C
 
 test "an opcode that does not exist locks the CPU but not the console" {
     let machine = Gb.new(test_rom(0, 0, [0xfb, 0xdd]), .Pocket)?
-    machine.run_frame()
+    machine.run_frame(true)
     let frame = machine.now
-    machine.run_frame()
+    machine.run_frame(true)
     assert machine.cpu.mode == .Locked && machine.cpu.pc == 0x152
     assert machine.now == frame + FRAME
+}
+
+test "a scroll write during drawing takes effect at a tile that is not fetched yet" {
+    for model in [Model.Pocket, Model.Color] {
+        let machine = scene(model)?
+        machine.store(0xff40, 0x91)
+        // Tile 1 in the second row of the map, and SCY moves the picture there in mid-line.
+        for i in 32..64u64 { machine.vram[0x1800 + i] = 1 }
+        machine.run_frame(true)
+        while machine.video.line != 1 || machine.video.phase != .Draw || machine.video.drawing_for(machine.now) < 80 { machine.step() }
+        machine.store(0xff42, 8)
+        machine.run_frame(true)
+        let changes: u64 = 0
+        for x in 1..WIDTH {
+            if machine.frame[WIDTH + x] != machine.frame[WIDTH + x - 1] {
+                changes += 1
+                assert x % 8 == 0 && x > 60 && x < 90
+            }
+        }
+        assert changes == 1
+    }
+}
+
+test "an OAM transfer keeps the CPU off the bus it uses, and only off that one" {
+    for model in [Model.Pocket, Model.Color] {
+        let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), model)?
+        machine.store(0xff40, 0)
+        for i in 0..160u16 { machine.store(0xc000 + i, i.to_u8()) }
+        machine.store(0xd000, 0xee)
+        machine.store(0xff46, 0xc0)
+        for _ in 0..12u64 { machine.tick() }
+        assert machine.load(0xd000) == 10 && machine.load(0xff80) == machine.hram[0]
+        // The cartridge shares the bus of the work RAM only on the Pocket.
+        assert machine.load(0x0101) == if model == .Pocket { 10 } else { machine.cartridge.rom[0x101] }
+        machine.store(0xd000, 0x11)
+        for _ in 0..160u64 { machine.tick() }
+        assert machine.load(0xd000) == 0xee && machine.oam[159] == 159
+        assert machine.oam[10] == if model == .Pocket { 10 & 0x11 } else { 10 }
+    }
 }

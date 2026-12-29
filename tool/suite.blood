@@ -18,7 +18,28 @@ priv struct Suite {
     protocol: Protocol
 }
 
-fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gb.CartridgeError } {
+/// A test that shows its verdict on the LCD.
+priv struct Scene {
+    rom: str
+    presses: Vec<Press>
+    seconds: u64
+    /// Path of the expected pictures without the ending for the model.
+    pictures: str
+}
+
+priv struct Results {
+    all: Map<str, bool>
+    passed: u64
+}
+
+priv fn Results.add(mut r: Results, name: str, model: gb.Model, pass: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = "$name\t${if model == .Pocket { "pocket" } else { "color" }}"
+    std.sys.Stdio.write_out("$line\t${if pass { "pass" } else { "fail" }}\n")?
+    if pass { r.passed += 1 }
+    r.all.insert(move line, pass)
+}
+
+fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gb.CartridgeError, image.Error } {
     let suites: Vec<Suite> = [
         Suite { folder: "blargg/cpu_instrs", protocol: .Blargg }
         Suite { folder: "blargg/instr_timing", protocol: .Blargg }
@@ -27,15 +48,14 @@ fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
         Suite { folder: "mooneye-test-suite/acceptance", protocol: .Mooneye }
         Suite { folder: "mooneye-test-suite/emulator-only", protocol: .Mooneye }
         Suite { folder: "mooneye-test-suite/misc", protocol: .Mooneye }
+        Suite { folder: "same-suite/dma", protocol: .Mooneye }
+        Suite { folder: "same-suite/interrupt", protocol: .Mooneye }
+        Suite { folder: "same-suite/ppu", protocol: .Mooneye }
         Suite { folder: "gbmicrotest", protocol: .Micro }
     ]
-    let results: Map<str, bool> = Map.new()
-    let passed: u64 = 0
+    let results = Results { all: Map.new(), passed: 0 }
     for suite in suites {
-        let roms: Vec<str> = []
-        find_roms(root, suite.folder, mut roms)?
-        roms.sort()
-        for path in roms {
+        for path in find_roms(root, suite.folder)? {
             for model in targets(suite.protocol, path) {
                 let machine = gb.Gb.new(std.sys.Fs.read("$root/$path")?, model)?
                 let pass = match suite.protocol {
@@ -43,44 +63,108 @@ fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
                     .Mooneye => mooneye(move machine)
                     .Micro => micro(move machine)
                 }
-                if pass { passed += 1 }
-                let name = if model == .Pocket { "pocket" } else { "color" }
-                let verdict = if pass { "pass" } else { "fail" }
-                std.sys.Stdio.write_out("$path\t$name\t$verdict\n")?
-                results.insert("$path\t$name", pass)
+                results.add(path, model, pass)?
             }
+        }
+    }
+    for scene in scenes(root)? {
+        for model in [gb.Model.Pocket, gb.Model.Color] {
+            let expected = expected_picture(root, scene.pictures, model)?
+            if expected == "" || (model == .Pocket && scene.rom.ends_with(".gbc")) { continue }
+            let machine = gb.Gb.new(std.sys.Fs.read("$root/${scene.rom}")?, model)?
+            let run = Run.new(move machine, scene.presses.clone())
+            let pixels = run.picture_at(scene.seconds * gb.SECOND)
+            let picture = image.decode(std.sys.Fs.read(expected)?, image.Caps.default())?
+            results.add(scene.pictures, model, picture.pixels[..].eq(pixels))?
         }
     }
     let table = std.text.from_utf8_lossy(std.sys.Fs.read(TABLE)?)
     let lost: u64 = 0
     for line in table.lines() {
         let name = line.strip_suffix("\tpass") catch { NotFound {} => continue }
-        if !(results.lookup(name) ?? false) {
+        if !(results.all.lookup(name) ?? false) {
             lost += 1
             std.sys.Stdio.write_out("expected to pass: $name\n")?
         }
     }
-    std.sys.Stdio.write_out("$passed of ${results.len()} pass, $lost lost against $TABLE\n")?
+    std.sys.Stdio.write_out("${results.passed} of ${results.all.len()} pass, $lost lost against $TABLE\n")?
     if lost == 0 { 0 } else { 1 }
 }
 
-/// Paths relative to `root`.
-priv fn find_roms(root: str, folder: str, mut roms: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for entry in std.sys.Fs.list("$root/$folder")? {
-        let path = "$folder/${entry.name}"
-        if entry.kind is .Dir {
-            find_roms(root, path, mut roms)?
-        } else if path.ends_with(".gb") {
-            roms.push(move path)
+priv fn scenes(root: str) -> Vec<Scene> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folders: Vec<str> = [
+        "blargg/interrupt_time", "dmg-acid2", "cgb-acid2", "cgb-acid-hell", "little-things-gb/firstwhite.gb"
+        "scribbltests", "turtle-tests", "strikethrough", "bully", "mealybug-tearoom-tests", "blargg/halt_bug.gb"
+    ]
+    let scenes: Vec<Scene> = []
+    for folder in folders {
+        for rom in find_roms(root, folder)? {
+            let ending: u64 = if rom.ends_with(".gbc") { 4 } else { 3 }
+            scenes.push(Scene { rom: rom.clone(), presses: [], seconds: 5, pictures: rom[..rom.len() - ending].clone() })
         }
     }
+    scenes.push(Scene {
+        rom: "scribbltests/statcount/statcount-auto.gb", presses: [], seconds: 5
+        pictures: "scribbltests/statcount/statcount_auto"
+    })
+    // It starts over after about 2 seconds.
+    scenes.push(Scene { rom: "mbc3-tester/mbc3-tester.gb", presses: [], seconds: 1, pictures: "mbc3-tester/mbc3-tester" })
+    // Half seconds are no multiple of a frame, so each press meets the LCD in another line.
+    let tap: u64 = gb.SECOND / 2
+    let every: Vec<Press> = []
+    for i in 0..8u64 {
+        every.push(Press { at: (2 * i + 2) * tap, keys: 1 << i.to_u32() })
+        every.push(Press { at: (2 * i + 3) * tap, keys: 0 })
+    }
+    scenes.push(Scene { rom: "little-things-gb/tellinglys.gb", presses: move every, seconds: 14, pictures: "little-things-gb/tellinglys" })
+    let menus: Vec<str> = ["basic-tests", "range-tests", "sub-second-writes"]
+    for menu in 0..menus.len() {
+        let presses: Vec<Press> = []
+        for i in 0..menu {
+            presses.push(Press { at: (2 * i + 2) * tap, keys: 128 })
+            presses.push(Press { at: (2 * i + 3) * tap, keys: 0 })
+        }
+        presses.push(Press { at: (2 * menu + 2) * tap, keys: 1 })
+        scenes.push(Scene { rom: "rtc3test/rtc3test.gb", presses: move presses, seconds: 32, pictures: "rtc3test/rtc3test-${menus[menu]}" })
+    }
+    scenes
+}
+
+/// Empty when no picture is given for `model`.
+priv fn expected_picture(root: str, pictures: str, model: gb.Model) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let endings: Vec<str> = if model == .Pocket {
+        ["-dmg", "-dmg-cgb", "-cgb-dmg", "_dmg_blob", ""]
+    } else {
+        ["-cgb", "-dmg-cgb", "-cgb-dmg", "_cgb_c", ""]
+    }
+    for ending in endings {
+        let path = "$root/$pictures$ending.png"
+        if std.sys.Fs.exists(path)? { return path }
+    }
+    ""
+}
+
+/// Paths relative to `root` of the ROMs in a folder and below, or of one ROM.
+priv fn find_roms(root: str, path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.ends_with(".gb") || path.ends_with(".gbc") { return [path.clone()] }
+    let roms: Vec<str> = []
+    for entry in std.sys.Fs.list("$root/$path")? {
+        let inner = "$path/${entry.name}"
+        if entry.kind is .Dir || inner.ends_with(".gb") || inner.ends_with(".gbc") {
+            for rom in find_roms(root, inner)? { roms.push(rom.clone()) }
+        }
+    }
+    roms.sort()
+    roms
 }
 
 /// Mooneye names end in the hardware they hold for: `-G` monochrome, `-C` Color and Advance, `-S`
-/// Super, `-A` Advance, or a list of chips such as `-dmgABCmgb`. No ending means all of them.
+/// Super, `-A` Advance, or a list of chips such as `-dmgABCmgb`. No ending means all of them, except
+/// that Same Suite tests registers there that only the Color has.
 priv fn targets(protocol: Protocol, path: str) -> Vec<gb.Model> {
     if protocol == .Micro { return [gb.Model.Pocket] }
     if protocol == .Blargg { return [gb.Model.Pocket, gb.Model.Color] }
+    if path.starts_with("same-suite/dma") || path.starts_with("same-suite/ppu") { return [gb.Model.Color] }
     let stem = path[path_name_start(path)..path.len() - 3]
     let dash = stem.find("-") catch { NotFound {} => return [gb.Model.Pocket, gb.Model.Color] }
     let hardware = stem[dash + 1..]
@@ -99,7 +183,7 @@ priv fn path_name_start(path: str) -> u64 {
 }
 
 priv fn blargg(move machine: gb.Gb) -> bool {
-    let run = Run.new(move machine)
+    let run = Run.new(move machine, [])
     let seen: u64 = 0
     // The slowest ROM needs 55 emulated seconds.
     while run.gb.now < 60 * gb.SECOND {

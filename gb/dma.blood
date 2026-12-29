@@ -38,6 +38,7 @@ fn Gb.dma_event(mut gb: Gb) {
         gb.dma.end = NEVER
     }
     if gb.now >= gb.dma.start {
+        gb.dma.active = false
         // On the monochrome bus E000-FFFF reaches the work RAM. On the Color nothing answers there.
         let beyond = gb.dma.source >= 0xe0
         let page = if beyond { gb.dma.source - 0x20 } else { gb.dma.source }
@@ -48,5 +49,40 @@ fn Gb.dma_event(mut gb: Gb) {
         gb.dma.active = true
         gb.dma.start = NEVER
         gb.dma.end = gb.now + 160 * gb.step
+    }
+}
+
+/// The buses that a transfer can keep from the CPU. The work RAM has one of its own on the Color.
+@derive(Copy, Eq)
+priv enum Bus { Cartridge, Video, Work }
+
+priv fn Gb.bus_of(gb: Gb, page: u8) -> Bus {
+    match page >> 5 {
+        4 => .Video
+        6 | 7 if gb.model == .Color => .Work
+        _ => .Cartridge
+    }
+}
+
+/// On the Color a source beyond DFFF is asked for on the cartridge bus.
+priv fn Gb.dma_bus(gb: Gb) -> Bus {
+    if gb.dma.source >= 0xe0 { .Cartridge } else { gb.bus_of(gb.dma.source) }
+}
+
+/// Whether an access of the CPU meets the running transfer.
+fn Gb.on_dma_bus(gb: Gb, at: u16) -> bool { at < 0xfe00 && gb.bus_of((at >> 8).to_u8()) == gb.dma_bus() }
+
+/// Place in OAM of the byte that is moving. The CPU reads this byte when it meets the transfer.
+@overflow(wrap)
+fn Gb.dma_index(gb: Gb) -> u64 { std.num.min((gb.now + 160 * gb.step - gb.dma.end) / gb.step, 159) }
+
+/// A write that meets the transfer changes the byte that is moving and gets no further. Work RAM as
+/// the source holds against it: on the Pocket both pull the bus down, on the Color the write is lost.
+fn Gb.write_dma_byte(mut gb: Gb, value: u8) {
+    let at = gb.dma_index()
+    if gb.model == .Pocket && gb.dma.source >= 0xc0 {
+        gb.oam[at] &= value
+    } else if gb.dma_bus() != .Work {
+        gb.oam[at] = value
     }
 }

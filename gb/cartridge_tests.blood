@@ -103,7 +103,7 @@ test "the clock follows emulated time and stands still when halted" {
     let machine = open_cartridge(0x10, 2)?
     set_clock(mut machine, [0, 0, 0, 0, 0])
     let end = machine.now + 3 * SECOND
-    while machine.now < end { machine.run_frame() }
+    while machine.now < end { machine.run_frame(true) }
     assert read_clock(mut machine)[0] == 3
     set_clock(mut machine, [3, 0, 0, 0, 0x40])
     machine.advance_clock(100)

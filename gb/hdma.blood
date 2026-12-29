@@ -1,0 +1,102 @@
+namespace gb
+
+/// Master clock units for one block of 16 bytes, at either CPU speed.
+priv const BLOCK: u64 = 64
+
+/// The Color's transfers to video RAM. The CPU stands still while a block moves.
+@derive(Copy, Eq)
+pub struct Hdma {
+    pub source: u16
+    /// Counts on through all 16 bits; only bits 4-12 select the place in video RAM.
+    pub target: u16
+    /// Blocks left, minus 1.
+    pub left: u8
+    /// One block moves in each HBlank.
+    pub active: bool
+    /// A sleeping CPU holds the block of this HBlank back until it wakes.
+    pub waiting: bool
+    pub due: u64
+}
+
+fn Hdma.booted() -> Hdma { Hdma { source: 0xfff0, target: 0xfff0, left: 0x7f, active: false, waiting: false, due: NEVER } }
+
+fn Hdma.sync(mut h: Hdma, mut s: chip.Sync) {
+    s.u16(mut h.source)
+    s.u16(mut h.target)
+    s.u8(mut h.left)
+    s.bool(mut h.active)
+    s.bool(mut h.waiting)
+    s.u64(mut h.due)
+}
+
+/// FF55.
+fn Hdma.status(h: Hdma) -> u8 { h.left | if h.active { 0 } else { 0x80 } }
+
+fn Gb.write_hdma(mut gb: Gb, register: u8, value: u8) {
+    let word = value.to_u16()
+    match register {
+        0x51 => gb.hdma.source = (gb.hdma.source & 0xf0) | (word << 8)
+        0x52 => gb.hdma.source = (gb.hdma.source & 0xff00) | (word & 0xf0)
+        0x53 => gb.hdma.target = (gb.hdma.target & 0xf0) | (word << 8)
+        0x54 => gb.hdma.target = (gb.hdma.target & 0xff00) | (word & 0xf0)
+        _ => gb.start_hdma(value)
+    }
+}
+
+priv fn Gb.start_hdma(mut gb: Gb, value: u8) {
+    let running = gb.hdma.active
+    gb.hdma.left = value & 0x7f
+    gb.hdma.active = value & 0x80 != 0
+    if gb.hdma.active {
+        let blank = gb.video.phase == .HBlank || gb.video.phase == .Off
+        if !running && blank { gb.request_block() }
+    } else if !running {
+        let blocks: u8 = gb.hdma.left + 1
+        gb.now += gb.step
+        for _ in 0..blocks {
+            gb.move_block()
+            if gb.now >= gb.next { gb.run_events() }
+            if gb.hdma.target == 0 { break }
+        }
+    }
+}
+
+/// The block moves before the CPU's next M-cycle.
+@overflow(wrap)
+fn Gb.request_block(mut gb: Gb) {
+    if gb.cpu.mode == .Halted {
+        gb.hdma.waiting = true
+    } else {
+        gb.hdma.due = gb.now + 1
+        gb.schedule()
+    }
+}
+
+@overflow(wrap)
+fn Gb.hdma_event(mut gb: Gb) {
+    gb.hdma.due = NEVER
+    gb.now += gb.step
+    gb.move_block()
+}
+
+/// Copies 16 bytes and lets their time pass. The transfer ends with the last block or at the end of
+/// the target's address space.
+@overflow(wrap)
+priv fn Gb.move_block(mut gb: Gb) {
+    let open = !gb.drawing()
+    if open { gb.finish_line() }
+    let to = (gb.vram_bank.to_u64() << 13) | (gb.hdma.target & 0x1ff0).to_u64()
+    for i in 0..16u16 {
+        let from = gb.hdma.source + i
+        // Video RAM and everything from E000 on do not answer.
+        let byte = if from >> 13 == 4 || from >= 0xe000 { 0xff } else { gb.load(from) }
+        if open { gb.vram[to + i.to_u64()] = byte }
+    }
+    gb.hdma.source += 16
+    gb.hdma.target += 16
+    if gb.hdma.left == 0 || gb.hdma.target == 0 {
+        gb.hdma.active = false
+    }
+    gb.hdma.left = (gb.hdma.left - 1) & 0x7f
+    gb.now += BLOCK
+}

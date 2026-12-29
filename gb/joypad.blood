@@ -10,7 +10,7 @@ pub struct Joypad {
     pub lines: u8
 }
 
-fn Joypad.booted() -> Joypad { Joypad { keys: 0, select: 0, lines: 0xf } }
+fn Joypad.booted(select: u8) -> Joypad { Joypad { keys: 0, select, lines: 0xf } }
 
 fn Joypad.sync(mut j: Joypad, mut s: chip.Sync) {
     s.u8(mut j.keys)

@@ -1,7 +1,7 @@
 namespace tool
 
 const USAGE: str = """
-    tool run ROM [--frames N] [--model pocket|color]
+    tool run ROM [--frames N] [--model pocket|color] [--png OUT.png] [--keys 120:start,130:-,200:a+right]
     tool bench ROM [--frames N] [--model pocket|color]
     tool suite gb DIR
 
@@ -28,6 +28,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("unsupported cartridge: $chip")
                 1
             }
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit => {
+                std.sys.Stdio.eprintln("an expected picture is not a valid PNG")
+                1
+            }
             e => {
                 std.sys.Stdio.eprintln("${e.path}: ${e.kind}")
                 1
@@ -36,7 +40,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, gb.CartridgeError, std.sys.IoError } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, gb.CartridgeError, image.Error, std.sys.IoError } {
     if args.len() < 2 { fail Usage {} }
     if args[0] == "suite" {
         if args.len() != 3 || args[1] != "gb" { fail Usage {} }
@@ -45,6 +49,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     let frames: u64 = 600
     let rom = std.sys.Fs.read(args[1])?
     let model: gb.Model = if rom.len() > 0x143 && rom[0x143] & 0x80 != 0 { .Color } else { .Pocket }
+    let png = ""
+    let presses: Vec<Press> = []
     let i: u64 = 2
     while i < args.len() {
         if i + 1 == args.len() { fail Usage {} }
@@ -55,15 +61,21 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
                 "color" => .Color
                 _ => fail Usage {}
             }
+            "--png" => png = args[i + 1].clone()
+            "--keys" => presses = parse_presses(args[i + 1])?
             _ => fail Usage {}
         }
         i += 2
     }
     match args[0] {
         "run" => {
-            let run = Run.new(gb.Gb.new(move rom, model)?)
-            while run.gb.now < frames * gb.FRAME { run.step() }
+            let run = Run.new(gb.Gb.new(move rom, model)?, move presses)
+            let pixels = run.picture_at(frames * gb.FRAME)
             std.sys.Stdio.write_out(run.sent)?
+            if png != "" {
+                let encoded = image.png_encode(image.Image { w: gb.WIDTH.to_u32(), h: gb.HEIGHT.to_u32(), pixels: move pixels })?
+                std.sys.Fs.write(png, encoded)?
+            }
         }
         "bench" => bench(move rom, model, std.num.max(frames, 1))?
         _ => fail Usage {}
@@ -71,28 +83,83 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     0
 }
 
-/// A machine whose link port is listened to.
+/// `FRAME:KEYS` with `KEYS` joined by `+`, or `-` for none.
+priv fn parse_presses(text: str) -> Vec<Press> fails { Usage } {
+    let presses: Vec<Press> = []
+    for part in text.split(",") {
+        let colon = part.find(":") catch { NotFound {} => fail Usage {} }
+        let frame = std.num.parse_u64(part[..colon]) catch { _ => fail Usage {} }
+        let keys: u32 = 0
+        let names = part[colon + 1..].clone()
+        for name in names.split("+") {
+            keys |= match name {
+                "a" => 1
+                "b" => 2
+                "select" => 4
+                "start" => 8
+                "right" => 16
+                "left" => 32
+                "up" => 64
+                "down" => 128
+                "-" => 0
+                _ => fail Usage {}
+            }
+        }
+        presses.push(Press { at: frame * gb.FRAME, keys })
+    }
+    presses
+}
+
+/// From master time `at` on, exactly `keys` are held.
+@derive(Copy)
+struct Press {
+    at: u64
+    keys: u32
+}
+
+/// A machine whose keys follow a plan and whose link port is listened to.
 struct Run {
     gb: gb.Gb
+    /// In order of time.
+    presses: Vec<Press>
+    pressed: u64
     sent: Vec<u8>
     sending: bool
 }
 
-fn Run.new(move machine: gb.Gb) -> Run { Run { gb: move machine, sent: [], sending: false } }
+fn Run.new(move machine: gb.Gb, move presses: Vec<Press>) -> Run {
+    Run { gb: move machine, presses: move presses, pressed: 0, sent: [], sending: false }
+}
 
 fn Run.step(mut run: Run) {
+    if run.pressed < run.presses.len() && run.gb.now >= run.presses[run.pressed].at {
+        run.gb.set_keys(run.presses[run.pressed].keys)
+        run.pressed += 1
+    }
     run.gb.step()
     let sending = run.gb.serial.sc & 0x80 != 0
     if sending && !run.sending { run.sent.push(run.gb.serial.sb) }
     run.sending = sending
 }
 
+/// Runs to master time `at` and on to the end of a frame. Returns its RGBA pixels.
+fn Run.picture_at(mut run: Run, at: u64) -> Vec<u8> {
+    run.gb.draw = false
+    while run.gb.now < at { run.step() }
+    // The frame going on now is not complete when it ends.
+    run.gb.run_frame(false)
+    run.gb.run_frame(true)
+    let pixels: Vec<u8> = Vec.filled(gb.WIDTH * gb.HEIGHT * 4, 0)
+    run.gb.write_rgba([0xffff_ffff, 0xffaa_aaaa, 0xff55_5555, 0xff00_0000], mut pixels)
+    pixels
+}
+
 priv fn bench(move rom: Vec<u8>, model: gb.Model, frames: u64) needs { std.sys.Stdio } fails { gb.CartridgeError, std.sys.IoError } {
     let machine = gb.Gb.new(rom.clone(), model)?
-    machine.run_frame()
+    machine.run_frame(true)
     let allocs = std.perf.heap_allocs()
     let start = std.perf.now_ns()
-    for _ in 0..frames { machine.run_frame() }
+    for _ in 0..frames { machine.run_frame(true) }
     let micros = (std.perf.now_ns() - start) / 1000 / frames
     allocs = (std.perf.heap_allocs() - allocs) / frames
 

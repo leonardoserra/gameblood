@@ -7,6 +7,8 @@ priv const CARRY: u8 = 0x10
 
 /// Master clock units.
 priv const SPEED_PAUSE: u64 = 0x20000
+/// A halted Pocket wakes on a video interrupt that comes up to 2 dots after the end of its M-cycle.
+priv const NOTICE: u64 = 4
 
 @derive(Copy, Eq)
 pub enum Mode {
@@ -94,9 +96,8 @@ fn Cpu.sync(mut cpu: Cpu, mut s: chip.Sync) {
 pub fn Gb.step(mut gb: Gb) {
     if gb.cpu.mode != .Running { return gb.step_idle() }
     let op = gb.fetch()
-    // Interrupts are sampled during the opcode fetch, which is then thrown away. A video request
-    // comes too late in its M-cycle for that sample, though a halted CPU still wakes on it.
-    if gb.requested & gb.enabled & 0x1f != 0 && gb.cpu.ime && !gb.only_late_requests() {
+    // Interrupts are sampled during the opcode fetch, which is then thrown away.
+    if gb.requested & gb.enabled & 0x1f != 0 && gb.cpu.ime {
         return gb.interrupt()
     }
     gb.execute(op)
@@ -119,27 +120,38 @@ priv fn Gb.step_idle(mut gb: Gb) {
         }
         .Halted => {
             if gb.requested & gb.enabled & 0x1f != 0 {
-                gb.cpu.mode = .Running
                 gb.wake = NEVER
-                gb.schedule()
+                gb.wake_up()
             } else {
-                gb.sleep()
+                gb.sleep(if gb.model == .Pocket { NOTICE } else { 0 })
             }
         }
-        .Running | .Stopped | .Locked => gb.sleep()
+        .Running | .Stopped | .Locked => gb.sleep(0)
     }
 }
 
-/// Moves to the first M-cycle at or after the next event.
+/// Moves to the first M-cycle at or after the next event. Video events count `notice` earlier.
 @overflow(wrap)
-priv fn Gb.sleep(mut gb: Gb) {
-    let wait = std.num.min(gb.next - gb.now, FRAME)
+priv fn Gb.sleep(mut gb: Gb, notice: u64) {
+    let next = std.num.max(std.num.min(gb.next, gb.video.due - notice), gb.now)
+    let wait = std.num.min(next - gb.now, FRAME)
     gb.now += (wait + gb.step - 1) & ~(gb.step - 1)
-    if gb.now >= gb.next { gb.run_events() }
+    if gb.now >= gb.next {
+        gb.run_events()
+    } else if gb.now + notice >= gb.video.due {
+        gb.video_event()
+        gb.schedule()
+    }
 }
 
-priv fn Gb.only_late_requests(gb: Gb) -> bool {
-    gb.video.request_at == gb.now && gb.requested & gb.enabled & ~gb.video.request == 0
+/// Ends HALT. A block of video RAM that waited for the CPU moves now.
+fn Gb.wake_up(mut gb: Gb) {
+    gb.cpu.mode = .Running
+    if gb.hdma.waiting {
+        gb.hdma.waiting = false
+        gb.request_block()
+    }
+    gb.schedule()
 }
 
 fn Gb.halt(mut gb: Gb) {
@@ -172,18 +184,20 @@ fn Gb.stop(mut gb: Gb) {
 }
 
 /// The CPU sleeps as in HALT while the clock settles, except when an interrupt is already pending.
+/// The change to double speed takes one M-cycle longer, and the timer starts that much later.
 @overflow(wrap)
 priv fn Gb.change_speed(mut gb: Gb, pending: bool) {
+    if !pending { gb.cpu.mode = .Halted }
+    gb.tick()
     gb.write_div()
     gb.speed_armed = false
     gb.step = 12 - gb.step
+    let late: u64 = if gb.step == 4 { 8 } else { 0 }
+    gb.timer.zero_at += late
     gb.schedule_serial()
     gb.schedule_timer()
-    if !pending {
-        gb.cpu.mode = .Halted
-        gb.wake = gb.now + SPEED_PAUSE
-        gb.schedule()
-    }
+    if !pending { gb.wake = gb.now + SPEED_PAUSE + late }
+    gb.schedule()
 }
 
 fn Gb.leave_stop(mut gb: Gb) {
