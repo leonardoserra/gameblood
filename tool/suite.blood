@@ -27,16 +27,33 @@ priv struct Scene {
     pictures: str
 }
 
+/// One line per ROM and model with `pass` or `fail`, or per folder and model with the number of
+/// passes. `scores` holds 1 and 0 for the words.
 priv struct Results {
-    all: Map<str, bool>
+    scores: Map<str, u64>
+    roms: u64
     passed: u64
 }
 
 priv fn Results.add(mut r: Results, name: str, model: gb.Model, pass: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let line = "$name\t${if model == .Pocket { "pocket" } else { "color" }}"
-    std.sys.Stdio.write_out("$line\t${if pass { "pass" } else { "fail" }}\n")?
+    r.record(name, model, if pass { "pass" } else { "fail" })?
+    r.roms += 1
     if pass { r.passed += 1 }
-    r.all.insert(move line, pass)
+}
+
+priv fn Results.record(mut r: Results, name: str, model: gb.Model, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = "$name\t${if model == .Pocket { "pocket" } else { "color" }}"
+    std.sys.Stdio.write_out("$line\t$result\n")?
+    r.scores.insert(move line, score(result))
+}
+
+priv fn score(result: str) -> u64 {
+    match result {
+        "pass" => 1
+        "fail" => 0
+        // A damaged line in the table asks for more than any run can give.
+        _ => std.num.parse_u64(result) catch { std.Malformed {} | std.Overflow {} => 0xffff_ffff }
+    }
 }
 
 fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gb.CartridgeError, image.Error } {
@@ -53,7 +70,7 @@ fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
         Suite { folder: "same-suite/ppu", protocol: .Mooneye }
         Suite { folder: "gbmicrotest", protocol: .Micro }
     ]
-    let results = Results { all: Map.new(), passed: 0 }
+    let results = Results { scores: Map.new(), roms: 0, passed: 0 }
     for suite in suites {
         for path in find_roms(root, suite.folder)? {
             for model in targets(suite.protocol, path) {
@@ -78,16 +95,18 @@ fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
             results.add(scene.pictures, model, picture.pixels[..].eq(pixels))?
         }
     }
+    gambatte(root, "gambatte", mut results)?
     let table = std.text.from_utf8_lossy(std.sys.Fs.read(TABLE)?)
     let lost: u64 = 0
     for line in table.lines() {
-        let name = line.strip_suffix("\tpass") catch { NotFound {} => continue }
-        if !(results.all.lookup(name) ?? false) {
+        let tab = line.rfind("\t") catch { NotFound {} => continue }
+        let name = line[..tab]
+        if (results.scores.lookup(name) ?? 0) < score(line[tab + 1..]) {
             lost += 1
-            std.sys.Stdio.write_out("expected to pass: $name\n")?
+            std.sys.Stdio.write_out("worse than expected: $line\n")?
         }
     }
-    std.sys.Stdio.write_out("${results.passed} of ${results.all.len()} pass, $lost lost against $TABLE\n")?
+    std.sys.Stdio.write_out("${results.passed} of ${results.roms} pass, $lost lost against $TABLE\n")?
     if lost == 0 { 0 } else { 1 }
 }
 
@@ -220,4 +239,46 @@ priv fn micro(move machine: gb.Gb) -> bool {
     // One ROM needs 380 ms, the others two frames.
     while machine.now < gb.SECOND / 2 && machine.load(0xff82) != 1 { machine.step() }
     machine.load(0xff82) == 1
+}
+
+/// Gambatte names hold the hexadecimal result for each console, as in `x_dmg08_out3_cgb04c_out0`.
+/// It stands in the top left corner of the screen after 15 frames.
+priv fn gambatte(root: str, folder: str, mut results: Results) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gb.CartridgeError } {
+    let entries = std.sys.Fs.list("$root/$folder")?
+    for model in [gb.Model.Pocket, gb.Model.Color] {
+        let tried: u64 = 0
+        let passed: u64 = 0
+        for entry in entries {
+            let expected = gambatte_result(entry.name, model)
+            if expected == "" || !(entry.name.ends_with(".gb") || entry.name.ends_with(".gbc")) { continue }
+            let machine = gb.Gb.new(std.sys.Fs.read("$root/$folder/${entry.name}")?, model)?
+            let end = machine.now + 16 * gb.FRAME
+            while machine.now < end { machine.step() }
+            let pass = true
+            for i in 0..expected.len() {
+                let digit = "0123456789ABCDEF".byte((machine.vram[0x1800 + i] & 15).to_u64())
+                if digit != expected.byte(i) { pass = false }
+            }
+            tried += 1
+            if pass { passed += 1 }
+        }
+        if tried != 0 {
+            results.record(folder, model, "$passed")?
+            results.roms += tried
+            results.passed += passed
+        }
+    }
+    for entry in entries {
+        if entry.kind is .Dir { gambatte(root, "$folder/${entry.name}", mut results)? }
+    }
+}
+
+/// Empty when the name holds no such result for `model`.
+priv fn gambatte_result(name: str, model: gb.Model) -> str {
+    let console = name.find(if model == .Pocket { "dmg08" } else { "cgb04c" }) catch { NotFound {} => return "" }
+    let after = name[console..]
+    let out = after.find("_out") catch { NotFound {} => return "" }
+    let end = out + 4
+    while end < after.len() && "0123456789ABCDEF".contains(after[end..end + 1]) { end += 1 }
+    after[out + 4..end].clone()
 }

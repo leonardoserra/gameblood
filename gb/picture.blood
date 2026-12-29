@@ -70,8 +70,18 @@ priv fn Video.window_at(v: Video) -> u64 {
 @overflow(wrap)
 fn Gb.catch_up_line(mut gb: Gb, register: u8, value: u8) {
     let passed = gb.video.drawing_for(gb.now)
-    let count = std.num.min(passed, WIDTH)
-    while count > 0 && gb.dots_until(count) > passed { count -= 1 }
+    let lead = LEAD + gb.video.fine.to_u64()
+    let count = std.num.min(std.num.max(passed, lead) - lead, WIDTH)
+    // Right unless objects or the window have held the line up.
+    if gb.dots_until(count) > passed {
+        // `dots_until` grows with every pixel.
+        let above = count
+        count = 0
+        while above - count > 1 {
+            let middle = (above + count) / 2
+            if gb.dots_until(middle) > passed { above = middle } else { count = middle }
+        }
+    }
     let step = gb.fetch_step(register, value)
     if step != 0 {
         count = gb.fetched_after(count, passed, step)
@@ -134,7 +144,7 @@ fn Gb.dots_until(gb: Gb, count: u64) -> u64 {
     if gb.model == .Pocket && gb.video.lcdc & 2 == 0 { return dots }
     // The first object in a tile also waits for the fetch of that tile, which is why only the one
     // furthest left in each tile counts.
-    let waits: [u64; 64] = [0; 64]
+    let waits: [u8; 64] = [0; 64]
     for i in 0..gb.video.object_count.to_u64() {
         let x = gb.video.objects[i * 4 + 1].to_u64()
         if x >= count + 8 { continue }
@@ -142,9 +152,10 @@ fn Gb.dots_until(gb: Gb, count: u64) -> u64 {
         let at = if x > window { x - 1 - window } else { 256 + x + fine }
         let wait = if x == 0 { 5 } else { 5 - std.num.min(at & 7, 5) }
         let tile = (at >> 3) & 63
-        if wait > waits[tile] {
-            dots += wait - waits[tile]
-            waits[tile] = wait
+        let known = waits[tile].to_u64()
+        if wait > known {
+            dots += wait - known
+            waits[tile] = wait.to_u8()
         }
     }
     dots
@@ -165,6 +176,7 @@ fn Gb.draw_to(mut gb: Gb, end: u64) {
     if !gb.draw || gb.video.hidden { return }
 
     let row: [u8; 192] = [0u8; 192]
+    let fine = (gb.video.fine & 7).to_u64()
     // Without the Color functions LCDC bit 0 turns background and window off.
     if gb.color || gb.video.lcdc & 1 != 0 {
         let split = if gb.video.window_open && gb.video.lcdc & 0x20 != 0 { std.num.max(start, from) } else { end }
@@ -179,7 +191,10 @@ fn Gb.draw_to(mut gb: Gb, end: u64) {
         }
         if split < end {
             let map: u64 = if gb.video.lcdc & 0x40 != 0 { 0x1c00 } else { 0x1800 }
-            gb.draw_tiles(mut row, split, end, map, split + 7 - window, gb.video.window_line)
+            // A window that is there before SCX has thrown pixels away loses them too, and a carried
+            // one also its first tile.
+            let column = split + if gb.video.window_carried { 8 + fine } else if window == 0 { 7 + fine } else { 7 - window }
+            gb.draw_tiles(mut row, split, end, map, column, gb.video.window_line)
         }
     }
     if gb.video.object_count != 0 && gb.video.lcdc & 2 != 0 { gb.draw_objects(mut row) }

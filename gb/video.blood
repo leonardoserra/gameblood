@@ -79,8 +79,10 @@ pub struct Video {
     pub fine: u8
     /// LY was equal to WY earlier in this frame.
     pub window_armed: bool
-    /// The window has begun in this line, with this WX.
+    /// The window has begun in this line, with this WX. A carried one has 0.
     pub window_open: bool
+    /// On the Pocket a window that begins at WX 166, the last pixel of a line, goes on through the next.
+    pub window_carried: bool
     pub window_x: u8
     /// Lines of the window shown so far in this frame.
     pub window_line: u8
@@ -115,7 +117,7 @@ fn Video.booted(now: u64, ahead: u64, model: Model, color: bool) -> Video {
         phase: if last { .LastLine } else { .VBlank }, line: (154 - lines).to_u8(), line_at
         matched: last, stat_line: false, due: line_at + LINE
         hidden: false, drawn: 0, fine: 0
-        window_armed: false, window_open: false, window_x: 0, window_line: 0
+        window_armed: false, window_open: false, window_carried: false, window_x: 0, window_line: 0
         objects: [0u8; 40], object_count: 0
     }
 }
@@ -172,6 +174,7 @@ fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u8(mut v.fine)
     s.bool(mut v.window_armed)
     s.bool(mut v.window_open)
+    s.bool(mut v.window_carried)
     s.u8(mut v.window_x)
     s.u8(mut v.window_line)
     s.bytes(mut v.objects)
@@ -277,6 +280,9 @@ fn Gb.video_event(mut gb: Gb) {
 @overflow(wrap)
 priv fn Gb.begin_line(mut gb: Gb) {
     gb.hdma.waiting = false
+    if gb.video.phase == .HBlank {
+        gb.video.window_carried = gb.model == .Pocket && gb.video.wx == 166 && gb.video.window_armed && gb.video.lcdc & 0x20 != 0
+    }
     gb.video.line_at += LINE
     if gb.video.phase == .LastLine {
         gb.video.line = 0
@@ -303,6 +309,11 @@ priv fn Gb.announce_scan(mut gb: Gb) {
 priv fn Gb.begin_drawing(mut gb: Gb) {
     gb.video.drawn = 0
     gb.video.fine = gb.video.scx & 7
+    if gb.video.lcdc & 0x20 == 0 { gb.video.window_carried = false }
+    if gb.video.window_carried {
+        gb.video.window_open = true
+        gb.video.window_x = 0
+    }
     gb.select_objects()
     gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
 }
@@ -345,8 +356,8 @@ priv fn Gb.arm_window(mut gb: Gb) {
 
 /// Every write to FF40-FF4B except the OAM transfer. Events up to `now` have run.
 fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
-    // The pixels already on the LCD keep the old value.
-    if gb.video.phase == .Draw { gb.catch_up_line(register, value) }
+    // The pixels already on the LCD keep the old value. STAT and LYC change no pixel.
+    if gb.video.phase == .Draw && register != 0x41 && register != 0x45 { gb.catch_up_line(register, value) }
     match register {
         0x40 => gb.write_lcdc(value)
         0x41 => {
@@ -374,8 +385,8 @@ fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
         0x4b => gb.video.wx = value
         _ => {}
     }
-    // The window or the objects may come or go, and with them the time they take.
-    if gb.video.phase == .Draw {
+    // LCDC, SCX, WY and WX can change how long the line takes.
+    if gb.video.phase == .Draw && (register == 0x40 || register == 0x43 || register == 0x4a || register == 0x4b) {
         gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
         gb.schedule()
     }
@@ -390,6 +401,7 @@ priv fn Gb.write_lcdc(mut gb: Gb, value: u8) {
     gb.video.line = 0
     gb.video.ly = 0
     gb.video.window_open = false
+    gb.video.window_carried = false
     gb.video.window_armed = false
     gb.video.window_line = 0
     if value & 0x80 != 0 {

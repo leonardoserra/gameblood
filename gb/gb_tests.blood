@@ -122,6 +122,16 @@ test "a loaded state equals the original in every field and stays equal" {
             machine.step()
             steps += 1
         }
+        // Others while a window waits for the next line.
+        if seed % 4 == 2 {
+            machine.store(0xff40, 0xb1)
+            machine.store(0xff4b, 166)
+            machine.video.window_armed = true
+            while steps < 500 && !machine.video.window_carried {
+                machine.step()
+                steps += 1
+            }
+        }
         if machine.video.phase == .Draw { machine.store(0xff43, random(mut state).to_u8()) }
         assert machine != copy
         let r = chip.Sync.reader(saved(mut machine))
@@ -468,4 +478,56 @@ test "an OAM transfer keeps the CPU off the bus it uses, and only off that one" 
         assert machine.load(0xd000) == 0xee && machine.oam[159] == 159
         assert machine.oam[10] == if model == .Pocket { 10 & 0x11 } else { 10 }
     }
+}
+
+/// Tile 1 is a black column at its left edge. The window shows it everywhere, the background is empty.
+fn window_scene(model: Model, wx: u8) -> Gb fails { CartridgeError } {
+    let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), model)?
+    machine.store(0xff40, 0)
+    for i in 0..0x2000u64 { machine.vram[i] = 0 }
+    for i in 0..16u64 { machine.vram[16 + i] = 0x80 }
+    for i in 0..0x400u64 { machine.vram[0x1c00 + i] = 1 }
+    machine.store(0xff47, 0xe4)
+    machine.store(0xff43, 3)
+    machine.store(0xff4a, 10)
+    machine.store(0xff4b, wx)
+    machine.store(0xff40, 0xf1)
+    machine.run_frame(true)
+    machine.run_frame(true)
+    machine
+}
+
+/// The first pixel in `line` that is not background, whose colour line 5 shows.
+fn first_mark(machine: Gb, line: u64) -> u64 {
+    for x in 0..WIDTH {
+        if machine.frame[line * WIDTH + x] != machine.frame[5 * WIDTH] { return x }
+    }
+    WIDTH
+}
+
+test "SCX moves a window at WX 0 to the left, and no other window" {
+    for model in [Model.Pocket, Model.Color] {
+        // The window begins 7 pixels left of the screen, so its second tile begins at pixel 1.
+        let machine = window_scene(model, 0)?
+        assert first_mark(machine, 20) == 6
+        machine.store(0xff43, 0)
+        machine.run_frame(true)
+        assert first_mark(machine, 20) == 1
+        machine.store(0xff43, 3)
+        machine.store(0xff4b, 1)
+        machine.run_frame(true)
+        assert first_mark(machine, 20) == 2
+    }
+}
+
+test "a window at WX 166 fills the next line on Pocket and shows one pixel on Color" {
+    let machine = window_scene(.Pocket, 166)?
+    assert first_mark(machine, 10) == WIDTH - 1 && first_mark(machine, 11) == 5 && first_mark(machine, 143) == 5
+    // The last line carries it over VBlank.
+    assert first_mark(machine, 0) == 5 && first_mark(machine, 1) == WIDTH
+    machine.store(0xff40, 0xd1)
+    machine.run_frame(true)
+    assert first_mark(machine, 11) == WIDTH
+    machine = window_scene(.Color, 166)?
+    assert first_mark(machine, 10) == WIDTH - 1 && first_mark(machine, 11) == WIDTH - 1
 }
