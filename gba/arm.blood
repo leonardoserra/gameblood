@@ -93,7 +93,7 @@ fn Gba.run_arm(mut gba: Gba, dma: bool) {
     gba.cpu.decoded = gba.cpu.fetched
     gba.cpu.r[15] += 4
     gba.cpu.fetched = gba.fetch(true)
-    if dma { gba.yield_bus() }
+    if dma && !gba.yield_bus() { return gba.repeat_call(op) }
     if op >> 28 != 14 && !gba.cpu.holds(op >> 28) { return }
     let class = CLASS[((op >> 16) & 0xff0) | ((op >> 4) & 15)]
     match class {

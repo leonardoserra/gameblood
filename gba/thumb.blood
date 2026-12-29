@@ -9,7 +9,7 @@ fn Gba.run_thumb(mut gba: Gba, dma: bool) {
     gba.cpu.decoded = gba.cpu.fetched
     gba.cpu.r[15] += 2
     gba.cpu.fetched = gba.fetch(false)
-    if dma { gba.yield_bus() }
+    if dma && !gba.yield_bus() { return gba.repeat_call(op) }
     // The usual places of registers and immediate operands.
     let d = op & 7
     let s = (op >> 3) & 7

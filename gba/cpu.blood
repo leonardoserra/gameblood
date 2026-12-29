@@ -39,15 +39,13 @@ pub struct Cpu {
     pub halted: bool
     /// Halted by STOP: the other hardware sleeps too.
     pub stopped: bool
-    /// The program sleeps in the Halt or Stop function of the BIOS, which still has to return.
-    pub in_halt: bool
 }
 
 /// Registers as the BIOS leaves them.
 fn Cpu.booted() -> Cpu {
     let cpu = Cpu {
         r: [0u32; 16], n: 0, z: 1, c: 0, v: 0, irq_off: false, fiq_off: false, thumb: false, mode: SYSTEM
-        banked: [0u32; 12], high: [0u32; 5], spsr: [0u32; 6], decoded: 0, fetched: 0, halted: false, stopped: false, in_halt: false
+        banked: [0u32; 12], high: [0u32; 5], spsr: [0u32; 6], decoded: 0, fetched: 0, halted: false, stopped: false
     }
     cpu.reset_stacks()
     cpu.r[15] = 0x0800_0000
@@ -77,7 +75,6 @@ fn Cpu.sync(mut cpu: Cpu, mut s: chip.Sync) {
     s.u32(mut cpu.fetched)
     s.bool(mut cpu.halted)
     s.bool(mut cpu.stopped)
-    s.bool(mut cpu.in_halt)
 }
 
 priv fn bank(mode: u32) -> u64 {
@@ -170,7 +167,7 @@ fn Gba.restore_cpsr(mut gba: Gba) {
 }
 
 @overflow(wrap)
-priv fn Gba.enter_exception(mut gba: Gba, mode: u32, vector: u32, link: u32) {
+fn Gba.enter_exception(mut gba: Gba, mode: u32, vector: u32, link: u32) {
     let cpsr = gba.cpu.cpsr()
     gba.cpu.switch_mode(mode)
     gba.cpu.spsr[bank(mode)] = cpsr
@@ -225,14 +222,16 @@ priv fn Gba.run_into_dma(mut gba: Gba) {
     gba.schedule()
 }
 
-/// Lets a transfer run if its time has come.
+/// Lets a transfer run if its time has come. False when the frame ended before the transfer did: the
+/// instruction has to wait.
 @inline(never)
-fn Gba.yield_bus(mut gba: Gba) {
+fn Gba.yield_bus(mut gba: Gba) -> bool {
     gba.settle()
     while !gba.frame_done && gba.run_dma() {
         gba.settle()
         if gba.dma.running == NO_CHANNEL { gba.dma.running = LEFT_BUS }
     }
+    !gba.frame_done || gba.dma.due(4) > gba.now
 }
 
 /// Call after any change to a due time, IE, IF, IME, the interrupt mask of the CPU, its sleep or

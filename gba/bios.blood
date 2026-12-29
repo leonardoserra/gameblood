@@ -1,7 +1,8 @@
 namespace gba
 
-/// The interrupt handler of the BIOS, as GBATEK lists it, and a loop at every other vector.
-priv const VECTORS: [(u64, u32); 16] = [
+/// The interrupt handler of the BIOS, as GBATEK lists it, a loop at every other vector, and the way back from
+/// Halt and Stop.
+priv const VECTORS: [(u64, u32); 25] = [
     (0x00, 0xeaff_fffe), (0x04, 0xeaff_fffe), (0x08, 0xeaff_fffe), (0x0c, 0xeaff_fffe), (0x10, 0xeaff_fffe), (0x14, 0xeaff_fffe), (0x1c, 0xeaff_fffe)
     (0x18, 0xea00_0042) // B 128
     (0x128, 0xe92d_500f) // STMFD R13!, {R0-R3, R12, R14}
@@ -12,6 +13,15 @@ priv const VECTORS: [(u64, u32); 16] = [
     (0x13c, 0xe25e_f004) // SUBS R15, R14, 4
     (0x140, 0)
     (0x144, 0xe55e_c002) // Only read by programs that look at the BIOS.
+    (0x170, 0xe8bd_4004) // LDMFD R13!, {R2, R14}
+    (0x174, 0xe3a0_c0d3) // MOV R12, D3
+    (0x178, 0xe129_f00c) // MSR CPSR, R12
+    (0x17c, 0xe8bd_0800) // LDMFD R13!, {R11}
+    (0x180, 0xe169_f00b) // MSR SPSR, R11
+    (0x184, 0xe8bd_5800) // LDMFD R13!, {R11, R12, R14}
+    (0x188, 0xe1b0_f00e) // MOVS R15, R14
+    (0x190, 0xe3a0_2004) // Only read.
+    (0x1b4, 0xe12f_ff1e) // BX R14
 ]
 
 /// The interrupts seen by the program's handler, for IntrWait.
@@ -48,13 +58,7 @@ fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
     match number {
         0x00 => return gba.soft_reset()
         0x01 => gba.reset_ram(gba.cpu.r[0])
-        0x02 | 0x03 => {
-            gba.cpu.in_halt = !gba.cpu.in_halt
-            if !gba.cpu.in_halt { return gba.leave_bios() }
-            gba.idle(ENTRY)
-            gba.halt(number == 3)
-            return gba.repeat_call(op)
-        }
+        0x02 | 0x03 => return gba.sleep(number == 3)
         0x04 | 0x05 => {
             if number == 5 { gba.cpu.r[1] = 1 }
             if gba.cpu.r[0] != WAITING {
@@ -100,11 +104,32 @@ priv fn Gba.leave_bios(mut gba: Gba) {
     gba.jump()
 }
 
-/// Makes the calling instruction the next one again. Long functions run in parts this way, so that events
+/// Halt and Stop leave their frames on the stacks and return through the code of the BIOS, because an interrupt
+/// handler may sleep as well while the program does.
+@overflow(wrap)
+priv fn Gba.sleep(mut gba: Gba, stop: bool) {
+    let status = gba.cpu.cpsr()
+    // The jump and the six stores below take the other 8.
+    gba.idle(ENTRY - 8)
+    gba.enter_exception(SUPERVISOR, 0x1b4, gba.cpu.r[15] - if gba.cpu.thumb { 2 } else { 4 })
+    for value in [gba.cpu.r[14], gba.cpu.r[12], gba.cpu.r[11], status] { gba.push(value) }
+    gba.set_cpsr(SYSTEM | (status & 0x80))
+    for value in [gba.cpu.r[14], gba.cpu.r[2]] { gba.push(value) }
+    gba.cpu.r[14] = 0x170
+    gba.halt(stop)
+}
+
+@overflow(wrap)
+priv fn Gba.push(mut gba: Gba, value: u32) {
+    gba.cpu.r[13] -= 4
+    gba.store32(gba.cpu.r[13], value, WORD)
+}
+
+/// Makes the current instruction the next one again. Long functions run in parts this way, so that events
 /// and interrupts come in between. All they remember is in registers, which every handler preserves.
 /// The repetition is ours, so its fetch is free. Each part has to take time by itself.
 @overflow(wrap)
-priv fn Gba.repeat_call(mut gba: Gba, op: u32) {
+fn Gba.repeat_call(mut gba: Gba, op: u32) {
     gba.fetch_time = 0
     if gba.code.buffered { gba.now -= 1 }
     gba.cpu.fetched = gba.cpu.decoded

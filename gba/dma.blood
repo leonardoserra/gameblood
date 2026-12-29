@@ -85,6 +85,7 @@ fn Gba.write_dma(mut gba: Gba, channel: u64, old: u16) {
     let control = gba.io[at + 5]
     if control & 0x8000 == 0 {
         gba.dma.waiting &= ~(1 << channel.to_u8())
+        if gba.dma.running.to_u64() == channel { gba.dma.running = NO_CHANNEL }
     } else if old & 0x8000 == 0 {
         // Address lines that a channel does not have.
         let from = (gba.io[at + 1].to_u32() << 16) | gba.io[at].to_u32()
@@ -109,10 +110,11 @@ priv fn Gba.reload_count(mut gba: Gba, channel: u64) {
     gba.dma.channels[channel].left = if count == 0 { limit } else { count }
 }
 
-/// Starts the transfer of `channel` if it is on and waits for `start`, which came at `time`.
+/// Starts the transfer of `channel` if it is on and waits for `start`, which came at `time`. One that still
+/// runs goes on.
 @overflow(wrap)
 fn Gba.start_dma(mut gba: Gba, channel: u64, start: u16, time: u64) {
-    if !gba.waits_for(channel, start) { return }
+    if !gba.waits_for(channel, start) || (gba.dma.waiting >> channel.to_u8()) & 1 != 0 { return }
     if feeds_sound(channel, start) { gba.dma.channels[channel].left = 4 }
     gba.dma.channels[channel].at = time + 2
     gba.dma.waiting |= 1 << channel.to_u8()
@@ -214,7 +216,8 @@ priv fn Gba.copy_plain(mut gba: Gba, from: u32, to: u32, from_step: u32, to_step
     let target = gba.block_at(to)
     if source.mask == 0 || target.mask == 0 || target.in_rom || (source.in_rom && from & 0x1_ffff == 0) { return 0 }
     let kind = if wide { WORD_NEXT } else { HALF_NEXT }
-    let cost = (gba.waits[kind + (from >> 24).to_u64()] + gba.waits[kind + (to >> 24).to_u64()]).to_u64()
+    let store_cost = gba.waits[kind + (to >> 24).to_u64()].to_u64()
+    let cost = gba.waits[kind + (from >> 24).to_u64()].to_u64() + store_cost
     let count = std.num.min((limit - gba.now + cost - 1) / cost, left.to_u64()).to_u32()
     count = std.num.min(count, room(from & source.mask, source.mask, from_step))
     count = std.num.min(count, room(to & target.mask, target.mask, to_step))
@@ -235,7 +238,8 @@ priv fn Gba.copy_plain(mut gba: Gba, from: u32, to: u32, from_step: u32, to_step
         b += b_step
     }
     gba.idle(count.to_u64() * cost)
-    if source.in_rom { gba.restart_stream() }
+    // The prefetch buffer starts again after the last load.
+    if source.in_rom { gba.stream = gba.now - store_cost + gba.code.first_half }
     count
 }
 

@@ -88,7 +88,6 @@ test "a loaded state equals the original in every field and stays equal" {
         stir(mut machine, mut state, 200 + seed)
         stir(mut copy, mut state, 300)
         machine.now += 1
-        machine.cpu.in_halt = seed % 2 == 0
         if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
         if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
         if machine.cpu.halted { asleep += 1 }
@@ -437,6 +436,35 @@ test "RegisterRamReset clears what R0 names, but not the last 512 bytes of the i
         machine.cpu.r[0] = 1 << part
         machine.call_bios(0, 1)
         for i in 0..6u32 { assert machine.load32(places[i], WORD) == if i == part { 0 } else { 0x1111_1111 } }
+    }
+}
+
+test "a handler can sleep in Halt while the program does, in both states" {
+    // SWI 2; LDRH R1, [04000006]; STRH R1, [03000002]; the end
+    let arm = [0xef02_0000u32, 0xe3a0_3301, 0xe1d3_10b6, 0xe3a0_2403, 0xe1c2_10b2, 0xeaff_fffe]
+    let thumb = [0xdf02u16, 0x2304, 0x061b, 0x88d9, 0x2203, 0x0612, 0x8051, 0xe7fe]
+    // Acknowledges, sleeps, acknowledges and writes the line to 03000000.
+    let handler: [u32; 12] = [
+        0xe3a0_3301, 0xe283_3c02, 0xe1d3_10b2, 0xe1c3_10b2, 0xef02_0000, 0xe1d3_10b2, 0xe1c3_10b2
+        0xe3a0_3301, 0xe1d3_10b6, 0xe3a0_2403, 0xe1c2_10b0, 0xe12f_ff1e
+    ]
+    for state in [false, true] {
+        let machine = if state { boot_thumb(thumb)? } else { boot(arm)? }
+        install_handler(mut machine)
+        for i in 0..handler.len() { machine.store32(0x0300_1000 + 4 * i.to_u32(), handler[i], WORD) }
+        // VBlank and line 200
+        machine.store16(0x0400_0004, 0xc828, HALF)
+        machine.store16(0x0400_0200, 5, HALF)
+        let before = machine.cpu.r
+        machine.cpu.r[11] = 0x1111
+        machine.cpu.r[12] = 0x1212
+        machine.cpu.r[14] = 0x1414
+        finish(mut machine)
+        assert machine.load16(0x0300_0000, HALF) == 200 && machine.load16(0x0300_0002, HALF) == 200
+        assert machine.cpu.r[11] == 0x1111 && machine.cpu.r[12] == 0x1212 && machine.cpu.r[14] == 0x1414
+        assert machine.cpu.r[13] == before[13] && machine.cpu.thumb == state && machine.cpu.mode == SYSTEM
+        // R13 of the supervisor
+        assert machine.cpu.banked[6] == 0x0300_7fe0
     }
 }
 

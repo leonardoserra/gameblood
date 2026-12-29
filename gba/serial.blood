@@ -14,6 +14,9 @@ priv const UART: u16 = 0x3000
 
 priv const SERIAL_IRQ: u16 = 0x80
 
+/// Measured on a console by the mGBA suite, the same for both clocks and both lengths. The cause is unknown.
+priv const LATENCY: u64 = 6
+
 /// After a write to a register of the serial port that held `old`. Bits that show the state of lines and
 /// queues do not take the written value.
 @overflow(wrap)
@@ -53,7 +56,7 @@ priv fn Gba.start_serial(mut gba: Gba, old: u16) {
         gba.serial_due = NEVER
     } else if old & 0x80 == 0 && control & MULTIPLAYER == 0 && control & 1 != 0 {
         let bits: u64 = if control & MODE == NORMAL_32 { 32 } else { 8 }
-        gba.serial_due = gba.now + bits * if control & 2 != 0 { 8 } else { 64 }
+        gba.serial_due = gba.now + bits * (if control & 2 != 0 { 8 } else { 64 }) + LATENCY
     }
     gba.plan()
 }
