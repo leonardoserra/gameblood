@@ -1,0 +1,321 @@
+namespace gba
+
+/// Volumes and outputs of the queues, the master switch, and the level of silence.
+const SOUNDCNT_H: u64 = 0x082 / 2
+const SOUNDCNT_X: u64 = 0x084 / 2
+const SOUNDBIAS: u64 = 0x088 / 2
+
+/// log2 of the CPU cycles in one tick of the four tone and noise channels.
+priv const TICK: u64 = 3
+/// log2 of the CPU cycles between two edges of the 512 Hz clock of their sequencer.
+priv const EDGE: u64 = 14
+
+/// Sample value of one of the 1024 steps of the output. Each tone or noise channel of `chip.Psg` then spans a
+/// quarter of them, each queue all.
+priv const STEP: i32 = 34
+/// Sources of the speaker behind the four channels.
+priv const QUEUE_SOURCE: u64 = 4
+priv const BIAS_SOURCE: u64 = 6
+
+/// By byte from 04000060 on: the register of `chip.Psg`.
+priv const PSG_REGISTER: [u8; 48] = [
+    0, 99, 1, 2, 3, 4, 99, 99, 6, 7, 99, 99, 8, 9, 99, 99
+    10, 99, 11, 12, 13, 14, 99, 99, 16, 17, 99, 99, 18, 19, 99, 99
+    20, 21, 99, 99, 22, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99
+]
+
+/// Samples that wait for the overflows of a timer: FIFO A or B.
+@derive(Copy, Eq)
+pub struct Queue {
+    pub bytes: [u8; 32]
+    /// Bytes written and read so far, modulo 256.
+    pub written: u8
+    pub read: u8
+    /// What plays since the last overflow. An empty queue goes on with it.
+    pub sample: u8
+}
+
+@derive(Eq)
+pub struct Sound {
+    pub psg: chip.Psg
+    pub queues: [Queue; 2]
+    /// Not part of a saved state.
+    pub speaker: chip.Speaker
+    /// Next edge of the sequencer clock. Follows from the time.
+    pub due: u64
+    /// Time that the sound slept through in STOP.
+    pub slept: u64
+}
+
+fn Sound.silent(now: u64) -> Sound {
+    let speaker = chip.Speaker.new()
+    speaker.lowest = 0
+    speaker.highest = (0x3ff * STEP).to_i64() << chip.FRACTION
+    let queue = Queue { bytes: [0u8; 32], written: 0, read: 0, sample: 0 }
+    Sound { psg: chip.Psg.new(.Advance, now >> TICK), queues: [queue; 2], speaker: move speaker, due: NEVER, slept: 0 }
+}
+
+fn Gba.sync_sound(mut gba: Gba, mut s: chip.Sync) {
+    // Without power nothing brings it up to now.
+    if !gba.has_sound() && !gba.cpu.stopped { gba.sound.psg.now = gba.sound_time(gba.now) }
+    gba.sound.psg.sync(mut s)
+    for i in 0..2u64 {
+        s.bytes(mut gba.sound.queues[i].bytes)
+        s.u8(mut gba.sound.queues[i].written)
+        s.u8(mut gba.sound.queues[i].read)
+        s.u8(mut gba.sound.queues[i].sample)
+    }
+    s.u64(mut gba.sound.slept)
+}
+
+@inline
+@overflow(wrap)
+fn Queue.count(q: Queue) -> u8 { q.written - q.read }
+
+/// A full queue takes no more.
+@inline
+@overflow(wrap)
+priv fn Queue.push(mut q: Queue, value: u8) {
+    if q.count() >= 32 { return }
+    q.bytes[q.written & 31] = value
+    q.written += 1
+}
+
+/// After a state was loaded or saved. A damaged one must not make the sound catch up for years. Changes nothing
+/// in a sound one.
+@overflow(wrap)
+fn Gba.bound_sound(mut gba: Gba, loaded: bool) {
+    gba.sound.psg.now &= 0x01ff_ffff_ffff_ffff
+    if !gba.cpu.stopped && gba.sound_time(gba.now) - gba.sound.psg.now > 0x1_0000 { gba.sound.slept = gba.now - (gba.sound.psg.now << TICK) }
+    for i in 0..2u64 {
+        if gba.sound.queues[i].count() > 32 { gba.sound.queues[i].read = gba.sound.queues[i].written }
+    }
+    gba.schedule_sound()
+    if loaded { gba.start_speaker() }
+}
+
+/// Tells the speaker the present levels.
+priv fn Gba.start_speaker(mut gba: Gba) {
+    let now = gba.sound.psg.now
+    gba.sound.psg.run(now, mut gba.sound.speaker)
+    for i in 0..2u64 { gba.tell_queue(i, now) }
+    gba.tell_bias()
+    gba.sound.speaker.settle(now)
+}
+
+/// Samples per second and output, or 0 to emulate without sound, which is faster. Small changes of
+/// the rate while it plays keep the sound in step with the audio device. The highest rate is 192000.
+pub fn Gba.set_rate(mut gba: Gba, rate: u32) {
+    gba.catch_up_sound()
+    let start = gba.sound.speaker.off()
+    gba.sound.speaker.set_rate(rate)
+    if start { gba.start_speaker() }
+}
+
+/// Fills `out` with the sound made since the last call, left and right in turn, and returns the number
+/// of pairs. When nobody takes them, the oldest are dropped after 3500.
+pub fn Gba.take_sound(mut gba: Gba, mut out: [i16]) -> u64 {
+    gba.catch_up_sound()
+    gba.sound.speaker.take(mut out)
+}
+
+/// The master switch is on.
+@inline(always)
+fn Gba.has_sound(gba: Gba) -> bool { gba.io[SOUNDCNT_X] & 0x80 != 0 }
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.sound_time(gba: Gba, time: u64) -> u64 { (time - gba.sound.slept) >> TICK }
+
+fn Gba.catch_up_sound(mut gba: Gba) {
+    gba.settle()
+    gba.run_sound(gba.now)
+}
+
+priv fn Gba.run_sound(mut gba: Gba, time: u64) {
+    if gba.cpu.stopped { return }
+    gba.count_timers(time)
+    let now = gba.sound_time(time)
+    gba.sound.psg.run(now, mut gba.sound.speaker)
+    gba.sound.speaker.finish(now)
+}
+
+@overflow(wrap)
+priv fn Gba.schedule_sound(mut gba: Gba) {
+    let slept = gba.sound.slept
+    gba.sound.due = if gba.has_sound() && !gba.cpu.stopped { slept + ((((gba.now - slept) >> EDGE) + 1) << EDGE) } else { NEVER }
+}
+
+@overflow(wrap)
+priv fn Gba.clock_level(gba: Gba, time: u64) -> bool { ((time - gba.sound.slept) >> EDGE) & 1 != 0 }
+
+/// An edge of the sequencer clock.
+fn Gba.clock_sound(mut gba: Gba) {
+    let time = gba.sound.due
+    gba.run_sound(time)
+    gba.sound.psg.clock(gba.clock_level(time))
+    gba.sound.due = time + (1 << EDGE)
+}
+
+/// STOP begins or ends. The sound stands still meanwhile.
+@overflow(wrap)
+fn Gba.stop_sound(mut gba: Gba, stop: bool) {
+    if stop { gba.catch_up_sound() } else { gba.sound.slept = gba.now - (gba.sound.psg.now << TICK) }
+    gba.cpu.stopped = stop
+    gba.schedule_sound()
+    gba.plan()
+}
+
+/// The overflows up to `time` that the timers have not counted yet. Each takes a sample from the queues that
+/// follow its timer, and asks for more when 16 or fewer are left.
+@inline(never)
+@overflow(wrap)
+fn Gba.play_queues(mut gba: Gba, time: u64) {
+    if gba.cpu.stopped { return }
+    for i in 0..2u64 {
+        let timer = gba.queue_timer(i)
+        let first = gba.sample_time(timer, 1)
+        if first > time { continue }
+        let gap = gba.overflow_gap(timer)
+        let overflows = (time - first) / gap + 1
+        let count = gba.sound.queues[i].count().to_u64()
+        let taken = std.num.min(overflows, count)
+        for k in 0..taken {
+            gba.sound.queues[i].sample = gba.sound.queues[i].bytes[gba.sound.queues[i].read & 31]
+            gba.sound.queues[i].read += 1
+            gba.tell_queue(i, gba.sound_time(first + k * gap))
+        }
+        if count - taken > 16 { continue }
+        let asked = first + (std.num.max(count, 17) - 17) * gap
+        for channel in 1..3u64 {
+            if gba.feeds_queue(channel, i) { gba.start_dma(channel, SPECIAL, asked) }
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.queue_timer(gba: Gba, queue: u64) -> u64 { ((gba.io[SOUNDCNT_H] >> (10 + 4 * queue).to_u16()) & 1).to_u64() }
+
+/// The time of the next overflow at which a queue asks for more and a channel listens.
+@overflow(wrap)
+fn Gba.request_due(gba: Gba) -> u64 {
+    let due = NEVER
+    if gba.cpu.stopped { return due }
+    for channel in 1..3u64 {
+        if !gba.waits_for(channel, SPECIAL) || (gba.dma.waiting >> channel.to_u8()) & 1 != 0 { continue }
+        for i in 0..2u64 {
+            if gba.feeds_queue(channel, i) {
+                let count = gba.sound.queues[i].count().to_u64()
+                due = std.num.min(due, gba.sample_time(gba.queue_timer(i), std.num.max(count, 17) - 16))
+            }
+        }
+    }
+    due
+}
+
+/// From time `at` on. The left output is bit 9 of SOUNDCNT_H for FIFO A, the right one bit 8.
+@inline
+@overflow(wrap)
+priv fn Gba.tell_queue(mut gba: Gba, i: u64, at: u64) {
+    if gba.sound.speaker.off() { return }
+    let control = if gba.has_sound() { gba.io[SOUNDCNT_H] } else { 0 }
+    let sample = gba.sound.queues[i].sample.to_i8().to_i32()
+    let level = sample * STEP * if (control >> (2 + i).to_u16()) & 1 != 0 { 4 } else { 2 }
+    let sides = control >> (8 + 4 * i).to_u16()
+    gba.sound.speaker.set_level(QUEUE_SOURCE + i, at, if sides & 2 != 0 { level } else { 0 }, if sides & 1 != 0 { level } else { 0 })
+}
+
+priv fn Gba.tell_bias(mut gba: Gba) {
+    if gba.sound.speaker.off() { return }
+    let level = (gba.io[SOUNDBIAS] & 0x3fe).to_i32() * STEP
+    gba.sound.speaker.set_level(BIAS_SOURCE, gba.sound.psg.now, level, level)
+}
+
+/// The words around 04000084 and in the wave memory.
+@inline(never)
+@overflow(wrap)
+fn Gba.read_sound(mut gba: Gba, at: u32) -> u32 {
+    if at & 0xfc == 0x84 {
+        gba.catch_up_sound()
+        return (gba.sound.psg.read(chip.NR52) & 0x8f).to_u32()
+    }
+    let word: u32 = 0
+    for i in 0..4u32 { word |= gba.sound.psg.read_wave(((at & 12) + i).to_u64()).to_u32() << (8 * i) }
+    word
+}
+
+/// Writes the bytes of `mask` in the halfword at `at`, 04000060 to 040000A7. The bits of `bits` can be read back.
+@inline(never)
+@overflow(wrap)
+fn Gba.write_sound(mut gba: Gba, at: u32, value: u16, mask: u16, bits: u16) {
+    gba.catch_up_sound()
+    let offset = (at & 0xfe).to_u64()
+    if offset >= 0x90 {
+        for i in 0..2u64 {
+            let shift = (8 * i).to_u16()
+            if (mask >> shift) & 0xff == 0 { continue }
+            let byte = (value >> shift).to_u8()
+            if offset < 0xa0 {
+                gba.sound.psg.write_wave(offset - 0x90 + i, byte)
+            } else {
+                gba.sound.queues[(offset >> 2) & 1].push(byte)
+            }
+        }
+        return gba.plan()
+    }
+    let was_on = gba.has_sound()
+    // The registers of the tone and noise channels take nothing without power.
+    if offset < 0x82 && !was_on { return }
+    gba.io[offset / 2] = (gba.io[offset / 2] & ~bits) | (value & bits)
+    let now = gba.sound.psg.now
+    match offset {
+        0x82 => {
+            for i in 0..2u64 {
+                if (value & mask) >> (11 + 4 * i).to_u16() & 1 != 0 { gba.sound.queues[i].read = gba.sound.queues[i].written }
+                gba.tell_queue(i, now)
+            }
+            // A quarter, a half, whole. 3 is not allowed.
+            gba.sound.psg.halvings = 2 - std.num.min(gba.io[SOUNDCNT_H] & 3, 2).to_u8()
+        }
+        0x88 => gba.tell_bias()
+        _ => {
+            if offset == 0x84 && !was_on { gba.sound.psg.clock(gba.clock_level(gba.now)) }
+            for i in 0..2u64 {
+                let register = PSG_REGISTER[offset - 0x60 + i]
+                let shift = (8 * i).to_u16()
+                if register != 99 && (mask >> shift) & 0xff != 0 { gba.sound.psg.write(register.to_u64(), (value >> shift).to_u8()) }
+            }
+            if offset == 0x84 {
+                if !gba.has_sound() {
+                    for i in 0x060 / 2..0x082 / 2u64 { gba.io[i] = 0 }
+                }
+                for i in 0..2u64 { gba.tell_queue(i, now) }
+                gba.schedule_sound()
+            }
+        }
+    }
+    gba.plan()
+}
+
+/// The whole transfer of a channel that feeds a queue, when nothing can come in between. The most frequent
+/// event in games with music.
+@overflow(wrap)
+fn Gba.fill_queue(mut gba: Gba, channel: u64, from: u32, step: u32, limit: u64) -> bool {
+    let queue = (gba.dma.channels[channel].to >> 2 & 1).to_u64()
+    // A little more than it can take
+    let end = gba.now + 4 * gba.waits[WORD + (from >> 24).to_u64()].to_u64() + 10
+    if end > limit || from < 0x0200_0000 || gba.dma.channels[channel].left != 4 || !gba.feeds_queue(channel, queue) { return false }
+    gba.count_timers(gba.now)
+    // It must neither run empty nor over meanwhile.
+    let count = gba.sound.queues[queue].count()
+    if count < 4 || count > 16 { return false }
+    for i in 0..4u32 {
+        let at = from + i * step
+        let word = gba.load32(at, if i == 0 || starts_block(at) { WORD } else { WORD_NEXT })
+        gba.idle(1)
+        for k in 0..4u32 { gba.sound.queues[queue].push((word >> (8 * k)).to_u8()) }
+        gba.dma.bus = word
+    }
+    true
+}

@@ -15,7 +15,7 @@ pub struct Gba {
     pub now: u64
     /// Time at which `attend` has to run.
     pub next: u64
-    /// Time of the first event of video, timers and serial port. Follows from their state.
+    /// Time of the first event of video, timers, sound and serial port. Follows from their state.
     pub due: u64
     /// Time at which the prefetch buffer has the next halfword of the cartridge.
     pub stream: u64
@@ -33,6 +33,7 @@ pub struct Gba {
     pub timers: [Timer; 4]
     /// End of the transfer on the serial port.
     pub serial_due: u64
+    pub sound: Sound
     pub video: Video
     pub rom: Vec<u8>
     /// All other memories, one after another.
@@ -82,6 +83,7 @@ pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
         dma: Dma.idle()
         timers: [Timer { count: 0, at: 0 }; 4]
         serial_due: NEVER
+        sound: Sound.silent(now)
         video: Video { line_at: now, due: now + 1006, origin: [0u32; 4], switches: 0, windows_open: 0 }
         has_sram
         rom: move rom
@@ -166,11 +168,13 @@ pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
     gba.dma.sync(mut s)
     for i in 0..4u64 { gba.timers[i].sync(mut s) }
     s.u64(mut gba.serial_due)
+    gba.sync_sound(mut s)
     gba.video.sync(mut s)
     s.bytes(mut gba.ram)
     gba.code = Code.unmapped()
     gba.update_waits()
     gba.bound_times()
+    gba.bound_sound(!s.saving)
     gba.busy_until = 0
     gba.plan()
 }
@@ -206,6 +210,8 @@ priv fn Gba.run_events(mut gba: Gba) {
             gba.video_event()
         } else if gba.serial_due == gba.due {
             gba.finish_serial()
+        } else if gba.sound.due == gba.due {
+            gba.clock_sound()
         } else {
             gba.count_timers(gba.due)
         }
@@ -216,6 +222,6 @@ priv fn Gba.run_events(mut gba: Gba) {
 
 /// Call after any change to the time of an event.
 fn Gba.plan(mut gba: Gba) {
-    gba.due = std.num.min(std.num.min(gba.video.due, gba.serial_due), gba.timer_due())
+    gba.due = std.num.min(std.num.min(gba.video.due, gba.serial_due), std.num.min(gba.sound.due, gba.timer_due()))
     gba.schedule()
 }

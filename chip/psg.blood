@@ -9,6 +9,7 @@ priv const NEVER: u64 = std.u64.MAX
 // registers of channel c begin at 5 * c.
 pub const NR52: u64 = 22
 priv const NR10: u64 = 0
+/// On the Advance also: 40 picks the bank of the wave memory, 20 plays both one after the other.
 priv const NR30: u64 = 10
 priv const NR32: u64 = 12
 priv const NR43: u64 = 18
@@ -28,13 +29,14 @@ priv const DUTY: [u8; 4] = [0x80, 0x81, 0xe1, 0x7e]
 /// Sample value of one unit at the mixer. Four channels swing over 4 * 30 * 8 units. That could fill the
 /// range of a sample, but behind the capacitors a sudden change of the average comes on top.
 const GAIN: i32 = 36
-/// NR32: silent, whole, half, a quarter.
+/// NR32: silent, whole, half, a quarter. On the Advance 80 stands for three quarters.
 priv const WAVE_SHIFT: [u8; 4] = [4, 0, 1, 2]
 
 @derive(Copy, Eq)
 pub enum Wiring {
     Pocket
     Color
+    Advance
 }
 
 @derive(Copy, Eq)
@@ -75,7 +77,8 @@ pub struct Psg {
     /// The channels that are on, as in the low bits of NR52.
     pub on: u8
     pub channels: [Channel; 4]
-    pub wave: [u8; 16]
+    /// Two banks. Only the Advance has the second one.
+    pub wave: [u8; 32]
     pub noise: u16
     /// Divides the clock of the noise. The shift in NR43 picks the bit whose rise moves the noise.
     pub noise_divider: u16
@@ -98,6 +101,8 @@ pub struct Psg {
     pub sweep_down: bool
     /// Time at which the sweep finds its next frequency out of range.
     pub sweep_due: u64
+    /// How many times the mixer halves the levels. 0 except on the Advance.
+    pub halvings: u8
 }
 
 priv fn Channel.silent(length: u16) -> Channel {
@@ -111,9 +116,9 @@ pub fn Psg.new(wiring: Wiring, now: u64) -> Psg {
     Psg {
         wiring, now, registers: [0u8; 23], on: 0
         channels: [Channel.silent(0); 4]
-        wave: [0u8; 16], noise: 0, noise_divider: 0, divided_at: NEVER, divide_late: 0, powered_at: now
+        wave: [0u8; 32], noise: 0, noise_divider: 0, divided_at: NEVER, divide_late: 0, powered_at: now
         clock_high: false, sequence: 0, uncounted: 0
-        sweep_frequency: 0, sweep_left: 0, sweep_on: false, sweep_down: false, sweep_due: NEVER
+        sweep_frequency: 0, sweep_left: 0, sweep_on: false, sweep_down: false, sweep_due: NEVER, halvings: 0
     }
 }
 
@@ -153,6 +158,17 @@ pub fn Psg.sync(mut p: Psg, mut s: Sync) {
     s.bool(mut p.sweep_on)
     s.bool(mut p.sweep_down)
     s.u64(mut p.sweep_due)
+    s.u8(mut p.halvings)
+    if !s.saving { p.bound_times() }
+}
+
+/// A damaged state must not make `run` catch up for years. Changes nothing in a sound one.
+@overflow(wrap)
+priv fn Psg.bound_times(mut p: Psg) {
+    for i in 0..4u64 {
+        if p.playing(i) && p.channels[i].due - p.now > 0x2000 { p.channels[i].due = p.now }
+    }
+    p.sweep_due = std.num.max(p.sweep_due, p.now)
 }
 
 /// Lets time pass and tells `speaker` every change of a level. Call it before each write, before
@@ -202,12 +218,18 @@ priv fn Psg.play(mut p: Psg, until: u64, mut speaker: Speaker) {
 }
 
 /// The converters turn 0 into their highest level and 15 into their lowest. One that is switched off
-/// keeps its level, which the speaker lets fade.
+/// keeps its level, which the speaker lets fade. The Advance has none: it adds up numbers, and a silent
+/// channel adds 0.
 @inline
 @overflow(wrap)
 priv fn Psg.tell(p: Psg, i: u64, at: u64, mut speaker: Speaker) {
-    if !p.converter_on(i) { return }
-    let level = (15 - 2 * p.digital(i).to_i32()) * GAIN
+    let level: i32 = if p.wiring == .Advance {
+        2 * p.digital(i).to_i32() * (GAIN >> p.halvings.to_i32())
+    } else if p.converter_on(i) {
+        (15 - 2 * p.digital(i).to_i32()) * GAIN
+    } else {
+        return
+    }
     speaker.set_level(i, at, level * p.channels[i].left.to_i32(), level * p.channels[i].right.to_i32())
 }
 
@@ -219,6 +241,7 @@ pub fn Psg.digital(p: Psg, i: u64) -> u8 {
     if !p.playing(i & 3) {
         0
     } else if i == WAVE {
+        if p.wiring == .Advance && p.registers[NR32] & 0x80 != 0 { return (c.output * 3) >> 2 }
         c.output >> WAVE_SHIFT[(p.registers[NR32] >> 5) & 3]
     } else if c.output != 0 {
         c.volume
@@ -255,10 +278,11 @@ priv fn Psg.play_square(mut p: Psg, i: u64, until: u64, mut speaker: Speaker) {
 @overflow(wrap)
 priv fn Psg.play_wave(mut p: Psg, until: u64, mut speaker: Speaker) {
     let period = p.channels[WAVE].period(WAVE)
+    let last = p.last_wave_step()
     while p.channels[WAVE].due <= until {
         let at = p.channels[WAVE].due
         p.channels[WAVE].due = at + period
-        p.channels[WAVE].step = (p.channels[WAVE].step + 1) & 31
+        p.channels[WAVE].step = (p.channels[WAVE].step + 1) & last
         p.channels[WAVE].stepped_at = at
         let output = p.sample()
         if output != p.channels[WAVE].output {
@@ -268,10 +292,16 @@ priv fn Psg.play_wave(mut p: Psg, until: u64, mut speaker: Speaker) {
     }
 }
 
+/// The wave form has 32 steps, or 64 in both banks.
+priv fn Psg.last_wave_step(p: Psg) -> u8 { if p.wiring == .Advance && p.registers[NR30] & 0x20 != 0 { 63 } else { 31 } }
+
+/// Where the bank that NR30 picks begins.
+priv fn Psg.wave_bank(p: Psg) -> u8 { if p.wiring == .Advance { (p.registers[NR30] & 0x40) >> 2 } else { 0 } }
+
 @overflow(wrap)
 priv fn Psg.sample(p: Psg) -> u8 {
     let step = p.channels[WAVE].step
-    (p.wave[(step >> 1) & 15] >> (4 - (step & 1) * 4)) & 15
+    (p.wave[((step >> 1) & 31) ^ p.wave_bank()] >> (4 - (step & 1) * 4)) & 15
 }
 
 @overflow(wrap)
@@ -359,7 +389,7 @@ priv fn Psg.skip_channel(mut p: Psg, i: u64, until: u64) {
     p.channels[i].stepped_at = due + (steps - 1) * period
     let step = p.channels[i].step + steps.to_u8()
     if i == WAVE {
-        p.channels[i].step = step & 31
+        p.channels[i].step = step & p.last_wave_step()
         p.channels[i].output = p.sample()
     } else {
         p.channels[i].step = step & 7
@@ -523,7 +553,7 @@ priv fn Psg.set_frequency(mut p: Psg, i: u64, frequency: u16) {
     p.channels[i].frequency = frequency
     let stepped_at = p.channels[i].stepped_at
     let odd = (p.now - p.powered_at) & 1
-    if i != WAVE && (stepped_at == p.now || (p.wiring == .Color && stepped_at + odd == p.now)) {
+    if i != WAVE && (stepped_at == p.now || (p.wiring != .Pocket && stepped_at + odd == p.now)) {
         p.channels[i].due = stepped_at + p.channels[i].period(i)
     }
 }
@@ -612,10 +642,12 @@ priv fn Psg.garble_wave(mut p: Psg) {
 }
 
 /// Memory of the wave channel. While the channel plays, only the byte it uses can be reached, and on
-/// the Pocket only at the moment it is read.
+/// the Pocket only at the moment it is read. On the Advance it is always the bank that NR30 does not pick.
 @overflow(wrap)
 priv fn Psg.wave_index(p: Psg, at: u64) -> Option<u64> {
-    if p.on & 4 == 0 {
+    if p.wiring == .Advance {
+        .Some((at & 15) + (p.wave_bank() ^ 16).to_u64())
+    } else if p.on & 4 == 0 {
         .Some(at & 15)
     } else if p.wiring == .Color || p.channels[WAVE].stepped_at == p.now {
         .Some(((p.channels[WAVE].step >> 1) & 15).to_u64())

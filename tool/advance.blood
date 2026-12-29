@@ -7,8 +7,11 @@ fn is_advance(path: str, rom: Vec<u8>) -> bool {
     path.ends_with(".gba") || (rom.len() >= 0xc0 && rom[0xb2] == 0x96 && !path.ends_with(".gb") && !path.ends_with(".gbc"))
 }
 
-/// Runs `frames` frames with the keys of `presses` and returns the RGBA pixels of the last one.
-fn advance_picture(move machine: gba.Gba, presses: Vec<Press>, frames: u64) -> Vec<u8> {
+/// Runs `frames` frames with the keys of `presses` and returns the RGBA pixels of the last one. Adds the samples
+/// of a WAV file to `sound` unless `rate` is 0.
+fn advance_picture(move machine: gba.Gba, presses: Vec<Press>, frames: u64, rate: u32, mut sound: Vec<u8>) -> Vec<u8> {
+    machine.set_rate(rate)
+    let samples: Vec<i16> = Vec.filled(4096, 0)
     let pressed: u64 = 0
     for frame in 0..frames {
         while pressed < presses.len() && frame * gb.FRAME >= presses[pressed].at {
@@ -16,6 +19,8 @@ fn advance_picture(move machine: gba.Gba, presses: Vec<Press>, frames: u64) -> V
             pressed += 1
         }
         machine.run_frame(frame + 1 == frames)
+        let count = machine.take_sound(mut samples) * 2
+        push_samples(mut sound, samples[..count])
     }
     let pixels: Vec<u8> = Vec.filled(gba.WIDTH * gba.HEIGHT * 4, 0)
     machine.write_rgba(mut pixels)
@@ -23,13 +28,23 @@ fn advance_picture(move machine: gba.Gba, presses: Vec<Press>, frames: u64) -> V
 }
 
 fn bench_advance(move rom: Vec<u8>, frames: u64) needs { std.sys.Stdio } fails { gba.BadSize, std.sys.IoError } {
-    let machine = gba.Gba.new(rom.clone())?
-    machine.run_frame(true)
-    let allocs = std.perf.heap_allocs()
-    let start = std.perf.now_ns()
-    for _ in 0..frames { machine.run_frame(true) }
-    let time = std.perf.now_ns() - start
-    allocs = (std.perf.heap_allocs() - allocs) / frames
+    let time: u64 = 0
+    for rate in [48000u32, 0] {
+        let machine = gba.Gba.new(rom.clone())?
+        machine.set_rate(rate)
+        machine.run_frame(true)
+        let samples: Vec<i16> = Vec.filled(4096, 0)
+        let allocs = std.perf.heap_allocs()
+        let start = std.perf.now_ns()
+        for _ in 0..frames {
+            machine.run_frame(true)
+            machine.take_sound(mut samples)
+        }
+        time = std.perf.now_ns() - start
+        allocs = (std.perf.heap_allocs() - allocs) / frames
+        let name = if rate == 0 { "muted" } else { "with sound" }
+        std.sys.Stdio.write_out("$name: ${thousandths(time / 1000 / frames)} ms per frame, $allocs heap allocations per frame\n")?
+    }
 
     let counter = gba.Gba.new(move rom)?
     counter.run_frame(false)
@@ -45,7 +60,7 @@ fn bench_advance(move rom: Vec<u8>, frames: u64) needs { std.sys.Stdio } fails {
         }
     }
     let share = halted * 100 / (counter.now - begin)
-    std.sys.Stdio.write_out("${thousandths(time / 1000 / frames)} ms per frame, ${thousandths(time * 1000 / std.num.max(instructions, 1))} ns per instruction, ${instructions / frames} instructions per frame, $share% halted, $allocs heap allocations per frame, $frames frames\n")?
+    std.sys.Stdio.write_out("${thousandths(time * 1000 / std.num.max(instructions, 1))} ns per instruction, ${instructions / frames} instructions per frame, $share% halted, $frames frames\n")?
 }
 
 fn thousandths(x: u64) -> str {

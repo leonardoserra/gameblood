@@ -59,9 +59,7 @@ priv fn readable() -> [u16; 512] {
     table[0x07c / 2] = 0x40ff
     table[0x080 / 2] = 0xff77
     table[0x082 / 2] = 0x770f
-    table[0x084 / 2] = 0x008f
     table[0x088 / 2] = 0xc3fe
-    for i in 0..8u64 { table[0x090 / 2 + i] = 0xffff }
     // DMA
     for i in 0..3u64 { table[(0x0ba + 12 * i) / 2] = 0xf7e0 }
     table[0x0de / 2] = 0xffe0
@@ -106,7 +104,6 @@ priv fn writable() -> [u16; 512] {
     table[0x074 / 2] = 0xc7ff
     table[0x078 / 2] = 0xff3f
     table[0x07c / 2] = 0xc0ff
-    table[0x082 / 2] = 0xff0f
     table[0x084 / 2] = 0x0080
     for i in 0..4u64 {
         for j in 0..5u64 { table[0x0b0 / 2 + 6 * i + j] = 0xffff }
@@ -131,7 +128,11 @@ fn Gba.read_io(mut gba: Gba, at: u32) -> u32 {
         gba.count_timers(gba.now)
         return (gba.io[i + 1].to_u32() << 16) | gba.timers[(i >> 1) & 3].count.to_u32()
     }
-    if READABLE[i] | READABLE[i + 1] == 0 { return gba.open_bus() }
+    if READABLE[i] | READABLE[i + 1] == 0 {
+        // These have a value of their own.
+        if at & 0x3fc == 0x084 || at & 0x3f0 == 0x090 { return gba.read_sound(at) }
+        return gba.open_bus()
+    }
     ((gba.io[i + 1] & READABLE[i + 1]).to_u32() << 16) | (gba.io[i] & READABLE[i]).to_u32()
 }
 
@@ -147,6 +148,9 @@ fn Gba.write_io(mut gba: Gba, at: u32, value: u32, mask: u32) {
     let i = ((at & 0x3fe) >> 1).to_u64()
     let bits = mask.to_u16() & WRITABLE[i]
     if at & 0x3f0 == 0x100 { return gba.write_timer(i, value.to_u16(), bits) }
+    if i >= 0x060 / 2 && i < 0x0a8 / 2 { return gba.write_sound(at, value.to_u16(), mask.to_u16(), bits) }
+    // Requests of the sound queues before now are none of a channel that comes on now.
+    if i == 0x0c6 / 2 || i == 0x0d2 / 2 { gba.count_timers(gba.now) }
     let old = gba.io[i]
     gba.io[i] = (old & ~bits) | (value.to_u16() & bits)
     match at & 0x3fe {
@@ -157,8 +161,10 @@ fn Gba.write_io(mut gba: Gba, at: u32, value: u32, mask: u32) {
         0x038 | 0x03a => gba.set_origin(2)
         0x03c | 0x03e => gba.set_origin(3)
         0x0ba => gba.write_dma(0, old)
-        0x0c6 => gba.write_dma(1, old)
-        0x0d2 => gba.write_dma(2, old)
+        0x0c6 | 0x0d2 => {
+            gba.write_dma(if i == 0x0c6 / 2 { 1 } else { 2 }, old)
+            gba.plan()
+        }
         0x0de => gba.write_dma(3, old)
         0x120 | 0x122 | 0x128 | 0x12a | 0x134 => gba.write_serial(i, old)
         0x132 => gba.check_keys()
@@ -186,6 +192,6 @@ fn Gba.check_keys(mut gba: Gba) {
 
 fn Gba.halt(mut gba: Gba, stop: bool) {
     gba.cpu.halted = true
-    gba.cpu.stopped = stop
+    if stop != gba.cpu.stopped { gba.stop_sound(stop) }
     gba.schedule()
 }

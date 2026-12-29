@@ -7,7 +7,7 @@ const USAGE: str = """
     tool suite gba DIR...
 
     KEYS: a b select start right left up down, on the Advance also l r. An Advance ROM ends in .gba and has no
-    --model and no --wav.
+    --model.
 
     """
 
@@ -73,7 +73,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
                 _ => fail Usage {}
             }
             "--png" => png = args[i + 1].clone()
-            "--wav" if !advance => wav = args[i + 1].clone()
+            "--wav" => wav = args[i + 1].clone()
             "--keys" => presses = parse_presses(args[i + 1])?
             _ => fail Usage {}
         }
@@ -81,13 +81,15 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     }
     match args[0] {
         "run" if advance => {
-            let pixels = advance_picture(gba.Gba.new(move rom)?, presses, std.num.max(frames, 1))
+            let sound: Vec<u8> = []
+            let pixels = advance_picture(gba.Gba.new(move rom)?, presses, std.num.max(frames, 1), if wav != "" { 48000 } else { 0 }, mut sound)
+            if wav != "" { std.sys.Fs.write(wav, wav_file(sound))? }
             if png != "" { write_png(png, gba.WIDTH, gba.HEIGHT, move pixels)? }
         }
         "bench" if advance => bench_advance(move rom, std.num.max(frames, 1))?
         "run" => {
             let run = Run.new(gb.Gb.new(move rom, model)?, move presses)
-            if wav != "" { std.sys.Fs.write(wav, run.record(frames * gb.FRAME))? }
+            if wav != "" { std.sys.Fs.write(wav, wav_file(run.record(frames * gb.FRAME)))? }
             let pixels = run.picture_at(frames * gb.FRAME)
             std.sys.Stdio.write_out(run.sent)?
             if png != "" { write_png(png, gb.WIDTH, gb.HEIGHT, move pixels)? }
@@ -170,7 +172,7 @@ fn Run.step(mut run: Run) {
     run.sending = sending
 }
 
-/// Runs to master time `at` and returns the sound as a WAV file.
+/// Runs to master time `at` and returns the sound as the samples of a WAV file.
 @overflow(wrap)
 fn Run.record(mut run: Run, at: u64) -> Vec<u8> {
     run.gb.draw = false
@@ -181,9 +183,17 @@ fn Run.record(mut run: Run, at: u64) -> Vec<u8> {
         let next = std.num.min(run.gb.now + gb.FRAME, at)
         while run.gb.now < next { run.step() }
         let count = run.gb.take_sound(mut samples) * 2
-        for sample in samples[..count] { push_number(mut data, sample.to_u16().to_u32(), 2) }
+        push_samples(mut data, samples[..count])
     }
     run.gb.set_rate(0)
+    data
+}
+
+fn push_samples(mut data: Vec<u8>, samples: [i16]) {
+    for sample in samples { push_number(mut data, sample.to_u16().to_u32(), 2) }
+}
+
+priv fn wav_file(data: Vec<u8>) -> Vec<u8> {
     let size = data.len().to_u32()
     let file: Vec<u8> = []
     file.push_bytes(b"RIFF")

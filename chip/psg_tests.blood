@@ -174,7 +174,7 @@ fn random(mut state: u64) -> u64 {
 }
 
 test "all channels skip as far as they play" {
-    for wiring in [Wiring.Pocket, Wiring.Color] {
+    for wiring in [Wiring.Pocket, Wiring.Color, Wiring.Advance] {
         let state: u64 = 99
         let psg = powered(wiring)
         let speaker = Speaker.new()
@@ -215,11 +215,12 @@ fn Reference.look(mut r: Reference, p: Psg) {
     for i in 0..4u64 {
         let on = if i == 2 { p.registers[10] & 0x80 != 0 } else { p.registers[i * 5 + 2] & 0xf8 != 0 }
         // A converter that is off keeps its level.
-        if !on { continue }
+        if !on && p.wiring != .Advance { continue }
         for side in 0..2u64 {
             let shift = (4 - side * 4).to_u8()
             let loudness = if (p.registers[NR51] >> (shift + i.to_u8())) & 1 != 0 { ((p.registers[NR50] >> shift) & 7).to_i32() + 1 } else { 0 }
-            r.levels[i][side] = ((15 - 2 * p.digital(i).to_i32()) * GAIN * loudness).to_f64()
+            let level = if p.wiring == .Advance { 2 * p.digital(i).to_i32() * [36i32, 18, 9][p.halvings] } else { (15 - 2 * p.digital(i).to_i32()) * GAIN }
+            r.levels[i][side] = (level * loudness).to_f64()
         }
     }
 }
@@ -248,10 +249,10 @@ fn Reference.run(mut r: Reference, mut p: Psg, until: u64, speaker: Speaker) {
 test "every sample is the average of what the channels give in its time" {
     for seed in 1..9u64 {
         let state = seed * 0x9e37_79b9
-        let psg = powered(if seed % 2 == 0 { .Pocket } else { .Color })
+        let psg = powered([Wiring.Pocket, Wiring.Color, Wiring.Advance][seed % 3])
         let slow = psg.clone()
         let speaker = Speaker.new()
-        speaker.set_rate(if seed % 3 == 0 { 44100 } else { 48000 })
+        speaker.set_rate(if seed % 2 == 0 { 44100 } else { 48000 })
         let reference = Reference { levels: [[0.0, 0.0]; 4], average: [0.0, 0.0], charge: [0.0, 0.0], place: 0, samples: [] }
         let samples: Vec<i16> = []
         let part: Vec<i16> = Vec.filled(2048, 0)
@@ -262,12 +263,16 @@ test "every sample is the average of what the channels give in its time" {
             let value = random(mut state).to_u8()
             if register < 20 && register % 5 == 4 { value |= 0x80 }
             if register < 20 && register % 5 == 2 && step % 8 != 0 { value |= 0xa0 }
-            if register == 10 { value = if step % 3 == 0 { 0 } else { 0x80 } }
+            if register == 10 { value = (value & 0x7f) | if step % 3 == 0 { 0 } else { 0x80 } }
             if step % 2 == 0 { high = !high }
             psg.write(register, value)
             slow.write(register, value)
             psg.write_wave(step & 15, value)
             slow.write_wave(step & 15, value)
+            if psg.wiring == .Advance {
+                psg.halvings = (step / 50 % 3).to_u8()
+                slow.halvings = psg.halvings
+            }
             if step % 2 == 0 {
                 psg.clock(high)
                 slow.clock(high)
@@ -303,7 +308,7 @@ test "the noise stands still when NR43 picks a bit that the divider does not hav
 }
 
 test "power off resets all but the wave memory and the length counters of the Pocket" {
-    for wiring in [Wiring.Pocket, Wiring.Color] {
+    for wiring in [Wiring.Pocket, Wiring.Color, Wiring.Advance] {
         let psg = powered(wiring)
         psg.write(0, 0x11)
         psg.write(NR12, 0xf0)
@@ -317,7 +322,7 @@ test "power off resets all but the wave memory and the length counters of the Po
         psg.write(NR52, 0)
         let fresh = Psg.new(wiring, 0)
         fresh.now = 100
-        fresh.wave[3] = 0x5a
+        fresh.wave[if wiring == .Advance { 19 } else { 3 }] = 0x5a
         if wiring == .Pocket {
             let lengths: [u16; 4] = [2, 3, 4, 5]
             for i in 0..4u64 { fresh.channels[i].length = lengths[i] }
@@ -336,4 +341,44 @@ test "a damaged state with a frequency beyond 11 bits still plays" {
     second(mut psg, mut speaker)
     psg.skip(psg.now + TICKS)
     assert psg.channels[0].due > psg.now && psg.channels[2].due > psg.now
+}
+
+test "the Advance plays one bank of the wave memory while the program writes the other, or both in turn" {
+    let psg = powered(.Advance)
+    // The program reaches the bank that does not play.
+    psg.write(NR30, 0x40)
+    for i in 0..16u64 { psg.write_wave(i, 0x11 * i.to_u8()) }
+    psg.write(NR30, 0)
+    for i in 0..16u64 { psg.write_wave(i, 0xff - 0x11 * i.to_u8()) }
+    assert psg.read_wave(3) == 0xcc
+    psg.write(NR32, 0x20)
+    psg.write(13, 0)
+    for bank in [0u8, 0x40] {
+        for both in [0u8, 0x20] {
+            psg.write(NR30, 0x80 | bank | both)
+            psg.write(14, 0x80)
+            assert psg.read_wave(3) == if bank == 0 { 0xcc } else { 0x33 }
+            // The first step comes after 2048 + 3 ticks.
+            psg.skip(psg.now + 3)
+            for step in 1..200u8 {
+                psg.skip(psg.now + 2048)
+                let place = (step >> 1) & 15
+                let second = (bank != 0) != (both != 0 && step & 32 != 0)
+                assert psg.digital(WAVE) == if second { 15 - place } else { place }
+            }
+        }
+    }
+}
+
+test "the wave channel of the Advance has a volume of three quarters" {
+    for wiring in [Wiring.Color, Wiring.Advance] {
+        let psg = powered(wiring)
+        psg.write(NR30, 0x40)
+        for i in 0..16u64 { psg.write_wave(i, 0xcc) }
+        psg.write(NR30, 0x80)
+        psg.write(NR32, 0xe0)
+        psg.write(14, 0x87)
+        psg.skip(1000)
+        assert psg.digital(WAVE) == if wiring == .Advance { 9 } else { 3 }
+    }
 }

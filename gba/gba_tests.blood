@@ -54,8 +54,14 @@ fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
         let value = random_value(mut state)
         match (pick >> 8) % 16 {
             0 | 1 | 2 | 3 | 4 | 5 => {
-                // Half of the time DMA, timers, serial port and keypad
-                let at = if pick & 0x80 == 0 { 0x0400_0000 | ((pick >> 16) & 0x3ff).to_u32() } else { 0x0400_00b0 + ((pick >> 16) & 0x87).to_u32() }
+                let at = match (pick >> 6) & 3 {
+                    0 => 0x0400_0000 | ((pick >> 16) & 0x3ff).to_u32()
+                    // Sound, mostly with its master switch on
+                    1 => 0x0400_0060 + ((pick >> 16) % 0x48).to_u32()
+                    // DMA, timers, serial port and keypad
+                    _ => 0x0400_00b0 + ((pick >> 16) & 0x87).to_u32()
+                }
+                if (pick >> 6) & 3 == 1 && (pick >> 40) & 7 != 0 { machine.store8(0x0400_0084, 0x80) }
                 match (pick >> 32) % 3 {
                     0 => machine.store8(at, value)
                     1 => machine.store16(at, value, HALF)
@@ -88,6 +94,9 @@ test "a loaded state equals the original in every field and stays equal" {
         stir(mut machine, mut state, 200 + seed)
         stir(mut copy, mut state, 300)
         machine.now += 1
+        // Rare in random programs
+        machine.sound.queues[seed % 2].sample = (seed % 255 + 1).to_u8()
+        machine.sound.psg.sweep_due = machine.sound.psg.now + 9 * seed
         if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
         if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
         if machine.cpu.halted { asleep += 1 }
@@ -103,6 +112,7 @@ test "a loaded state equals the original in every field and stays equal" {
         assert copy.frame == blank
         copy.frame = machine.frame.clone()
         copy.objects = machine.objects.clone()
+        copy.sound.speaker = machine.sound.speaker.clone()
         assert machine == copy
         let same = state
         stir(mut machine, mut state, 60)

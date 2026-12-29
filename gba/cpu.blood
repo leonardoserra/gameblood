@@ -202,7 +202,7 @@ fn Gba.attend(mut gba: Gba) {
             return gba.settle()
         }
         gba.cpu.halted = false
-        gba.cpu.stopped = false
+        if gba.cpu.stopped { gba.stop_sound(false) }
     }
     if requests != 0 && gba.io[IME] != 0 && !gba.cpu.irq_off {
         gba.now += 1

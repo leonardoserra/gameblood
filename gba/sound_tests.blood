@@ -1,0 +1,530 @@
+namespace gba
+
+const FIFO_A: u32 = 0x0400_00a0
+
+/// Everything loud on both sides, both queues on timer 0.
+fn sound_on(mut machine: Gba) {
+    machine.store16(0x0400_0084, 0x80, HALF)
+    machine.store32(0x0400_0080, 0xbb0e_ff77, WORD)
+}
+
+/// Fills queue `queue` with `count` bytes from `first` up.
+fn load_queue(mut machine: Gba, queue: u32, first: u32, count: u32) {
+    for i in 0..count { machine.store8(FIFO_A + 4 * queue + (i & 3), first + i) }
+}
+
+/// Channel `channel` of DMA feeds `queue` from the start of the external work RAM on, which counts up.
+fn feed(mut machine: Gba, channel: u32, queue: u32) {
+    for i in 0..0x400u32 { machine.store8(0x0200_0000 + i, i) }
+    transfer(mut machine, channel, 0x0200_0000, FIFO_A + 4 * queue, 1, 0xb600)
+}
+
+/// Starts timer 0 with an overflow every `period` cycles. Returns the time from which it counts.
+fn start_timer(mut machine: Gba, period: u32) -> u64 {
+    machine.store32(0x0400_0100, 0x80_0000 | (0x10000 - period), WORD)
+    machine.now + 2
+}
+
+/// Lets the CPU sleep until `time`.
+fn sleep_until(mut machine: Gba, time: u64) {
+    machine.now = time
+    machine.settle()
+}
+
+test "a queue asks for more at the overflow that leaves 16 bytes, on the cycle" {
+    for channel in 1..3u32 {
+        for queue in 0..2u32 {
+            for period in [100u32, 511] {
+                let machine = boot([0xeaff_fffe])?
+                sound_on(mut machine)
+                load_queue(mut machine, queue, 1, 32)
+                feed(mut machine, channel, queue)
+                let begin = start_timer(mut machine, period)
+                let request = begin + 16 * period.to_u64()
+                assert machine.request_due() == request && machine.due <= request
+                sleep_until(mut machine, request - 1)
+                machine.count_timers(machine.now)
+                assert machine.dma.waiting == 0 && machine.sound.queues[queue].sample == 15
+                sleep_until(mut machine, request)
+                assert machine.sound.queues[queue].sample == 16 && machine.sound.queues[queue].count() == 16
+                assert machine.dma.waiting == 1 << channel.to_u8() && machine.dma.channels[channel].at == request + 2
+                finish_transfers(mut machine)
+                assert machine.sound.queues[queue].count() == 32
+                // Again after 16 more
+                assert machine.request_due() == request + 16 * period.to_u64()
+                assert machine.due == std.num.min(machine.video.due, machine.request_due())
+                for sample in 17..200u32 {
+                    let time = begin + (sample * period).to_u64()
+                    while machine.now < time { machine.step() }
+                    machine.count_timers(machine.now)
+                    assert machine.sound.queues[queue].sample.to_u32() == if sample <= 32 { sample } else { sample - 33 }
+                }
+            }
+        }
+    }
+}
+
+test "a chain of timers takes samples at the overflows of its last one" {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    machine.store16(0x0400_0082, 0x770e, HALF)
+    load_queue(mut machine, 0, 1, 18)
+    feed(mut machine, 1, 0)
+    machine.store32(0x0400_0104, 0x0084_fffd, WORD)
+    let begin = start_timer(mut machine, 70)
+    // Two samples of 3 overflows each
+    let request = begin + 2 * 3 * 70
+    assert machine.request_due() == request
+    machine.now = request + 500
+    machine.count_timers(machine.now)
+    assert machine.dma.channels[1].at == request + 2
+}
+
+test "a channel that comes on does not answer requests from before" {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    let begin = start_timer(mut machine, 1000)
+    machine.store32(0x0400_00c0, FIFO_A, WORD)
+    machine.now = begin + 3500
+    machine.video.due = begin + 9000
+    machine.plan()
+    machine.store16(0x0400_00c6, 0xb600, HALF)
+    assert machine.dma.waiting == 0 && machine.due == begin + 4000
+    machine.now = begin + 4100
+    machine.settle()
+    assert machine.dma.channels[1].at == begin + 4002
+}
+
+test "a queue that ran empty while its transfer had to wait plays the new samples from then on" {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    load_queue(mut machine, 0, 100, 16)
+    feed(mut machine, 1, 0)
+    let begin = start_timer(mut machine, 100)
+    sleep_until(mut machine, begin + 100)
+    assert machine.dma.waiting == 2
+    // Another channel had the bus.
+    machine.now = begin + 100 * 30
+    machine.video.due = machine.now + 5000
+    machine.plan()
+    while machine.dma.waiting != 0 { assert machine.run_dma() }
+    assert machine.due == begin + 100 * 31
+    assert machine.sound.queues[0].count() == 16 && machine.sound.queues[0].sample == 115
+}
+
+test "samples taken late, all at once, are those of every single overflow, also from a chain of timers" {
+    let requests: u64 = 0
+    for seed in 1..300u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = boot([0xeaff_fffe])?
+        machine.set_rate(48000)
+        sound_on(mut machine)
+        machine.store16(0x0400_0082, (0x330f | (random(mut state) & 0x4400)).to_u32(), HALF)
+        let counts: [u32; 2] = [(random(mut state) % 33).to_u32(), (random(mut state) % 33).to_u32()]
+        for i in 0..2u32 { load_queue(mut machine, i, 1 + 100 * i, counts[i]) }
+        for channel in 1..3u32 { if random(mut state) & 3 != 0 { transfer(mut machine, channel, 0x0200_0000, FIFO_A + (random(mut state) & 4).to_u32(), 1, 0xb600) } }
+        let reload: [u64; 2] = [1 + random(mut state) % 50, 1 + random(mut state) % 20]
+        let control: [u32; 2] = [0x80 | (random(mut state) & 1).to_u32(), 0x80 | (random(mut state) & 5).to_u32()]
+        // The second one first, which then waits for the first one or not.
+        for i in [1u64, 0] { machine.store32(0x0400_0100 + 4 * i.to_u32(), (control[i] << 16) | (0x10000 - reload[i]).to_u32(), WORD) }
+        let single = machine.clone()
+        let end = machine.now + random(mut state) % 3000
+        while single.now < end {
+            single.now += 1
+            single.count_timers(single.now)
+        }
+        machine.now = end
+        machine.count_timers(end)
+        assert machine.sound.queues == single.sound.queues && machine.dma == single.dma
+        assert machine.sound.speaker == single.sound.speaker
+        if machine.dma.waiting != 0 { requests += 1 }
+    }
+    assert requests > 100
+}
+
+test "a queue that is filled at once takes the time and the words of single transfers" {
+    for seed in 1..400u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = Gba.new(random_rom(0x4_0000, mut state))?
+        fill(mut machine, mut state)
+        machine.store32(0x0300_4000, 0xeaff_fffe, WORD)
+        sound_on(mut machine)
+        load_queue(mut machine, 0, 7, 5)
+        machine.store16(0x0400_0204, (random(mut state) & 0x4fff).to_u32(), HALF)
+        let areas: [u32; 6] = [2, 3, 6, 8, 9, 13]
+        let from = (areas[random(mut state) % 6] << 24) | if seed % 2 == 0 { 0x1_fff4 } else { (random(mut state) & 0x1_fffc).to_u32() }
+        transfer(mut machine, 1, from, FIFO_A, 1, 0xf200 | ((random(mut state) % 3) << 7).to_u32())
+        // In half of the seeds the line ends in the middle, and channel 0 comes in between.
+        let soon = random(mut state) % 2 == 0
+        if soon { transfer(mut machine, 0, 0x0200_0000, 0x0300_0000, 3, 0xa600) }
+        go(mut machine, if seed % 3 == 0 { 0x0800_1000 } else { 0x0300_4000 }, false)
+        let until = if soon { 5 + random(mut state) % 60 } else { 5000 }
+        // Too few bytes to dare it
+        let slow = machine.clone()
+        slow.sound.queues[0].read += 2
+        for i in 0..2u64 {
+            let m = if i == 0 { machine.clone() } else { slow.clone() }
+            m.io[VCOUNT] = 50
+            m.io[DISPSTAT] = 0
+            m.video.line_at = m.now + until - HBLANK
+            m.video.due = m.now + until
+            m.plan()
+            m.start_dma(1, SPECIAL, m.now)
+            m.now += 2
+            assert m.run_dma()
+            assert soon && i == 0 || (m.dma.waiting == 0) == (i == 0)
+            while m.dma.waiting != 0 || soon && m.io[DISPSTAT] & 2 == 0 {
+                m.settle()
+                if !m.run_dma() { m.now += 1 }
+            }
+            if i == 0 { machine = move m } else { slow = move m }
+        }
+        slow.sound.queues[0].read -= 2
+        assert machine.now == slow.now && machine.stream == slow.stream && machine.dma == slow.dma
+        assert machine.sound.queues == slow.sound.queues && machine.io == slow.io
+        assert machine.sound.queues[0].count() == 21
+    }
+}
+
+test "an empty queue goes on with its last sample, and a full one takes no more" {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    load_queue(mut machine, 0, 1, 40)
+    assert machine.sound.queues[0].count() == 32
+    let begin = start_timer(mut machine, 64)
+    sleep_until(mut machine, begin + 64 * 31)
+    machine.count_timers(machine.now)
+    assert machine.sound.queues[0].sample == 31
+    sleep_until(mut machine, begin + 64 * 500)
+    machine.count_timers(machine.now)
+    assert machine.sound.queues[0].sample == 32 && machine.sound.queues[0].count() == 0
+}
+
+test "the reset bits empty one queue each and read as 0" {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    for queue in 0..2u32 {
+        load_queue(mut machine, 0, 1, 8)
+        load_queue(mut machine, 1, 1, 8)
+        // By the upper byte alone
+        machine.store8(0x0400_0083, 0x33 | (8 << (4 * queue)))
+        assert machine.sound.queues[queue].count() == 0 && machine.sound.queues[1 - queue].count() >= 8
+        assert machine.load16(0x0400_0082, HALF) == 0x330e
+    }
+}
+
+test "without the master switch the tone registers are 0 and take nothing, and the queues stand still" {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    feed(mut machine, 1, 0)
+    load_queue(mut machine, 0, 1, 20)
+    machine.store16(0x0400_0088, 0x4180, HALF)
+    machine.store32(0x0400_0090, 0x1234_5678, WORD)
+    machine.store32(0x0400_0060, 0xf080_0011, WORD)
+    machine.store16(0x0400_0064, 0x8400, HALF)
+    assert machine.load16(0x0400_0060, HALF) == 0x11 && machine.load16(0x0400_0062, HALF) == 0xf080
+    assert machine.load16(0x0400_0084, HALF) == 0x81
+    let begin = start_timer(mut machine, 200)
+    sleep_until(mut machine, begin + 200)
+    machine.store16(0x0400_0084, 0, HALF)
+    for at in 0x060 / 2..0x082 / 2u32 {
+        machine.store16(0x0400_0000 + 2 * at, 0xffff, HALF)
+        if at & 1 == 0 { assert machine.load32(0x0400_0000 + 2 * at, WORD) & if at == 0x40 { 0xffff } else { 0xffff_ffff } == 0 }
+    }
+    assert machine.load32(0x0400_0080, WORD) == 0x330e_0000 && machine.load32(0x0400_0084, WORD) == 0
+    assert machine.load16(0x0400_0088, HALF) == 0x4180 && machine.load32(0x0400_0090, WORD) == 0x1234_5678
+    sleep_until(mut machine, begin + 200 * 100)
+    machine.count_timers(machine.now)
+    assert machine.sound.queues[0].count() == 19 && machine.dma.waiting == 0
+    // Nothing wakes the machine for the sound.
+    assert machine.sound.due == NEVER && machine.timer_due() == NEVER
+    // Saving moves no clock.
+    machine.now += SECOND
+    saved(mut machine)
+    assert machine.sound.slept == 0
+}
+
+test "the tone registers do the same by bytes, halfwords and words" {
+    for seed in 1..100u64 {
+        let machines: Vec<Gba> = []
+        for size in [1u32, 2, 4] {
+            let state = seed * 0x9e37_79b9
+            let machine = boot([0xeaff_fffe])?
+            machine.store16(0x0400_0084, 0x80, HALF)
+            for _ in 0..40u64 {
+                let at = 0x0400_0060 + (random(mut state) % 10 * 4).to_u32()
+                let value = random(mut state).to_u32()
+                if at == 0x0400_0084 { continue }
+                match size {
+                    1 => for i in 0..4u32 { machine.store8(at + i, value >> (8 * i)) }
+                    2 => for i in 0..2u32 { machine.store16(at + 2 * i, value >> (16 * i), HALF) }
+                    _ => machine.store32(at, value, WORD)
+                }
+                // At the same time
+                machine.now = (machine.now | 0xff) + 1
+            }
+            machine.catch_up_sound()
+            machines.push(move machine)
+        }
+        assert machines[0].sound.psg.registers == machines[2].sound.psg.registers && machines[1].sound.psg == machines[2].sound.psg
+        assert machines[0].io == machines[2].io && machines[1].io == machines[2].io
+    }
+}
+
+/// Lowest and highest level at the outputs in the next frame, before the capacitors, in steps of the output.
+fn swing(mut machine: Gba) -> [i64; 4] {
+    let result: [i64; 4] = [0x7fff, -0x7fff, 0x7fff, -0x7fff]
+    let end = machine.now + FRAME
+    while machine.now < end {
+        machine.step()
+        machine.catch_up_sound()
+        for side in 0..2u64 {
+            let sum: i64 = 0
+            for levels in machine.sound.speaker.levels { sum += levels[side].to_i64() }
+            result[2 * side] = std.num.min(result[2 * side], sum / STEP.to_i64())
+            result[2 * side + 1] = std.num.max(result[2 * side + 1], sum / STEP.to_i64())
+        }
+    }
+    result
+}
+
+test "volumes and outputs of tones and queues" {
+    let machine = boot([0xeaff_fffe])?
+    machine.set_rate(48000)
+    machine.store16(0x0400_0084, 0x80, HALF)
+    // Channel 2: half duty, full volume, 131072 / (2048 - 1792) = 512 Hz
+    machine.store32(0x0400_0068, 0xf080, WORD)
+    machine.store16(0x0400_0080, 0x2277, HALF)
+    machine.store32(0x0400_006c, 0x8700, WORD)
+    machine.run_frame(false)
+    for volume in 0..3u64 {
+        machine.store16(0x0400_0082, volume.to_u32(), HALF)
+        // A quarter of 1024 steps, half of that, a quarter of that
+        let high = [0x23fi64, 0x27f, 0x2fe][volume]
+        assert swing(mut machine) == [0x200, high, 0x200, high]
+    }
+    // Only left, with half the loudness
+    machine.store16(0x0400_0080, 0x2030, HALF)
+    assert swing(mut machine) == [0x200, 0x27f, 0x200, 0x200]
+    // The queues hold a constant. A goes left at 50 %, B goes right at 100 %.
+    machine.store16(0x0400_0080, 0, HALF)
+    machine.store16(0x0400_0082, 0x120a, HALF)
+    load_queue(mut machine, 0, 100, 1)
+    load_queue(mut machine, 1, 0x80, 1)
+    start_timer(mut machine, 1000)
+    machine.run_frame(false)
+    assert swing(mut machine) == [0x200 + 200, 0x200 + 200, 0, 0]
+    machine.store16(0x0400_0088, 0x100, HALF)
+    assert swing(mut machine) == [0x100 + 200, 0x100 + 200, -0x100, -0x100]
+    machine.store16(0x0400_0084, 0, HALF)
+    assert swing(mut machine) == [0x100, 0x100, 0x100, 0x100]
+}
+
+test "what goes beyond the 1024 steps of the output is cut off" {
+    let machine = boot([0xeaff_fffe])?
+    machine.set_rate(48000)
+    sound_on(mut machine)
+    let samples: Vec<i16> = Vec.filled(2048, 0)
+    for _ in 0..30u64 {
+        machine.run_frame(false)
+        machine.take_sound(mut samples)
+    }
+    // Both queues jump by 0x1fc steps.
+    load_queue(mut machine, 0, 127, 1)
+    load_queue(mut machine, 1, 127, 1)
+    start_timer(mut machine, 100)
+    machine.run_frame(false)
+    let count = machine.take_sound(mut samples)
+    let peak: i32 = 0
+    for sample in samples[..2 * count] { peak = std.num.max(peak, sample.to_i32()) }
+    assert peak > 0x1f0 * STEP && peak <= 0x1ff * STEP
+}
+
+/// Runs for `frames` and returns the number of samples and the loudest of them.
+fn listen(mut machine: Gba, frames: u64) -> (u64, i32) {
+    let samples: Vec<i16> = Vec.filled(2048, 0)
+    let count: u64 = 0
+    let peak: i32 = 0
+    for _ in 0..frames {
+        machine.run_frame(true)
+        let pairs = machine.take_sound(mut samples)
+        count += pairs
+        for sample in samples[..pairs * 2] { peak = std.num.max(peak, sample.to_i32().abs()) }
+    }
+    (count, peak)
+}
+
+/// All channels play, and both queues are fed.
+fn band() -> Gba fails { BadSize } {
+    let machine = boot([0xeaff_fffe])?
+    sound_on(mut machine)
+    machine.store32(0x0400_0060, 0xf780_0035, WORD)
+    machine.store32(0x0400_0064, 0x8500, WORD)
+    machine.store32(0x0400_0068, 0xa040, WORD)
+    machine.store32(0x0400_006c, 0x8700, WORD)
+    machine.store32(0x0400_0090, 0x89ab_cdef, WORD)
+    machine.store32(0x0400_0070, 0x2000_00e0, WORD)
+    machine.store32(0x0400_0074, 0x8700, WORD)
+    machine.store32(0x0400_0078, 0x8000, WORD)
+    machine.store32(0x0400_007c, 0x8045, WORD)
+    for i in 0..0x4_0000u32 / 4 { machine.store32(0x0200_0000 + 4 * i, (i.to_u64() * 0x9e37_79b9).to_u32(), WORD) }
+    transfer(mut machine, 1, 0x0200_0000, FIFO_A, 1, 0xb600)
+    transfer(mut machine, 2, 0x0201_0000, FIFO_A + 4, 1, 0xb600)
+    start_timer(mut machine, 700)
+    machine
+}
+
+test "ten seconds hold ten times as many samples as one second, at any rate" {
+    for rate in [48000u32, 44100, 48240] {
+        let machine = band()?
+        machine.set_rate(rate)
+        let start = machine.now
+        let count = listen(mut machine, 598).0
+        // 598 frames are a little more than 10 seconds.
+        let expected = (machine.now - start) * rate.to_u64() / SECOND
+        assert count + 2 >= expected && count <= expected + 2
+    }
+}
+
+test "a frame with sound allocates nothing, and nobody has to take the sound" {
+    let machine = band()?
+    machine.set_rate(48000)
+    let samples: Vec<i16> = Vec.filled(8192, 0)
+    machine.run_frame(true)
+    let before = std.perf.heap_allocs()
+    for _ in 0..20u64 { machine.run_frame(true) }
+    let count = machine.take_sound(mut samples)
+    assert std.perf.heap_allocs() == before
+    assert count == 3500
+    assert listen(mut machine, 2).1 > 5000
+}
+
+test "a machine that is heard and one that is not reach the same state" {
+    let loud: u64 = 0
+    for seed in 1..60u64 {
+        let state = seed * 0x9e37_79b9
+        let heard = if seed % 3 == 0 { band()? } else { Gba.new(random_rom(0x1000, mut state))? }
+        let muted = heard.clone()
+        heard.set_rate(if seed % 4 == 0 { 192_000 } else { 48000 })
+        let same = state
+        for _ in 0..4u64 {
+            stir(mut heard, mut state, 60)
+            if listen(mut heard, 1).1 > 1000 { loud += 1 }
+            stir(mut muted, mut same, 60)
+            muted.run_frame(true)
+        }
+        heard.catch_up_sound()
+        muted.catch_up_sound()
+        assert saved(mut heard) == saved(mut muted)
+    }
+    assert loud > 30
+}
+
+test "sound begins, stops and is loaded without a click" {
+    let machine = boot([0xeaff_fffe])?
+    machine.set_rate(48000)
+    assert listen(mut machine, 5).1 == 0
+    machine.set_rate(0)
+    sound_on(mut machine)
+    load_queue(mut machine, 0, 100, 1)
+    start_timer(mut machine, 700)
+    machine.run_frame(true)
+    machine.set_rate(48000)
+    assert listen(mut machine, 5).1 == 0
+    let other = boot([0xeaff_fffe])?
+    other.set_rate(48000)
+    let r = chip.Sync.reader(saved(mut machine))
+    other.sync(mut r)
+    assert other.sound.speaker.levels == machine.sound.speaker.levels && other.sound.speaker.levels[4][0] > 0
+    assert listen(mut other, 5).1 == 0
+}
+
+test "a loaded state goes on sounding like the original" {
+    let machine = band()?
+    let copy = boot([0xeaff_fffe])?
+    machine.set_rate(48000)
+    copy.set_rate(48000)
+    listen(mut machine, 5)
+    listen(mut copy, 9)
+    let r = chip.Sync.reader(saved(mut machine))
+    copy.sync(mut r)
+    // The capacitor forgets the difference.
+    listen(mut machine, 20)
+    listen(mut copy, 20)
+    let first: Vec<i16> = Vec.filled(2048, 0)
+    let second: Vec<i16> = Vec.filled(2048, 0)
+    machine.run_frame(true)
+    copy.run_frame(true)
+    let count = machine.take_sound(mut first)
+    let other = copy.take_sound(mut second)
+    assert count + 1 >= other && other + 1 >= count && count > 700
+    let sum: i64 = 0
+    let difference: i64 = 0
+    for i in 0..count * 2 {
+        sum += first[i].to_i64().abs()
+        difference += (first[i].to_i64().abs() - second[i].to_i64().abs())
+    }
+    assert sum > 1_000_000 && difference.abs() * 20 < sum
+}
+
+test "the sound stands still in STOP and goes on from there" {
+    let machine = band()?
+    machine.run_frame(true)
+    // The keypad ends STOP.
+    machine.store16(0x0400_0200, 0x1000, HALF)
+    machine.store16(0x0400_0132, 0x4001, HALF)
+    machine.store8(0x0400_0301, 0x80)
+    assert machine.cpu.stopped
+    let queues = machine.sound.queues
+    let psg = machine.sound.psg.clone()
+    for _ in 0..3u64 { machine.run_frame(true) }
+    machine.catch_up_sound()
+    machine.count_timers(machine.now)
+    assert machine.sound.queues == queues && machine.sound.psg == psg && machine.dma.waiting == 0
+    machine.set_keys(1)
+    while machine.cpu.stopped { machine.step() }
+    assert machine.sound.psg.now == psg.now
+    machine.run_frame(true)
+    assert machine.sound.queues != queues && machine.sound.psg.now > psg.now + 30_000 && machine.sound.psg.now < psg.now + 40_000
+}
+
+test "the sequencer follows the clock on time, whenever the sound is switched on" {
+    for late in [0x100u64, 0x4100, 0x8100] {
+        let machine = boot([0xeaff_fffe])?
+        machine.now = (machine.now & ~0x7fff) + 0x8000 + late
+        machine.store16(0x0400_0084, 0x80, HALF)
+        let high = late == 0x4100
+        let edge = machine.sound.due
+        assert machine.sound.psg.clock_high == high && edge == (machine.now & ~0x3fff) + 0x4000
+        machine.now = edge + 60
+        machine.settle()
+        assert machine.sound.psg.clock_high == !high && machine.sound.psg.now == edge >> 3 && machine.sound.due == edge + 0x4000
+    }
+}
+
+test "a sweep out of range ends its tone between two edges of the sequencer" {
+    let machine = boot([0xeaff_fffe])?
+    machine.store16(0x0400_0084, 0x80, HALF)
+    machine.store32(0x0400_0060, 0xf000_0011, WORD)
+    machine.store16(0x0400_0064, 0x87ff, HALF)
+    assert machine.load16(0x0400_0084, HALF) == 0x81
+    machine.now += 100
+    assert machine.now < machine.sound.due && machine.load16(0x0400_0084, HALF) == 0x80
+}
+
+test "a loop that waits for the end of a tone sees it on time" {
+    // LDRH R0, [R4]; TST R0, 1; BNE; then B to itself
+    let machine = boot([0xe1d4_00b0, 0xe310_0001, 0x1aff_fffc, 0xeaff_fffe])?
+    machine.store16(0x0400_0084, 0x80, HALF)
+    // 10 steps of 1/256 s
+    machine.store32(0x0400_0060, 0xf036_0000, WORD)
+    machine.store16(0x0400_0064, 0xc600, HALF)
+    machine.cpu.r[4] = 0x0400_0084
+    let copy = machine.clone()
+    for _ in 0..4u64 {
+        machine.run_frame(false)
+        run_every_step(mut copy)
+        assert machine.cpu == copy.cpu && machine.now == copy.now
+    }
+    assert machine.cpu.r[0] == 0x80 && machine.cpu.r[15] >= 0x0800_00cc
+}

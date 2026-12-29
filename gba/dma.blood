@@ -76,7 +76,7 @@ fn Gba.dma_start(gba: Gba) -> u64 {
     start
 }
 
-priv fn Gba.waits_for(gba: Gba, channel: u64, start: u16) -> bool { gba.io[DMA + 6 * channel + 5] & 0xb000 == 0x8000 | start }
+fn Gba.waits_for(gba: Gba, channel: u64, start: u16) -> bool { gba.io[DMA + 6 * channel + 5] & 0xb000 == 0x8000 | start }
 
 /// After a write to the control register that held `old`.
 @overflow(wrap)
@@ -124,6 +124,12 @@ fn Gba.start_dma(mut gba: Gba, channel: u64, start: u16, time: u64) {
 /// Such a transfer moves 4 words to the same address, whatever the registers say.
 priv fn feeds_sound(channel: u64, control: u16) -> bool { control & 0x3000 == SPECIAL && (channel == 1 || channel == 2) }
 
+/// Whether `channel` sends to FIFO A or B, `queue` 0 or 1.
+fn Gba.feeds_queue(gba: Gba, channel: u64, queue: u64) -> bool { gba.dma.channels[channel].to & ~3 == 0x0400_00a0 + 4 * queue.to_u32() }
+
+/// Each block of 128 KB of the cartridge begins with a non-sequential access.
+fn starts_block(at: u32) -> bool { in_cartridge(at) && at & 0x1_ffff == 0 }
+
 priv fn in_cartridge(at: u32) -> bool { at >= 0x0800_0000 && at < 0x0e00_0000 }
 
 /// Moves units of the first channel that may run, up to the next event. The CPU stands still. False when
@@ -145,10 +151,11 @@ fn Gba.run_dma(mut gba: Gba) -> bool {
     let first = gba.dma.running.to_u64() != channel
     gba.dma.running = channel.to_u8()
     let units: u32 = 0
+    let limit = std.num.min(gba.due, gba.dma.due(channel))
     if first {
         gba.idle(1)
+        if sound && gba.fill_queue(channel, from, from_step, limit) { units = 4 }
     } else {
-        let limit = std.num.min(gba.due, gba.dma.due(channel))
         units = gba.copy_plain(from, to, from_step, to_step, gba.dma.channels[channel].left, wide, limit)
     }
     if units == 0 {
@@ -172,8 +179,7 @@ priv fn Gba.move_unit(mut gba: Gba, from: u32, to: u32, wide: bool, first: bool)
     let kind = width | HALF_NEXT
     // DMA cannot read the BIOS.
     if from >= 0x0200_0000 {
-        // Each block of 128 KB of the cartridge begins with a non-sequential access.
-        let load = if first || (in_cartridge(from) && from & 0x1_ffff == 0) { width } else { kind }
+        let load = if first || starts_block(from) { width } else { kind }
         gba.dma.bus = if wide { gba.load32(from, load) } else { gba.load16(from, load) * 0x10001 }
     } else {
         gba.idle(1)
@@ -264,6 +270,7 @@ priv fn Gba.finish_dma(mut gba: Gba, channel: u64) {
         gba.io[at] = control & 0x7fff
     }
     if control & 0x4000 != 0 { gba.request(0x100 << channel.to_u16(), gba.now) }
+    if feeds_sound(channel, control) { gba.plan() }
 }
 
 /// Up, down, fixed, up and reload.
