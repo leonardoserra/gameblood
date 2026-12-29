@@ -1,0 +1,344 @@
+namespace gba
+
+/// Where each memory starts in `Gba.ram`.
+const VRAM: u64 = 0
+const IWRAM: u64 = 0x18000
+const EWRAM: u64 = 0x20000
+const PALETTE: u64 = 0x60000
+const OAM: u64 = 0x60400
+const BIOS: u64 = 0x60800
+const RAM_SIZE: u64 = 0x64800
+
+/// By the top 8 address bits: offset in `ram` and mirror mask of the memories without special rules.
+/// Mask 0 marks all other areas.
+priv const START: [u32; 256] = areas([0x20000, 0x18000, 0x60000, 0x60400])
+priv const MASK: [u32; 256] = areas([0x3ffff, 0x7fff, 0x3ff, 0x3ff])
+
+priv fn areas(values: [u32; 4]) -> [u32; 256] {
+    let table: [u32; 256] = [0; 256]
+    table[2] = values[0]
+    table[3] = values[1]
+    table[5] = values[2]
+    table[7] = values[3]
+    table
+}
+
+/// Kinds of access, as offsets into `Gba.waits`. A sequential access follows its predecessor in memory.
+const HALF: u64 = 0
+const HALF_NEXT: u64 = 0x100
+const WORD: u64 = 0x200
+const WORD_NEXT: u64 = 0x300
+
+/// The memory that R15 points into, prepared for fast fetches. Follows from R15 and WAITCNT.
+@derive(Copy, Eq)
+pub struct Code {
+    /// Top 8 address bits, bit 8 for THUMB. `REMAP` when only part of the area is prepared.
+    pub key: u32
+    pub in_rom: bool
+    /// The code runs from ROM with the prefetch buffer on.
+    pub buffered: bool
+    pub in_bios: bool
+    pub start: u32
+    pub mask: u32
+    /// Cycles for an opcode after a jump or a data access, and for one that follows another.
+    pub first: u64
+    pub next: u64
+    /// The same for 16 bits.
+    pub first_half: u64
+    pub next_half: u64
+}
+
+priv const REMAP: u32 = 0xffff
+
+fn Code.unmapped() -> Code {
+    Code { key: REMAP, in_rom: false, buffered: false, in_bios: false, start: 0, mask: 0, first: 0, next: 0, first_half: 0, next_half: 0 }
+}
+
+@inline(never)
+@overflow(wrap)
+fn Gba.map_code(mut gba: Gba) {
+    // Reads of the BIOS from outside see the last word that was fetched inside.
+    if gba.code.in_bios { gba.bios_word = gba.cpu.fetched }
+    let at = gba.cpu.r[15]
+    let area = at >> 24
+    let align: u32 = if gba.cpu.thumb { ~1 } else { ~3 }
+    let code = Code.unmapped()
+    code.mask = 0x3fff & align
+    if at < 0x4000 {
+        code.in_bios = true
+        code.start = BIOS.to_u32()
+    } else if area == 6 {
+        // As in `vram_offset`.
+        let mirror = at & 0x18000 == 0x18000
+        code.mask = align & if mirror { 0x7fff } else { 0x1ffff }
+        code.start = VRAM.to_u32() + if mirror { 0x10000 } else { 0 }
+    } else if area >= 8 && area < 14 && (at & 0x01ff_ffff).to_u64() < gba.rom.len() {
+        code.key = gba.cpu.code_key()
+        code.in_rom = true
+        code.mask = (gba.rom.len() - 1).to_u32() & align
+    } else if area < 8 && MASK[area] != 0 {
+        code.key = gba.cpu.code_key()
+        code.mask = MASK[area] & align
+        code.start = START[area]
+    } else {
+        // Nothing answers. The end of the BIOS is empty and stands in for it.
+        code.start = BIOS.to_u32() + 0x3ffc
+        code.mask = 0
+    }
+    let width = if gba.cpu.thumb { HALF } else { WORD }
+    code.first = gba.waits[width + area.to_u64()].to_u64()
+    code.next = gba.waits[width + HALF_NEXT + area.to_u64()].to_u64()
+    code.first_half = gba.waits[area].to_u64()
+    code.next_half = gba.waits[HALF_NEXT + area.to_u64()].to_u64()
+    code.buffered = code.in_rom && gba.io[WAITCNT] & 0x4000 != 0
+    gba.code = code
+}
+
+/// The opcode at R15, with its time.
+///
+/// While the CPU does not use the cartridge the prefetch buffer goes on reading there, up to 8 halfwords.
+/// `stream` is the time at which it has the next one.
+@inline(always)
+@overflow(wrap)
+fn Gba.fetch(mut gba: Gba, wide: bool) -> u32 {
+    if gba.code.buffered {
+        let half = gba.code.next_half
+        let ready = gba.stream + if wide { half } else { 0 }
+        gba.stream = std.num.max(ready, gba.now - (if wide { 6 } else { 7 }) * half) + half
+        gba.now = std.num.max(gba.now + 1, ready)
+    } else {
+        gba.now += gba.fetch_time
+        gba.fetch_time = gba.code.next
+    }
+    let at = (gba.code.start + (gba.cpu.r[15] & gba.code.mask)).to_u64()
+    if wide {
+        if gba.code.in_rom { std.bytes.load_u32_le(gba.rom, at) } else { std.bytes.load_u32_le(gba.ram, at) }
+    } else {
+        (if gba.code.in_rom { std.bytes.load_u16_le(gba.rom, at) } else { std.bytes.load_u16_le(gba.ram, at) }).to_u32()
+    }
+}
+
+/// Internal cycles. Without the prefetch buffer the cartridge loses track of the next address.
+@inline(always)
+@overflow(wrap)
+fn Gba.idle(mut gba: Gba, cycles: u64) {
+    gba.now += cycles
+    gba.fetch_time = gba.code.first
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.take_bus(mut gba: Gba, at: u32, kind: u64) {
+    gba.idle(gba.waits[kind + (at >> 24).to_u64()].to_u64())
+}
+
+/// The prefetch buffer starts again, as after a data access to the cartridge.
+@inline(always)
+@overflow(wrap)
+fn Gba.break_stream(mut gba: Gba) { gba.stream = gba.now + gba.code.first_half }
+
+/// Offset in `rom`, or a number past its end.
+@inline(always)
+@overflow(wrap)
+priv fn rom_offset(at: u32) -> u64 {
+    let offset = at - 0x0800_0000
+    (if offset < 0x0600_0000 { offset & 0x01ff_ffff } else { offset }).to_u64()
+}
+
+/// The aligned word around `at`.
+@inline
+@overflow(wrap)
+fn Gba.load32(mut gba: Gba, at: u32, kind: u64) -> u32 {
+    gba.take_bus(at, kind)
+    let mask = MASK[at >> 24]
+    if mask != 0 { return std.bytes.load_u32_le(gba.ram, (START[at >> 24] + (at & mask & ~3)).to_u64()) }
+    let offset = rom_offset(at)
+    if offset < gba.rom.len() {
+        gba.break_stream()
+        return std.bytes.load_u32_le(gba.rom, offset & ~3)
+    }
+    gba.load_other(at)
+}
+
+/// The aligned halfword around `at`.
+@inline
+@overflow(wrap)
+fn Gba.load16(mut gba: Gba, at: u32, kind: u64) -> u32 {
+    gba.take_bus(at, kind)
+    let mask = MASK[at >> 24]
+    if mask != 0 { return std.bytes.load_u16_le(gba.ram, (START[at >> 24] + (at & mask & ~1)).to_u64()).to_u32() }
+    let offset = rom_offset(at)
+    if offset < gba.rom.len() {
+        gba.break_stream()
+        return std.bytes.load_u16_le(gba.rom, offset & ~1).to_u32()
+    }
+    (gba.load_other(at) >> ((at & 2) << 3)) & 0xffff
+}
+
+@inline
+@overflow(wrap)
+fn Gba.load8(mut gba: Gba, at: u32) -> u32 {
+    gba.take_bus(at, HALF)
+    let mask = MASK[at >> 24]
+    if mask != 0 { return gba.ram[START[at >> 24] + (at & mask)].to_u32() }
+    let offset = rom_offset(at)
+    if offset < gba.rom.len() {
+        gba.break_stream()
+        return gba.rom[offset].to_u32()
+    }
+    (gba.load_other(at) >> ((at & 3) << 3)) & 0xff
+}
+
+/// The aligned word around `at` in the areas with special rules.
+@inline(never)
+@overflow(wrap)
+priv fn Gba.load_other(mut gba: Gba, at: u32) -> u32 {
+    match at >> 24 {
+        0 => if at >= 0x4000 {
+            gba.open_bus()
+        } else if gba.cpu.r[15] < 0x4000 {
+            std.bytes.load_u32_le(gba.ram, BIOS + (at & ~3).to_u64())
+        } else {
+            gba.bios_word
+        }
+        4 => {
+            gba.settle()
+            gba.read_io(at)
+        }
+        6 => std.bytes.load_u32_le(gba.ram, vram_offset(at) & ~3)
+        8 | 9 | 10 | 11 | 12 | 13 => {
+            // The cartridge shares its lines for address and data, so an empty one returns the address.
+            gba.break_stream()
+            let half = (at >> 1) & 0xfffe
+            half | ((half | 1) << 16)
+        }
+        // No backup memory: the lines float high.
+        14 | 15 => 0xffff_ffff
+        _ => gba.open_bus()
+    }
+}
+
+/// The upper 32 KB of the 96 KB repeat to fill 128 KB.
+@inline(always)
+@overflow(wrap)
+priv fn vram_offset(at: u32) -> u64 {
+    let offset = at & 0x1ffff
+    VRAM + (if offset >= 0x18000 { offset - 0x8000 } else { offset }).to_u64()
+}
+
+/// Where nothing answers, the last opcode is still on the lines.
+@overflow(wrap)
+fn Gba.open_bus(gba: Gba) -> u32 {
+    if !gba.cpu.thumb { return gba.cpu.fetched }
+    let pc = gba.cpu.r[15]
+    match pc >> 24 {
+        // 32-bit memories fetch both halves at once.
+        0 | 7 => std.bytes.load_u32_le(gba.ram, (gba.code.start + (pc & gba.code.mask & ~3)).to_u64())
+        // This one keeps the other half of the lines as it was.
+        3 => if pc & 2 == 0 {
+            (gba.cpu.decoded << 16) | gba.cpu.fetched
+        } else {
+            (gba.cpu.fetched << 16) | gba.cpu.decoded
+        }
+        _ => gba.cpu.fetched * 0x10001
+    }
+}
+
+@inline
+@overflow(wrap)
+fn Gba.store32(mut gba: Gba, at: u32, value: u32, kind: u64) {
+    gba.take_bus(at, kind)
+    let mask = MASK[at >> 24]
+    if mask != 0 { return std.bytes.store_u32_le_slice(mut gba.ram, (START[at >> 24] + (at & mask & ~3)).to_u64(), value) }
+    gba.store_other(at & ~3, value, 4)
+}
+
+@inline
+@overflow(wrap)
+fn Gba.store16(mut gba: Gba, at: u32, value: u32, kind: u64) {
+    gba.take_bus(at, kind)
+    let mask = MASK[at >> 24]
+    if mask != 0 { return std.bytes.store_u16_le_slice(mut gba.ram, (START[at >> 24] + (at & mask & ~1)).to_u64(), value.to_u16()) }
+    gba.store_other(at & ~1, value, 2)
+}
+
+@inline
+@overflow(wrap)
+fn Gba.store8(mut gba: Gba, at: u32, value: u32) {
+    gba.take_bus(at, HALF)
+    let mask = MASK[at >> 24]
+    if mask >= 0x7fff {
+        gba.ram[START[at >> 24] + (at & mask)] = value.to_u8()
+    } else {
+        gba.store_other(at, value, 1)
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn Gba.store_other(mut gba: Gba, at: u32, value: u32, size: u32) {
+    match at >> 24 {
+        4 => {
+            gba.settle()
+            match size {
+                1 => gba.write_io(at, value << ((at & 1) << 3), 0xff << ((at & 1) << 3))
+                2 => gba.write_io(at, value, 0xffff)
+                _ => {
+                    gba.write_io(at, value, 0xffff)
+                    gba.write_io(at + 2, value >> 16, 0xffff)
+                }
+            }
+        }
+        // Video memory takes no single bytes: palette and backgrounds store it twice, objects not at all.
+        5 => std.bytes.store_u16_le_slice(mut gba.ram, PALETTE + (at & 0x3fe).to_u64(), ((value & 0xff) * 0x101).to_u16())
+        6 => {
+            let offset = vram_offset(at)
+            match size {
+                1 => {
+                    let objects: u64 = if gba.io[DISPCNT] & 7 >= 3 { 0x14000 } else { 0x10000 }
+                    if offset < VRAM + objects {
+                        std.bytes.store_u16_le_slice(mut gba.ram, offset & ~1, ((value & 0xff) * 0x101).to_u16())
+                    }
+                }
+                2 => std.bytes.store_u16_le_slice(mut gba.ram, offset, value.to_u16())
+                _ => std.bytes.store_u32_le_slice(mut gba.ram, offset, value)
+            }
+        }
+        8 | 9 | 10 | 11 | 12 | 13 => gba.break_stream()
+        _ => {}
+    }
+}
+
+/// WAITCNT or the internal memory control changed.
+@overflow(wrap)
+fn Gba.update_waits(mut gba: Gba) {
+    for i in 0..1024u64 { gba.waits[i] = 1 }
+    gba.waits[WORD + 5] = 2
+    gba.waits[WORD_NEXT + 5] = 2
+    gba.waits[WORD + 6] = 2
+    gba.waits[WORD_NEXT + 6] = 2
+    let ewram = 16 - ((gba.memory_control >> 24) & 15).to_u8()
+    gba.set_waits(2, ewram, ewram, 1)
+    let firsts: [u8; 4] = [5, 4, 3, 9]
+    let nexts: [u8; 3] = [3, 5, 9]
+    let control = gba.io[WAITCNT].to_u32()
+    for i in 0..3u32 {
+        let first = firsts[(control >> (2 + 3 * i)) & 3]
+        let next = if (control >> (4 + 3 * i)) & 1 != 0 { 2 } else { nexts[i] }
+        gba.set_waits((8 + 2 * i).to_u64(), first, next, 1)
+        gba.set_waits((9 + 2 * i).to_u64(), first, next, 1)
+    }
+    // The 8-bit bus moves one byte whatever is asked for.
+    gba.set_waits(14, firsts[control & 3], firsts[control & 3], 0)
+    gba.set_waits(15, firsts[control & 3], firsts[control & 3], 0)
+    gba.map_code()
+}
+
+/// `extra` 1: a word takes a second, sequential access.
+@overflow(wrap)
+priv fn Gba.set_waits(mut gba: Gba, area: u64, first: u8, next: u8, extra: u8) {
+    gba.waits[HALF + area] = first
+    gba.waits[HALF_NEXT + area] = next
+    gba.waits[WORD + area] = first + next * extra
+    gba.waits[WORD_NEXT + area] = next + next * extra
+}

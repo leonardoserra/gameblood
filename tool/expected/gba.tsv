@@ -1,0 +1,15 @@
+arm/arm.gba	pass
+bios/bios.gba	pass
+memory/memory.gba	pass
+nes/nes.gba	pass
+save/flash128.gba	fail
+save/flash64.gba	fail
+save/none.gba	pass
+save/sram.gba	fail
+thumb/thumb.gba	pass
+unsafe/unsafe.gba	fail
+ARM_Any.gba	pass
+ARM_DataProcessing.gba	pass
+FuzzARM.gba	pass
+THUMB_Any.gba	pass
+THUMB_DataProcessing.gba	pass

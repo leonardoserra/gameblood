@@ -1,0 +1,65 @@
+namespace gba
+
+pub const WIDTH: u64 = 240
+pub const HEIGHT: u64 = 160
+
+const LINE: u64 = 1232
+/// The HBlank flag comes a little after the 240 dots of 4 cycles.
+priv const HBLANK: u64 = 1006
+
+/// Bits of DISPSTAT
+priv const IN_VBLANK: u16 = 1
+priv const IN_HBLANK: u16 = 2
+priv const LINE_MATCH: u16 = 4
+
+const VBLANK_IRQ: u16 = 1
+const HBLANK_IRQ: u16 = 2
+const LINE_IRQ: u16 = 4
+
+@derive(Copy, Eq)
+pub struct Video {
+    /// The current line began here.
+    pub line_at: u64
+    /// The next change between the drawing and the blank part of a line.
+    pub due: u64
+}
+
+fn Video.sync(mut v: Video, mut s: chip.Sync) {
+    s.u64(mut v.line_at)
+    s.u64(mut v.due)
+}
+
+@overflow(wrap)
+fn Gba.video_event(mut gba: Gba) {
+    if gba.io[DISPSTAT] & IN_HBLANK == 0 {
+        gba.io[DISPSTAT] |= IN_HBLANK
+        gba.video.due = gba.video.line_at + LINE
+        if gba.draw && gba.io[VCOUNT] < 160 { gba.draw_line() }
+        if gba.io[DISPSTAT] & 0x10 != 0 { gba.request(HBLANK_IRQ) }
+    } else {
+        gba.io[DISPSTAT] &= ~IN_HBLANK
+        gba.video.line_at += LINE
+        gba.video.due = gba.video.line_at + HBLANK
+        gba.io[VCOUNT] = if gba.io[VCOUNT] >= 227 { 0 } else { gba.io[VCOUNT] + 1 }
+        gba.compare_line()
+        if gba.io[VCOUNT] == 160 {
+            gba.io[DISPSTAT] |= IN_VBLANK
+            gba.frame_done = true
+            if gba.io[DISPSTAT] & 8 != 0 { gba.request(VBLANK_IRQ) }
+        } else if gba.io[VCOUNT] == 227 {
+            // The last line of VBlank does not have the flag.
+            gba.io[DISPSTAT] &= ~IN_VBLANK
+        }
+    }
+}
+
+/// The interrupt comes when the lines begin to match.
+fn Gba.compare_line(mut gba: Gba) {
+    let status = gba.io[DISPSTAT]
+    if gba.io[VCOUNT] != status >> 8 {
+        gba.io[DISPSTAT] &= ~LINE_MATCH
+    } else if status & LINE_MATCH == 0 {
+        gba.io[DISPSTAT] |= LINE_MATCH
+        if status & 0x20 != 0 { gba.request(LINE_IRQ) }
+    }
+}

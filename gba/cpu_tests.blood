@@ -1,0 +1,369 @@
+namespace gba
+
+/// A machine whose program is `code` at 080000C0, in ARM state.
+fn boot(code: [u32]) -> Gba fails { BadSize } {
+    let rom: Vec<u8> = Vec.with_capacity(0x400)
+    rom.push_u32_le(0xea00_002e)
+    rom.resize_u8(0xc0, 0)
+    for word in code { rom.push_u32_le(word) }
+    Gba.new(move rom)?
+}
+
+/// The same in THUMB state, at 080000C8.
+fn boot_thumb(code: [u16]) -> Gba fails { BadSize } {
+    // ADD R0, R15, 1 and BX R0
+    let words: Vec<u32> = [0xe28f_0001, 0xe12f_ff10]
+    for i in 0..(code.len() + 1) / 2 {
+        words.push(code[2 * i].to_u32() | (if 2 * i + 1 < code.len() { code[2 * i + 1].to_u32() } else { 0 } << 16))
+    }
+    boot(words)?
+}
+
+/// Continues at `to`.
+fn go(mut machine: Gba, to: u32, thumb: bool) {
+    machine.cpu.thumb = thumb
+    machine.cpu.r[15] = to
+    machine.jump()
+}
+
+/// The next instruction is a branch to itself.
+fn finished(machine: Gba) -> bool {
+    machine.cpu.decoded == if machine.cpu.thumb { 0xe7fe } else { 0xeaff_fffe }
+}
+
+fn finish(mut machine: Gba) {
+    let steps: u64 = 0
+    while !finished(machine) && steps < 1_000_000 {
+        machine.step()
+        steps += 1
+    }
+    assert finished(machine)
+}
+
+fn random(mut state: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state
+}
+
+const ARM_WORK: [u32; 32] = [
+    0xe3a0_d403, // mov r13, #0x03000000
+    0xe28d_da05, // add r13, r13, #0x5000
+    0xe3a0_4402, // mov r4, #0x02000000
+    0xe3a0_50c8, // mov r5, #200
+    0xe3a0_6007, // mov r6, #7
+    // loop:
+    0xe086_6185, // add r6, r6, r5, lsl #3
+    0xe036_7576, // eors r7, r6, r6, ror r5
+    0xe0b7_82c6, // adcs r8, r7, r6, asr #5
+    0xe92d_01e0, // stmdb r13!, {r5-r8}
+    0xe8bd_1e00, // ldmia r13!, {r9-r12}
+    0xeb00_0011, // bl leaf
+    0xe784_6105, // str r6, [r4, r5, lsl #2]
+    0xe7b4_9105, // ldr r9, [r4, r5, lsl #2]!
+    0xe044_4105, // sub r4, r4, r5, lsl #2
+    0xe1d4_a0b2, // ldrh r10, [r4, #2]
+    0xe4c4_a001, // strb r10, [r4], #1
+    0xe3c4_40ff, // bic r4, r4, #0xff
+    0xe0b7_6998, // umlals r6, r7, r8, r9
+    0xe1a0_0006, // mov r0, r6
+    0xe1a0_1005, // mov r1, r5
+    0xef06_0000, // swi 0x60000
+    0x4086_6001, // addmi r6, r6, r1
+    0xe255_5001, // subs r5, r5, #1
+    0x1aff_ffec, // bne loop
+    0xe3a0_0000, // mov r0, #0
+    0xe3a0_1000, // mov r1, #0
+    0xe3a0_2000, // mov r2, #0
+    0xe3a0_3000, // mov r3, #0
+    0xeaff_fffe, // b .
+    // leaf:
+    0xe92d_4010, // stmdb r13!, {r4, r14}
+    0x51f0_6006, // mvnspl r6, r6
+    0xe8bd_8010, // ldmia r13!, {r4, r15}
+]
+
+const THUMB_WORK: [u16; 33] = [
+    0x2402, // movs r4, #2
+    0x0624, // lsls r4, r4, #24
+    0x25c8, // movs r5, #200
+    0x2607, // movs r6, #7
+    // loop:
+    0x00e8, // lsls r0, r5, #3
+    0x1836, // adds r6, r6, r0
+    0x0037, // movs r7, r6
+    0x41ef, // rors r7, r5
+    0x4177, // adcs r7, r6
+    0xb4e0, // push {r5, r6, r7}
+    0xbc0e, // pop {r1, r2, r3}
+    0xf000, 0xf811, // bl leaf
+    0x6066, // str r6, [r4, #4]
+    0x88e2, // ldrh r2, [r4, #6]
+    0x7262, // strb r2, [r4, #9]
+    0xc446, // stmia r4!, {r1, r2, r6}
+    0x3c0c, // subs r4, #12
+    0x4377, // muls r7, r6
+    0x0030, // movs r0, r6
+    0x0029, // movs r1, r5
+    0xdf06, // svc #6
+    0x1876, // adds r6, r6, r1
+    0x3d01, // subs r5, #1
+    0xd1ea, // bne loop
+    0x2000, // movs r0, #0
+    0x2100, // movs r1, #0
+    0x2200, // movs r2, #0
+    0x2300, // movs r3, #0
+    0xe7fe, // b .
+    // leaf:
+    0xb510, // push {r4, lr}
+    0x43f6, // mvns r6, r6
+    0xbd10, // pop {r4, pc}
+]
+
+/// Acknowledges the interrupt, counts, and lets others in while it is in System mode.
+const HANDLER: [u32; 20] = [
+    0xe14f_0000, // mrs r0, spsr
+    0xe92d_4001, // stmdb r13!, {r0, r14}
+    0xe3a0_3301, // mov r3, #0x04000000
+    0xe283_3c02, // add r3, r3, #0x200
+    0xe1d3_10b2, // ldrh r1, [r3, #2]
+    0xe1c3_10b2, // strh r1, [r3, #2]
+    0xe3a0_1403, // mov r1, #0x03000000
+    0xe591_2000, // ldr r2, [r1]
+    0xe282_2001, // add r2, r2, #1
+    0xe581_2000, // str r2, [r1]
+    0xe3a0_101f, // mov r1, #0x1f
+    0xe121_f001, // msr cpsr_c, r1
+    0xe92d_4010, // stmdb r13!, {r4, r14}
+    0xe1f0_400e, // mvns r4, r14
+    0xe8bd_4010, // ldmia r13!, {r4, r14}
+    0xe3a0_1092, // mov r1, #0x92
+    0xe121_f001, // msr cpsr_c, r1
+    0xe8bd_4001, // ldmia r13!, {r0, r14}
+    0xe16f_f000, // msr spsr_cxsf, r0
+    0xe12f_ff1e, // bx r14
+]
+
+fn install_handler(mut machine: Gba) {
+    for i in 0..HANDLER.len() { machine.store32(0x0300_1000 + 4 * i.to_u32(), HANDLER[i], WORD) }
+    machine.store32(0x0300_7ffc, 0x0300_1000, WORD)
+    machine.store16(0x0400_0200, 1, HALF)
+    machine.store16(0x0400_0208, 1, HALF)
+}
+
+test "interrupts between any two instructions leave no trace in ARM and THUMB programs, also nested ones" {
+    for thumb in [false, true] {
+        let quiet = if thumb { boot_thumb(THUMB_WORK)? } else { boot(ARM_WORK)? }
+        finish(mut quiet)
+        for seed in 1..60u64 {
+            let state = seed * 0x9e37_79b9
+            let machine = if thumb { boot_thumb(THUMB_WORK)? } else { boot(ARM_WORK)? }
+            install_handler(mut machine)
+            let sent: u32 = 0
+            let deepest: u32 = 0x0300_7fa0
+            let steps: u64 = 0
+            while steps < 100_000 && !(finished(machine) && machine.cpu.mode == SYSTEM && machine.io[IF] == 0) {
+                if machine.io[IF] == 0 && random(mut state) % 60 == 0 {
+                    machine.request(VBLANK_IRQ)
+                    sent += 1
+                }
+                machine.step()
+                if machine.cpu.mode == IRQ { deepest = std.num.min(deepest, machine.cpu.r[13]) }
+                steps += 1
+            }
+            // R14 may hold the return address of the handler's own code, nothing else may differ.
+            assert machine.cpu.r == quiet.cpu.r && machine.cpu.cpsr() == quiet.cpu.cpsr()
+            assert machine.ram[EWRAM..EWRAM + 0x1000].eq(quiet.ram[EWRAM..EWRAM + 0x1000])
+            assert sent > 50 && machine.load32(0x0300_0000, WORD) == sent
+            // A second handler began before the first one ended.
+            assert deepest < 0x0300_7fa0 - 32
+        }
+    }
+}
+
+/// Runs one ARM instruction from the internal work RAM.
+fn run_one(mut machine: Gba, op: u32) {
+    machine.store32(0x0300_0100, op, WORD)
+    go(mut machine, 0x0300_0100, false)
+    machine.step()
+}
+
+/// Cycles of the instruction at R15.
+fn time(mut machine: Gba) -> u64 {
+    let before = machine.now
+    machine.step()
+    machine.now - before
+}
+
+test "ARM instructions take the documented cycles" {
+    let cases: [(u32, u64); 20] = [
+        (0xe080_0001, 1) // ADD R0, R0, R1
+        (0xe080_0211, 2) // ADD R0, R0, R1, LSL R2
+        (0x1080_0211, 1) // the same with a condition that fails
+        (0xe597_0000, 3) // LDR R0, [R7]
+        (0xe587_0000, 2) // STR R0, [R7]
+        (0xe598_0000, 8) // LDR R0, [R8] from external RAM
+        (0xe5c8_0000, 4) // STRB R0, [R8]
+        (0xe897_0007, 5) // LDMIA R7, {R0-R2}
+        (0xe887_0007, 4) // STMIA R7, {R0-R2}
+        (0xe107_0090, 4) // SWP R0, R0, [R7]
+        (0xe000_0392, 2) // MUL R0, R2, R3 with R3 = 3
+        (0xe000_0492, 5) // MUL R0, R2, R4 with R4 = 01000000
+        (0xe020_1392, 3) // MLA R0, R2, R3, R1
+        (0xe081_0392, 3) // UMULL R0, R1, R2, R3
+        (0xe0a1_0392, 4) // UMLAL R0, R1, R2, R3
+        (0xe0c1_0592, 3) // SMULL R0, R1, R2, R5 with R5 = -1
+        (0xe081_0592, 6) // UMULL R0, R1, R2, R5
+        (0xe10f_0000, 1) // MRS R0, CPSR
+        (0xea00_0000, 3) // B
+        (0xe597_f000, 5) // LDR R15, [R7]
+    ]
+    for case in cases {
+        let machine = boot([])?
+        machine.store32(0x0300_0000, case.0, WORD)
+        for x in [(2u32, 1u32), (3, 3), (4, 0x100_0000), (5, 0xffff_ffff), (7, 0x0300_4000), (8, 0x0200_0000)] { machine.cpu.r[x.0] = x.1 }
+        machine.cpu.z = 0
+        go(mut machine, 0x0300_0000, false)
+        assert time(mut machine) == case.1
+    }
+}
+
+test "opcodes from the cartridge cost its wait states, or nothing while the prefetch buffer is ahead" {
+    // MOV R0, 1 eight times, MUL R0, R1, then MOV R0, 1
+    let code: Vec<u16> = Vec.filled(40, 0x2001)
+    code[8] = 0x4348
+    let slow = boot_thumb(code)?
+    slow.step()
+    slow.step()
+    slow.step()
+    assert time(mut slow) == 3 && time(mut slow) == 3
+    slow.store16(0x0400_0204, 0x4317, HALF)
+    go(mut slow, 0x0800_00c8, true)
+    slow.cpu.r[1] = 1
+    slow.cpu.r[0] = 0
+    for _ in 0..8u64 { assert time(mut slow) == 2 }
+    slow.cpu.r[0] = 0x7fff_ffff
+    // The buffer gets two halfwords ahead in four internal cycles, and two more while those are used.
+    assert time(mut slow) == 6
+    for _ in 0..4u64 { assert time(mut slow) == 1 }
+    assert time(mut slow) == 2
+}
+
+test "misaligned loads rotate, and misaligned stores go to the aligned address" {
+    let machine = boot([])?
+    machine.store32(0x0300_0000, 0x8765_4321, WORD)
+    assert machine.read_word(0x0300_0001) == 0x2187_6543
+    assert machine.read_word(0x0300_0002) == 0x4321_8765
+    assert machine.read_half(0x0300_0001) == 0x2100_0043
+    assert machine.read_signed_half(0x0300_0002) == 0xffff_8765
+    assert machine.read_signed_half(0x0300_0003) == 0xffff_ff87
+    assert machine.read_signed_byte(0x0300_0002) == 0x65 && machine.read_signed_byte(0x0300_0003) == 0xffff_ff87
+    machine.store32(0x0300_0013, 5, WORD)
+    machine.store16(0x0300_0017, 6, HALF)
+    assert machine.load32(0x0300_0010, WORD) == 5 && machine.load32(0x0300_0014, WORD) == 0x0006_0000
+}
+
+test "a program that overwrites the next two instructions still runs the old ones" {
+    // STR R0, [R15, -4] writes the instruction after it, which is fetched already. MOV R1, 1 follows twice.
+    let machine = boot([])?
+    let code: [u32; 5] = [0xe50f_0004, 0xe3a0_1001, 0xe50f_0000, 0xe3a0_2002, 0xe3a0_3003]
+    for i in 0..5u32 { machine.store32(0x0300_0000 + i * 4, code[i], WORD) }
+    // MOV R4, 4
+    machine.cpu.r[0] = 0xe3a0_4004
+    go(mut machine, 0x0300_0000, false)
+    for _ in 0..5u64 { machine.step() }
+    assert machine.cpu.r[1] == 1 && machine.cpu.r[2] == 2 && machine.cpu.r[3] == 3 && machine.cpu.r[4] == 0
+    go(mut machine, 0x0300_0000, false)
+    machine.step()
+    machine.step()
+    assert machine.cpu.r[4] == 4
+}
+
+test "a program keeps running after a jump to another memory, in both states" {
+    // THUMB: ADD R1, 1 and BX R14
+    for area in [0x0200_0100u32, 0x0300_7f00, 0x0500_0010, 0x0600_1000, 0x0601_7ff0, 0x0601_fff0, 0x0700_0020] {
+        // BX R2, then the end
+        let machine = boot([0xe1a0_e00f, 0xe12f_ff12, 0xeaff_fffe])?
+        machine.store16(area, 0x3101, HALF)
+        machine.store16(area + 2, 0x4770, HALF)
+        machine.cpu.r[2] = area | 1
+        machine.step()
+        finish(mut machine)
+        assert machine.cpu.r[1] == 1 && !machine.cpu.thumb
+    }
+}
+
+test "every mode has its own R13, R14 and SPSR, and FIQ also R8 to R12" {
+    let machine = boot([])?
+    let modes: [u32; 6] = [SYSTEM, FIQ, IRQ, SUPERVISOR, 0x17, UNDEFINED_MODE]
+    for mode in modes {
+        machine.set_cpsr(mode | 0xc0)
+        for i in 8..15u64 { machine.cpu.r[i] = mode * 100 + i.to_u32() }
+        // MSR SPSR, R13
+        if mode != SYSTEM { run_one(mut machine, 0xe169_f00d) }
+    }
+    for mode in modes {
+        machine.set_cpsr(mode | 0xc0)
+        assert machine.cpu.r[13] == mode * 100 + 13 && machine.cpu.r[14] == mode * 100 + 14
+        assert machine.cpu.r[8] == (if mode == FIQ { FIQ } else { UNDEFINED_MODE }) * 100 + 8
+        if mode != SYSTEM { assert machine.cpu.saved() == (mode * 100 + 13) & 0xf000_00ff }
+    }
+    // User mode cannot leave itself.
+    machine.set_cpsr(USER)
+    machine.cpu.r[0] = 0xf000_0013
+    run_one(mut machine, 0xe129_f000)
+    assert machine.cpu.cpsr() == 0xf000_0010
+}
+
+test "a comparison with R15 as its target takes the status back but keeps the state" {
+    let machine = boot([])?
+    machine.set_cpsr(IRQ | 0x80)
+    machine.cpu.spsr[2] = 0x2000_0030
+    // CMPP R0, R0
+    run_one(mut machine, 0xe150_f000)
+    assert machine.cpu.cpsr() == 0x2000_0010
+}
+
+test "a block load with R15 and the ^ bit returns from an exception" {
+    let machine = boot([])?
+    machine.set_cpsr(IRQ | 0x80)
+    machine.cpu.spsr[2] = 0x2000_0030
+    machine.cpu.r[0] = 0x0300_0000
+    machine.store32(0x0300_0000, 0x55, WORD)
+    machine.store32(0x0300_0004, 0x0800_00c1, WORD)
+    // LDMIA R0, {R1, R15}^
+    run_one(mut machine, 0xe8d0_8002)
+    assert machine.cpu.r[1] == 0x55 && machine.cpu.cpsr() == 0x2000_0030 && machine.cpu.r[15] == 0x0800_00c2
+}
+
+test "an instruction that does not exist enters its handler with the address of the next one" {
+    let machine = boot([0xe7f0_00f0])?
+    machine.step()
+    machine.step()
+    assert machine.cpu.mode == UNDEFINED_MODE && machine.cpu.r[14] == 0x0800_00c4 && machine.cpu.r[15] == 8 && machine.cpu.irq_off
+}
+
+test "memory that does not exist answers with the opcode fetched last" {
+    // LDR R0, [R1] in ARM state
+    let machine = boot([0xe591_0000, 0x1111_1111, 0x2222_2222])?
+    machine.cpu.r[1] = 0x1000_0000
+    machine.step()
+    machine.step()
+    assert machine.cpu.r[0] == 0x2222_2222
+    // LDR R0, [R1] in THUMB state: main and internal work RAM
+    for case in [(0x0200_0000u32, 0x2203_2203u32), (0x0300_0000, 0x2102_2203), (0x0300_0002, 0x2203_2102)] {
+        for i in 0..3u32 { machine.store16(case.0 + 2 * i, [0x6808u32, 0x2102, 0x2203][i], HALF) }
+        machine.cpu.r[1] = 0x0400_00e0
+        go(mut machine, case.0, true)
+        machine.step()
+        assert machine.cpu.r[0] == case.1
+    }
+}
+
+test "the end of a cartridge is followed by the address pattern, and no backup memory reads FF" {
+    let machine = boot([])?
+    assert machine.rom.len() == 0x200
+    assert machine.load32(0x0800_0204, WORD) == 0x0103_0102 && machine.load16(0x0a01_0002, HALF) == 0x8001 && machine.load8(0x0c01_0003) == 0x80
+    assert machine.load8(0x0e00_0000) == 0xff && machine.load32(0x0fff_fffc, WORD) == 0xffff_ffff
+}

@@ -1,0 +1,307 @@
+namespace gba
+
+/// The interrupt handler of the BIOS, as GBATEK lists it, and a loop at every other vector.
+priv const VECTORS: [(u64, u32); 16] = [
+    (0x00, 0xeaff_fffe), (0x04, 0xeaff_fffe), (0x08, 0xeaff_fffe), (0x0c, 0xeaff_fffe), (0x10, 0xeaff_fffe), (0x14, 0xeaff_fffe), (0x1c, 0xeaff_fffe)
+    (0x18, 0xea00_0042) // B 128
+    (0x128, 0xe92d_500f) // STMFD R13!, {R0-R3, R12, R14}
+    (0x12c, 0xe3a0_0301) // MOV R0, 04000000
+    (0x130, 0xe28f_e000) // ADD R14, R15, 0
+    (0x134, 0xe510_f004) // LDR R15, [R0, -4]
+    (0x138, 0xe8bd_500f) // LDMFD R13!, {R0-R3, R12, R14}
+    (0x13c, 0xe25e_f004) // SUBS R15, R14, 4
+    (0x140, 0)
+    (0x144, 0xe55e_c002) // Only read by programs that look at the BIOS.
+]
+
+/// The interrupts seen by the program's handler, for IntrWait.
+const SEEN: u64 = IWRAM + 0x7ff8
+/// R0 while VBlankIntrWait waits.
+priv const WAITING: u32 = 0x4b4c_4256
+/// Bit of R2 while CpuSet or CpuFastSet runs. The BIOS ignores it.
+priv const COPYING: u32 = 0x8000_0000
+
+/// Sines of 0 to 90 degrees in 64 steps with 14 fractional bits.
+priv const SINES: [i32; 65] = [
+    0, 402, 803, 1205, 1605, 2005, 2404, 2801, 3196, 3589, 3980, 4369, 4756,
+    5139, 5519, 5896, 6269, 6639, 7005, 7366, 7723, 8075, 8423, 8765, 9102, 9434,
+    9759, 10079, 10393, 10701, 11002, 11297, 11585, 11866, 12139, 12406, 12665, 12916, 13159,
+    13395, 13622, 13842, 14053, 14255, 14449, 14634, 14810, 14978, 15136, 15286, 15426, 15557,
+    15678, 15790, 15892, 15985, 16069, 16142, 16206, 16260, 16305, 16339, 16364, 16379, 16384
+]
+
+fn Gba.write_bios(mut gba: Gba) {
+    for word in VECTORS { std.bytes.store_u32_le_slice(mut gba.ram, BIOS + word.0, word.1) }
+}
+
+/// Runs a BIOS function between two instructions. `op` is the calling instruction. Unknown numbers do nothing.
+@inline(never)
+@overflow(wrap)
+fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
+    gba.bios_word = 0xe3a0_2004
+    // Entry and exit
+    gba.idle(40)
+    match number {
+        0x00 => gba.soft_reset()
+        0x01 => gba.reset_ram(gba.cpu.r[0])
+        0x02 => gba.halt(false)
+        0x03 => gba.halt(true)
+        0x04 => {
+            if gba.cpu.r[0] != 0 { gba.forget_interrupts() }
+            gba.cpu.r[0] = 0
+            gba.wait_for_interrupt(op)
+        }
+        0x05 => {
+            gba.cpu.r[1] = 1
+            if gba.cpu.r[0] != WAITING { gba.forget_interrupts() }
+            gba.cpu.r[0] = WAITING
+            gba.wait_for_interrupt(op)
+        }
+        0x06 => gba.divide(gba.cpu.r[0], gba.cpu.r[1])
+        0x07 => gba.divide(gba.cpu.r[1], gba.cpu.r[0])
+        0x08 => {
+            gba.idle(200)
+            gba.cpu.r[0] = square_root(gba.cpu.r[0])
+        }
+        0x09 => {
+            gba.idle(60)
+            gba.cpu.r[0] = arc_tangent(gba.cpu.r[0].to_i32()).to_u32()
+        }
+        0x0a => {
+            gba.idle(140)
+            gba.cpu.r[0] = arc_tangent_2(gba.cpu.r[0].to_i32(), gba.cpu.r[1].to_i32()).to_u32() & 0xffff
+            gba.cpu.r[3] = 0x170
+        }
+        0x0b => gba.copy_memory(op, 1)
+        0x0c => gba.copy_memory(op, 8)
+        0x0d => {
+            gba.idle(0x8000)
+            gba.cpu.r[0] = 0xbaae_187f
+        }
+        0x0e => gba.set_background_affine()
+        0x0f => gba.set_object_affine()
+        _ => {}
+    }
+}
+
+/// Makes the calling instruction the next one again. Long functions run in parts this way, so that events
+/// and interrupts come in between. All they remember is in registers, which every handler preserves.
+@overflow(wrap)
+priv fn Gba.repeat_call(mut gba: Gba, op: u32) {
+    gba.cpu.fetched = gba.cpu.decoded
+    gba.cpu.decoded = op
+    gba.cpu.r[15] -= if gba.cpu.thumb { 2 } else { 4 }
+}
+
+priv fn Gba.seen(gba: Gba) -> u16 { std.bytes.load_u16_le(gba.ram, SEEN) }
+
+priv fn Gba.forget_interrupts(mut gba: Gba) {
+    let seen = gba.seen() & ~gba.cpu.r[1].to_u16()
+    std.bytes.store_u16_le_slice(mut gba.ram, SEEN, seen)
+}
+
+/// Until the program's handler has seen an interrupt that R1 names.
+priv fn Gba.wait_for_interrupt(mut gba: Gba, op: u32) {
+    gba.io[IME] = 1
+    if gba.seen() & gba.cpu.r[1].to_u16() != 0 {
+        gba.forget_interrupts()
+        gba.cpu.r[0] = 0
+        gba.schedule()
+    } else {
+        gba.repeat_call(op)
+        gba.halt(false)
+    }
+}
+
+/// CpuSet with `group` 1, CpuFastSet with 8 words at a time. R3, which the call may destroy, keeps R2.
+@overflow(wrap)
+priv fn Gba.copy_memory(mut gba: Gba, op: u32, group: u32) {
+    let control = gba.cpu.r[2]
+    let left = control & 0x1f_ffff
+    let wide = group == 8 || control & 0x400_0000 != 0
+    let size: u32 = if wide { 4 } else { 2 }
+    if control & COPYING == 0 {
+        gba.cpu.r[3] = control
+        left = (left + group - 1) / group * group
+        // The BIOS does not copy from itself.
+        let from = gba.cpu.r[0]
+        if from & 0x0e00_0000 == 0 || (from + left * size) & 0x0e00_0000 == 0 { left = 0 }
+    } else {
+        gba.now -= 40
+    }
+    let fill = control & 0x100_0000 != 0
+    let count = std.num.min(left, 8)
+    let kind = if wide { WORD } else { HALF }
+    for _ in 0..count {
+        let from = gba.cpu.r[0]
+        let to = gba.cpu.r[1]
+        if wide { gba.store32(to, gba.load32(from, kind), kind) } else { gba.store16(to, gba.load16(from, kind), kind) }
+        if !fill { gba.cpu.r[0] = from + size }
+        gba.cpu.r[1] = to + size
+        // Single transfers come with their own loop.
+        if group == 8 { kind = WORD_NEXT } else { gba.idle(6) }
+    }
+    if left == count {
+        gba.cpu.r[2] = gba.cpu.r[3]
+    } else {
+        gba.cpu.r[2] = (control & ~0x1f_ffff) | COPYING | (left - count)
+        gba.repeat_call(op)
+    }
+}
+
+/// Division by zero hangs the BIOS. Here it gives 1 or -1 and leaves the number as the rest.
+@overflow(wrap)
+priv fn Gba.divide(mut gba: Gba, number: u32, by: u32) {
+    gba.idle(100)
+    let a = number.to_i32().to_i64()
+    let b = by.to_i32().to_i64()
+    let quotient: i64 = if b != 0 { a / b } else if a < 0 { -1 } else { 1 }
+    gba.cpu.r[0] = quotient.to_u32()
+    gba.cpu.r[1] = (a - quotient * b).to_u32()
+    gba.cpu.r[3] = (if quotient < 0 { -quotient } else { quotient }).to_u32()
+}
+
+@overflow(wrap)
+priv fn square_root(x: u32) -> u32 {
+    let root: u32 = 0
+    let bit: u32 = 0x8000
+    while bit != 0 {
+        let tried = root | bit
+        if tried * tried <= x { root = tried }
+        bit >>= 1
+    }
+    root
+}
+
+/// The polynomial of the BIOS with 14 fractional bits.
+@overflow(wrap)
+priv fn arc_tangent(tangent: i32) -> i32 {
+    let square = -((tangent * tangent) >> 14)
+    let sum = ((square * 0xa9) >> 14) + 0x390
+    for term in [0x91ci32, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9] { sum = ((sum * square) >> 14) + term }
+    (tangent * sum) >> 16
+}
+
+@overflow(wrap)
+priv fn arc_tangent_2(x: i32, y: i32) -> i32 {
+    if y == 0 { return if x < 0 { 0x8000 } else { 0 } }
+    if x == 0 { return if y < 0 { 0xc000 } else { 0x4000 } }
+    let steep = magnitude(y) > magnitude(x)
+    if steep {
+        (if y < 0 { 0xc000 } else { 0x4000 }) - arc_tangent(ratio(x, y))
+    } else {
+        (if x < 0 { 0x8000 } else if y < 0 { 0x1_0000 } else { 0 }) + arc_tangent(ratio(y, x))
+    }
+}
+
+@overflow(wrap)
+priv fn magnitude(x: i32) -> u32 { (if x < 0 { -x } else { x }).to_u32() }
+
+@overflow(wrap)
+priv fn ratio(a: i32, b: i32) -> i32 { ((a << 14).to_i64() / b.to_i64()).to_i32() }
+
+/// Only the upper 8 bits of an angle count.
+@overflow(wrap)
+priv fn sine(angle: u32) -> i32 {
+    let step = (angle >> 8) & 0xff
+    let quarter = step & 0x3f
+    match step >> 6 {
+        0 => SINES[quarter]
+        1 => SINES[64 - quarter]
+        2 => -SINES[quarter]
+        _ => -SINES[64 - quarter]
+    }
+}
+
+/// The matrix for a scale and an angle, as 8.8 fixed point numbers.
+@overflow(wrap)
+priv fn affine_matrix(scale_x: i32, scale_y: i32, angle: u32) -> [i32; 4] {
+    let sin = sine(angle)
+    let cos = sine(angle + 0x4000)
+    [(scale_x * cos) >> 14, -((scale_x * sin) >> 14), (scale_y * sin) >> 14, (scale_y * cos) >> 14]
+}
+
+@overflow(wrap)
+priv fn Gba.load_signed(mut gba: Gba, at: u32) -> i32 { arithmetic_right(gba.load16(at, HALF) << 16, 16).to_i32() }
+
+/// R2 calculations. A count beyond any use must not take for ever.
+@overflow(wrap)
+priv fn Gba.set_background_affine(mut gba: Gba) {
+    for _ in 0..std.num.min(gba.cpu.r[2], 0x4000) {
+        let from = gba.cpu.r[0]
+        let to = gba.cpu.r[1]
+        let x = gba.load32(from, WORD).to_i32()
+        let y = gba.load32(from + 4, WORD).to_i32()
+        let center_x = gba.load_signed(from + 8)
+        let center_y = gba.load_signed(from + 10)
+        let m = affine_matrix(gba.load_signed(from + 12), gba.load_signed(from + 14), gba.load16(from + 16, HALF))
+        for i in 0..4u32 { gba.store16(to + i * 2, m[i].to_u32(), HALF) }
+        gba.store32(to + 8, (x - m[0] * center_x - m[1] * center_y).to_u32(), WORD)
+        gba.store32(to + 12, (y - m[2] * center_x - m[3] * center_y).to_u32(), WORD)
+        gba.idle(60)
+        gba.cpu.r[0] = from + 20
+        gba.cpu.r[1] = to + 16
+    }
+}
+
+@overflow(wrap)
+priv fn Gba.set_object_affine(mut gba: Gba) {
+    for _ in 0..std.num.min(gba.cpu.r[2], 0x4000) {
+        let from = gba.cpu.r[0]
+        let to = gba.cpu.r[1]
+        let m = affine_matrix(gba.load_signed(from), gba.load_signed(from + 2), gba.load16(from + 4, HALF))
+        for i in 0..4u32 { gba.store16(to + i * gba.cpu.r[3], m[i].to_u32(), HALF) }
+        gba.idle(40)
+        gba.cpu.r[0] = from + 8
+        gba.cpu.r[1] = to + gba.cpu.r[3] * 4
+    }
+}
+
+/// Bits of R0 name what to clear. The last 512 bytes of the internal work RAM stay.
+@overflow(wrap)
+priv fn Gba.reset_ram(mut gba: Gba, parts: u32) {
+    if parts & 1 != 0 { gba.clear(EWRAM, 0x40000) }
+    if parts & 2 != 0 { gba.clear(IWRAM, 0x7e00) }
+    if parts & 4 != 0 { gba.clear(PALETTE, 0x400) }
+    if parts & 8 != 0 { gba.clear(VRAM, 0x18000) }
+    if parts & 16 != 0 { gba.clear(OAM, 0x400) }
+    if parts & 32 != 0 {
+        gba.clear_io(0x110, 0x130)
+        gba.clear_io(0x134, 0x160)
+        gba.write_io(0x0400_0134, 0x8000, 0xffff)
+    }
+    if parts & 64 != 0 {
+        gba.clear_io(0x060, 0x0a8)
+        gba.write_io(0x0400_0088, 0x200, 0xffff)
+    }
+    if parts & 128 != 0 {
+        gba.clear_io(0x000, 0x060)
+        gba.clear_io(0x0b0, 0x110)
+        gba.clear_io(0x130, 0x134)
+        gba.clear_io(0x200, 0x210)
+        for register in [0x020u32, 0x026, 0x030, 0x036] { gba.write_io(0x0400_0000 + register, 0x100, 0xffff) }
+    }
+    gba.write_io(0x0400_0000, 0x80, 0xffff)
+}
+
+@overflow(wrap)
+priv fn Gba.clear(mut gba: Gba, start: u64, size: u64) {
+    for i in 0..size / 8 { std.bytes.store_u64_le_slice(mut gba.ram, start + i * 8, 0) }
+    gba.idle(size / 2)
+}
+
+@overflow(wrap)
+priv fn Gba.clear_io(mut gba: Gba, from: u32, to: u32) {
+    for i in from / 2..to / 2 { gba.write_io(0x0400_0000 + i * 2, 0, 0xffff) }
+}
+
+/// Starts the program again, in the external work RAM when the flag at 03007FFA is set.
+priv fn Gba.soft_reset(mut gba: Gba) {
+    let to: u32 = if gba.ram[IWRAM + 0x7ffa] == 0 { 0x0800_0000 } else { 0x0200_0000 }
+    gba.clear(IWRAM + 0x7e00, 0x200)
+    gba.cpu = Cpu.booted()
+    gba.cpu.r[15] = to
+    gba.io[IME] = 0
+    gba.jump()
+    gba.schedule()
+}

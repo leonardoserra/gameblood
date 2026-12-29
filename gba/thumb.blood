@@ -1,0 +1,144 @@
+namespace gba
+
+/// Runs the THUMB instruction that was decoded last.
+@inline(always)
+@overflow(wrap)
+fn Gba.run_thumb(mut gba: Gba) {
+    let op = gba.cpu.decoded
+    gba.cpu.decoded = gba.cpu.fetched
+    gba.cpu.r[15] += 2
+    gba.cpu.fetched = gba.fetch(false)
+    // The usual places of registers and immediate operands.
+    let d = op & 7
+    let s = (op >> 3) & 7
+    let o = (op >> 6) & 7
+    let five = (op >> 6) & 31
+    let e = (op >> 8) & 7
+    let byte = op & 0xff
+    match (op >> 8).to_u8() {
+        0x00 | 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06 | 0x07 => gba.thumb_shift(0, d, s, five)
+        0x08 | 0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x0e | 0x0f => gba.thumb_shift(1, d, s, five)
+        0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 => gba.thumb_shift(2, d, s, five)
+        0x18 | 0x19 => gba.cpu.r[d] = gba.cpu.add(gba.cpu.r[s], gba.cpu.r[o], 0, true)
+        0x1a | 0x1b => gba.cpu.r[d] = gba.cpu.add(gba.cpu.r[s], ~gba.cpu.r[o], 1, true)
+        0x1c | 0x1d => gba.cpu.r[d] = gba.cpu.add(gba.cpu.r[s], o, 0, true)
+        0x1e | 0x1f => gba.cpu.r[d] = gba.cpu.add(gba.cpu.r[s], ~o, 1, true)
+        0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 => {
+            gba.cpu.r[e] = byte
+            gba.cpu.set_nz(byte)
+        }
+        0x28 | 0x29 | 0x2a | 0x2b | 0x2c | 0x2d | 0x2e | 0x2f => { let _ = gba.cpu.add(gba.cpu.r[e], ~byte, 1, true) }
+        0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37 => gba.cpu.r[e] = gba.cpu.add(gba.cpu.r[e], byte, 0, true)
+        0x38 | 0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x3f => gba.cpu.r[e] = gba.cpu.add(gba.cpu.r[e], ~byte, 1, true)
+        0x40 | 0x41 | 0x42 | 0x43 => gba.thumb_alu(op, d, s)
+        0x44 => gba.thumb_set_high(op, gba.cpu.r[d | ((op >> 4) & 8)] + gba.cpu.r[(op >> 3) & 15])
+        0x45 => { let _ = gba.cpu.add(gba.cpu.r[d | ((op >> 4) & 8)], ~gba.cpu.r[(op >> 3) & 15], 1, true) }
+        0x46 => gba.thumb_set_high(op, gba.cpu.r[(op >> 3) & 15])
+        0x47 => gba.branch_exchange(gba.cpu.r[(op >> 3) & 15])
+        0x48 | 0x49 | 0x4a | 0x4b | 0x4c | 0x4d | 0x4e | 0x4f => gba.cpu.r[e] = gba.read_word((gba.cpu.r[15] & ~3) + byte * 4)
+        0x50 | 0x51 => gba.store32(gba.cpu.r[s] + gba.cpu.r[o], gba.cpu.r[d], WORD)
+        0x52 | 0x53 => gba.store16(gba.cpu.r[s] + gba.cpu.r[o], gba.cpu.r[d], HALF)
+        0x54 | 0x55 => gba.store8(gba.cpu.r[s] + gba.cpu.r[o], gba.cpu.r[d])
+        0x56 | 0x57 => gba.cpu.r[d] = gba.read_signed_byte(gba.cpu.r[s] + gba.cpu.r[o])
+        0x58 | 0x59 => gba.cpu.r[d] = gba.read_word(gba.cpu.r[s] + gba.cpu.r[o])
+        0x5a | 0x5b => gba.cpu.r[d] = gba.read_half(gba.cpu.r[s] + gba.cpu.r[o])
+        0x5c | 0x5d => gba.cpu.r[d] = gba.read_byte(gba.cpu.r[s] + gba.cpu.r[o])
+        0x5e | 0x5f => gba.cpu.r[d] = gba.read_signed_half(gba.cpu.r[s] + gba.cpu.r[o])
+        0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 | 0x66 | 0x67 => gba.store32(gba.cpu.r[s] + five * 4, gba.cpu.r[d], WORD)
+        0x68 | 0x69 | 0x6a | 0x6b | 0x6c | 0x6d | 0x6e | 0x6f => gba.cpu.r[d] = gba.read_word(gba.cpu.r[s] + five * 4)
+        0x70 | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76 | 0x77 => gba.store8(gba.cpu.r[s] + five, gba.cpu.r[d])
+        0x78 | 0x79 | 0x7a | 0x7b | 0x7c | 0x7d | 0x7e | 0x7f => gba.cpu.r[d] = gba.read_byte(gba.cpu.r[s] + five)
+        0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x85 | 0x86 | 0x87 => gba.store16(gba.cpu.r[s] + five * 2, gba.cpu.r[d], HALF)
+        0x88 | 0x89 | 0x8a | 0x8b | 0x8c | 0x8d | 0x8e | 0x8f => gba.cpu.r[d] = gba.read_half(gba.cpu.r[s] + five * 2)
+        0x90 | 0x91 | 0x92 | 0x93 | 0x94 | 0x95 | 0x96 | 0x97 => gba.store32(gba.cpu.r[13] + byte * 4, gba.cpu.r[e], WORD)
+        0x98 | 0x99 | 0x9a | 0x9b | 0x9c | 0x9d | 0x9e | 0x9f => gba.cpu.r[e] = gba.read_word(gba.cpu.r[13] + byte * 4)
+        0xa0 | 0xa1 | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0xa6 | 0xa7 => gba.cpu.r[e] = (gba.cpu.r[15] & ~3) + byte * 4
+        0xa8 | 0xa9 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf => gba.cpu.r[e] = gba.cpu.r[13] + byte * 4
+        0xb0 => gba.cpu.r[13] += if op & 0x80 != 0 { 0 - (op & 0x7f) * 4 } else { (op & 0x7f) * 4 }
+        // PUSH and POP are STMDB and LDMIA of R13, with LR or PC for bit 8.
+        0xb4 => gba.store_block(0x092d_0000 | byte)
+        0xb5 => gba.store_block(0x092d_4000 | byte)
+        0xbc => gba.load_block(0x08bd_0000 | byte)
+        0xbd => gba.load_block(0x08bd_8000 | byte)
+        0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xc5 | 0xc6 | 0xc7 => gba.store_block(0x08a0_0000 | (e << 16) | byte)
+        0xc8 | 0xc9 | 0xca | 0xcb | 0xcc | 0xcd | 0xce | 0xcf => gba.load_block(0x08b0_0000 | (e << 16) | byte)
+        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | 0xd8 | 0xd9 | 0xda | 0xdb | 0xdc | 0xdd => if gba.cpu.holds(op >> 8) {
+            gba.cpu.r[15] += arithmetic_right(op << 24, 23)
+            gba.jump()
+        }
+        0xdf => gba.call_bios(op, byte)
+        0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 | 0xe5 | 0xe6 | 0xe7 => {
+            gba.cpu.r[15] += arithmetic_right(op << 21, 20)
+            gba.jump()
+        }
+        // BL is two instructions, and the second also works alone.
+        0xf0 | 0xf1 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 | 0xf7 => gba.cpu.r[14] = gba.cpu.r[15] + arithmetic_right(op << 21, 9)
+        0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe | 0xff => {
+            let to = gba.cpu.r[14] + ((op & 0x7ff) << 1)
+            gba.cpu.r[14] = (gba.cpu.r[15] - 2) | 1
+            gba.cpu.r[15] = to
+            gba.jump()
+        }
+        _ => gba.undefined()
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.thumb_shift(mut gba: Gba, kind: u32, d: u32, s: u32, amount: u32) {
+    let carry = gba.cpu.c
+    let x = gba.cpu.shift(kind, gba.cpu.r[s], amount, mut carry)
+    gba.cpu.r[d] = x
+    gba.cpu.set_nz(x)
+    gba.cpu.c = carry
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.thumb_alu(mut gba: Gba, op: u32, d: u32, s: u32) {
+    let a = gba.cpu.r[d]
+    let b = gba.cpu.r[s]
+    let x = match (op >> 6) & 15 {
+        0 => a & b
+        1 => a ^ b
+        2 => gba.thumb_register_shift(0, a, b)
+        3 => gba.thumb_register_shift(1, a, b)
+        4 => gba.thumb_register_shift(2, a, b)
+        5 => gba.cpu.add(a, b, gba.cpu.c, true)
+        6 => gba.cpu.add(a, ~b, gba.cpu.c, true)
+        7 => gba.thumb_register_shift(3, a, b)
+        8 => return gba.cpu.set_nz(a & b)
+        9 => gba.cpu.add(0, ~b, 1, true)
+        10 => {
+            let _ = gba.cpu.add(a, ~b, 1, true)
+            return
+        }
+        11 => {
+            let _ = gba.cpu.add(a, b, 0, true)
+            return
+        }
+        12 => a | b
+        13 => {
+            gba.idle(multiply_time(a, true))
+            a * b
+        }
+        14 => a & ~b
+        _ => ~b
+    }
+    gba.cpu.r[d] = x
+    gba.cpu.set_nz(x)
+}
+
+@inline
+priv fn Gba.thumb_register_shift(mut gba: Gba, kind: u32, x: u32, amount: u32) -> u32 {
+    gba.idle(1)
+    shift_by_register(kind, x, amount & 0xff, mut gba.cpu.c)
+}
+
+/// ADD and MOV with any register as their target.
+@inline(always)
+priv fn Gba.thumb_set_high(mut gba: Gba, op: u32, x: u32) {
+    let d = (op & 7) | ((op >> 4) & 8)
+    gba.cpu.r[d] = x
+    if d == 15 { gba.jump() }
+}

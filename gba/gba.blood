@@ -1,0 +1,139 @@
+namespace gba
+
+/// The cartridge file is shorter than its header or larger than the address space.
+@derive(Copy)
+pub struct BadSize {}
+
+/// CPU cycles in one second and in one frame of 228 lines.
+pub const SECOND: u64 = 0x100_0000
+pub const FRAME: u64 = 228 * LINE
+
+@derive(Eq)
+pub struct Gba {
+    pub cpu: Cpu
+    /// Time in CPU cycles.
+    pub now: u64
+    /// Time at which `attend` has to run.
+    pub next: u64
+    /// Time at which the prefetch buffer has the next halfword of the cartridge.
+    pub stream: u64
+    /// Cycles of the next opcode fetch when the prefetch buffer is not in use.
+    pub fetch_time: u64
+    pub code: Code
+    /// What the BIOS memory shows to programs outside.
+    pub bios_word: u32
+    pub memory_control: u32
+    /// The registers at 04000000 by halfword.
+    pub io: [u16; 512]
+    /// DMA channels about to run, one bit each.
+    pub dma_waiting: u8
+    pub video: Video
+    pub rom: Vec<u8>
+    /// All other memories, one after another.
+    pub ram: Vec<u8>
+    /// Cycles by kind of access and top 8 address bits. Follows from WAITCNT and `memory_control`.
+    pub waits: [u8; 1024]
+    /// 240x160 pixels in the hardware's 15-bit colours. Not part of a saved state.
+    pub frame: Vec<u16>
+    /// This frame will be seen, so its pixels are computed.
+    pub draw: bool
+    pub frame_done: bool
+}
+
+pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
+    if rom.len() < 0xc0 || rom.len() > 0x200_0000 { fail BadSize {} }
+    let size: u64 = 0x200
+    while size < rom.len() { size *= 2 }
+    rom.resize_u8(size, 0)
+    // The BIOS hands over in line 126.
+    let now = 126 * LINE
+    let gba = Gba {
+        cpu: Cpu.booted()
+        now
+        next: 0
+        stream: now
+        fetch_time: 0
+        code: Code.unmapped()
+        bios_word: 0xe129_f000
+        memory_control: 0x0d00_0020
+        io: [0u16; 512]
+        dma_waiting: 0
+        video: Video { line_at: now, due: now + 1006 }
+        rom: move rom
+        ram: Vec.filled<u8>(RAM_SIZE, 0)
+        waits: [1u8; 1024]
+        frame: Vec.filled<u16>(WIDTH * HEIGHT, 0)
+        draw: true
+        frame_done: false
+    }
+    gba.io[DISPCNT] = 0x80
+    gba.io[VCOUNT] = 126
+    gba.io[KEYINPUT] = 0x3ff
+    gba.io[RCNT] = 0x8000
+    gba.io[POSTFLG] = 1
+    for register in [0x020u64, 0x026, 0x030, 0x036] { gba.io[register / 2] = 0x100 }
+    gba.io[0x088 / 2] = 0x200
+    gba.write_bios()
+    gba.update_waits()
+    gba.jump()
+    gba.schedule()
+    gba
+}
+
+/// Runs to the start of the next VBlank. Without `draw` everything happens as usual but `frame` keeps
+/// its last picture.
+pub fn Gba.run_frame(mut gba: Gba, draw: bool) {
+    gba.draw = draw
+    gba.frame_done = false
+    while !gba.frame_done {
+        gba.attend()
+        while gba.now < gba.next {
+            while gba.cpu.thumb && gba.now < gba.next { gba.run_thumb() }
+            while !gba.cpu.thumb && gba.now < gba.next { gba.run_arm() }
+        }
+    }
+}
+
+/// Runs what has to happen before the next instruction, and then that one unless the CPU sleeps.
+pub fn Gba.step(mut gba: Gba) {
+    if gba.now >= gba.next { gba.attend() }
+    if gba.now >= gba.next { return }
+    if gba.cpu.thumb {
+        gba.run_thumb()
+    } else {
+        gba.run_arm()
+    }
+}
+
+/// Bits: A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512. Higher bits are
+/// ignored.
+pub fn Gba.set_keys(mut gba: Gba, keys: u32) { gba.io[KEYINPUT] = ~keys.to_u16() & 0x3ff }
+
+/// The complete state except the ROM: load it into a machine made from the same ROM.
+pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
+    gba.cpu.sync(mut s)
+    s.u64(mut gba.now)
+    s.u64(mut gba.stream)
+    s.u64(mut gba.fetch_time)
+    s.u32(mut gba.bios_word)
+    s.u32(mut gba.memory_control)
+    for i in 0..512u64 { s.u16(mut gba.io[i]) }
+    s.u8(mut gba.dma_waiting)
+    gba.video.sync(mut s)
+    s.bytes(mut gba.ram)
+    gba.code = Code.unmapped()
+    gba.update_waits()
+    gba.schedule()
+}
+
+/// Brings the hardware up to `now`.
+@inline
+fn Gba.settle(mut gba: Gba) {
+    if gba.now >= gba.video.due { gba.run_events() }
+}
+
+@inline(never)
+priv fn Gba.run_events(mut gba: Gba) {
+    while gba.now >= gba.video.due { gba.video_event() }
+    gba.schedule()
+}

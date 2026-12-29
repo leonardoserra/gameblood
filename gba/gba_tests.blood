@@ -1,0 +1,393 @@
+namespace gba
+
+fn saved(mut machine: Gba) -> Vec<u8> {
+    let s = chip.Sync.writer([])
+    machine.sync(mut s)
+    s.data
+}
+
+/// An address in one of the memories, often near its end or in a mirror.
+fn random_address(mut state: u64) -> u32 {
+    let pick = random(mut state)
+    let area: u32 = match (pick >> 32) % 20 {
+        0 => 0
+        1 | 2 => 2
+        3 | 4 | 5 => 3
+        6 | 7 => 5
+        8 | 9 | 10 => 6
+        11 | 12 => 7
+        13 => 9
+        14 => 13
+        15 => (pick >> 56).to_u32()
+        _ => 8
+    }
+    let near_end: u32 = if (pick >> 40) % 4 == 0 { 0xfff0 } else { 0 }
+    (area << 24) | (pick & 0x03_ffff).to_u32() | near_end
+}
+
+/// Any value may stand in a register, but addresses and small numbers have to come up often.
+fn random_value(mut state: u64) -> u32 {
+    let pick = random(mut state)
+    match (pick >> 32) % 4 {
+        0 => random_address(mut state)
+        1 => (pick & 0xff).to_u32()
+        _ => pick.to_u32()
+    }
+}
+
+/// `size` bytes of random opcodes. In half of the seeds ARM opcodes have the condition "always".
+fn random_rom(size: u64, mut state: u64) -> Vec<u8> {
+    let always = random(mut state) % 2 == 0
+    let rom: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size / 4 {
+        let word = random(mut state).to_u32()
+        rom.push_u32_le(if always && i % 2 == 0 { (word & 0x0fff_ffff) | 0xe000_0000 } else { word })
+    }
+    rom
+}
+
+/// Writes random values to random registers and memories while the program runs, and sends it to random
+/// places, so that everything that exists gets a value of its own.
+fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
+    for _ in 0..rounds {
+        let pick = random(mut state)
+        let value = random_value(mut state)
+        match (pick >> 8) % 16 {
+            0 | 1 | 2 | 3 | 4 | 5 => {
+                let at = 0x0400_0000 | ((pick >> 16) & 0x3ff).to_u32()
+                match (pick >> 32) % 3 {
+                    0 => machine.store8(at, value)
+                    1 => machine.store16(at, value, HALF)
+                    _ => machine.store32(at, value, WORD)
+                }
+            }
+            6 => machine.store32(0x0400_0800, value, WORD)
+            7 => machine.store32(random_address(mut state), value, WORD)
+            8 => machine.store8(random_address(mut state), value)
+            9 => machine.request((pick >> 32).to_u16() & 0x3fff)
+            10 => machine.set_cpsr(value)
+            11 | 12 => go(mut machine, random_address(mut state), pick >> 40 & 1 == 0)
+            13 => machine.set_keys(value)
+            14 => machine.cpu.r[(pick >> 32) & 15] = value & ~3
+            _ => for i in 0..15u64 { machine.cpu.r[i] = random_value(mut state) }
+        }
+        for _ in 0..(pick >> 48) % 12 { machine.step() }
+    }
+}
+
+test "a loaded state equals the original in every field and stays equal" {
+    let asleep: u64 = 0
+    let copying: u64 = 0
+    for seed in 1..300u64 {
+        let state = seed * 0x9e37_79b9
+        let rom = random_rom(0x1000, mut state)
+        let machine = Gba.new(rom.clone())?
+        let copy = Gba.new(move rom)?
+        // The copy has a different past, so a field the state leaves out keeps its own value.
+        stir(mut machine, mut state, 200 + seed)
+        stir(mut copy, mut state, 300)
+        machine.now += 1
+        if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
+        if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
+        if machine.cpu.halted { asleep += 1 }
+        if machine.dma_waiting != 0 { copying += 1 }
+        assert machine != copy
+        let blank = copy.frame.clone()
+        let r = chip.Sync.reader(saved(mut machine))
+        copy.sync(mut r)
+        assert r.ok && r.at == r.data.len()
+        machine.frame_done = copy.frame_done
+        machine.draw = copy.draw
+        // The picture is not part of the state.
+        assert copy.frame == blank
+        copy.frame = machine.frame.clone()
+        assert machine == copy
+        let same = state
+        stir(mut machine, mut state, 60)
+        stir(mut copy, mut same, 60)
+        machine.run_frame(true)
+        copy.run_frame(true)
+        assert machine == copy
+    }
+    assert asleep > 50 && copying > 50
+}
+
+test "a truncated state is refused wherever it is cut" {
+    let machine = boot([])?
+    let state = saved(mut machine)
+    for cut in [0u64, 1, 20, 100, state.len() / 2, state.len() - 1] {
+        let r = chip.Sync.reader(state[..cut].to_vec())
+        machine.sync(mut r)
+        assert !r.ok
+    }
+}
+
+test "random programs never trap, in both states, at any address, with random registers" {
+    let busy: u64 = 0
+    for seed in 1..1500u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = Gba.new(random_rom([0xc0u64, 0x1000, 0x4_0000][seed % 3], mut state))?
+        for i in 0..RAM_SIZE / 8 { std.bytes.store_u64_le_slice(mut machine.ram, i * 8, random(mut state)) }
+        machine.write_bios()
+        for _ in 0..4u64 {
+            stir(mut machine, mut state, 150)
+            // Wide awake somewhere in the cartridge
+            machine.cpu.halted = false
+            go(mut machine, 0x0800_0000 + (random(mut state) & 0xfff).to_u32(), random(mut state) % 2 == 0)
+            let before = machine.cpu.r
+            for _ in 0..500u64 { machine.step() }
+            if machine.cpu.r != before { busy += 1 }
+            machine.run_frame(true)
+        }
+    }
+    assert busy > 3000
+}
+
+test "a frame without a picture leaves the machine in the same state" {
+    for seed in 1..100u64 {
+        let state = seed * 0x9e37_79b9
+        let rom = random_rom(0x1000, mut state)
+        let machine = Gba.new(rom.clone())?
+        let blind = Gba.new(move rom)?
+        let same = state
+        for _ in 0..5u64 {
+            machine.draw = true
+            stir(mut machine, mut state, 60)
+            machine.run_frame(true)
+            blind.draw = false
+            stir(mut blind, mut same, 60)
+            blind.run_frame(false)
+        }
+        assert saved(mut machine) == saved(mut blind)
+    }
+}
+
+test "a frame allocates nothing" {
+    let state: u64 = 5
+    let machine = Gba.new(random_rom(0x1000, mut state))?
+    machine.run_frame(true)
+    for mode in 0..6u32 {
+        let before = std.perf.heap_allocs()
+        for _ in 0..10u64 {
+            machine.store16(0x0400_0000, 0x400 | mode, HALF)
+            stir(mut machine, mut state, 20)
+            machine.run_frame(true)
+        }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "a program that only reads registers does not run past the end of a frame" {
+    // LDRH R0, [R1] all over the internal work RAM: every event happens inside such a read.
+    let machine = boot([])?
+    for i in 0..0x2000u32 { machine.store32(0x0300_0000 + 4 * i, 0xe1d1_00b0, WORD) }
+    machine.cpu.r[1] = 0x0400_0006
+    go(mut machine, 0x0300_0000, false)
+    machine.run_frame(true)
+    for _ in 0..10u64 {
+        let before = machine.now
+        machine.run_frame(true)
+        assert machine.now - before < FRAME + 100
+    }
+}
+
+test "one frame is 280896 cycles with 160 lines before VBlank" {
+    let machine = boot([0xeaff_fffe])?
+    machine.run_frame(true)
+    let begin = machine.video.line_at
+    assert machine.io[VCOUNT] == 160 && machine.io[DISPSTAT] & 1 == 1
+    machine.run_frame(true)
+    assert machine.video.line_at - begin == 280_896
+    let lines_in_vblank: u64 = 0
+    for _ in 0..228u64 {
+        if machine.io[DISPSTAT] & 1 != 0 { lines_in_vblank += 1 }
+        let line = machine.io[VCOUNT]
+        while machine.io[VCOUNT] == line { machine.step() }
+    }
+    assert lines_in_vblank == 67
+}
+
+test "each line raises its interrupts once" {
+    let machine = boot([0xeaff_fffe])?
+    // Line 100, all three interrupts
+    machine.store16(0x0400_0004, 0x6438, HALF)
+    let seen: [u64; 3] = [0; 3]
+    machine.run_frame(true)
+    machine.io[IF] = 0
+    machine.frame_done = false
+    while !machine.frame_done {
+        machine.step()
+        for i in 0..3u64 { seen[i] += ((machine.io[IF] >> i.to_u16()) & 1).to_u64() }
+        machine.io[IF] = 0
+    }
+    assert seen == [1, 228, 1]
+}
+
+test "an interrupt is acknowledged by writing its bit, and other bits stay" {
+    let machine = boot([])?
+    machine.request(0x0105)
+    machine.store8(0x0400_0202, 1)
+    assert machine.load16(0x0400_0202, HALF) == 0x0104
+    machine.store8(0x0400_0203, 1)
+    assert machine.load16(0x0400_0202, HALF) == 0x0004
+}
+
+test "video memory takes bytes as pairs, and objects take none" {
+    let machine = boot([])?
+    let cases: [(u32, u32); 6] = [
+        (0x0500_0011, 0x5a5a), (0x0600_0011, 0x5a5a), (0x0600_ffff, 0x5a5a), (0x0601_0000, 0), (0x0700_0011, 0), (0x0601_8001, 0)
+    ]
+    for case in cases {
+        machine.store8(case.0, 0x5a)
+        assert machine.load16(case.0, HALF) == case.1
+    }
+    // A bitmap reaches further.
+    machine.store16(0x0400_0000, 3, HALF)
+    machine.store8(0x0601_3fff, 0x5a)
+    machine.store8(0x0601_4000, 0x5a)
+    assert machine.load16(0x0601_3ffe, HALF) == 0x5a5a && machine.load16(0x0601_4000, HALF) == 0
+}
+
+test "every memory repeats through its area" {
+    let machine = boot([])?
+    let cases: [(u32, u32); 6] = [
+        (0x0200_0010, 0x02fc_0010), (0x0300_7ff0, 0x03ff_fff0), (0x0500_0010, 0x05ff_fc10)
+        (0x0600_0010, 0x06fe_0010), (0x0601_0010, 0x0601_8010), (0x0700_0010, 0x07ff_fc10)
+    ]
+    for case in cases {
+        machine.store32(case.0, case.0 + 1, WORD)
+        assert machine.load32(case.1, WORD) == case.0 + 1
+    }
+}
+
+/// Acknowledges the interrupt and tells the BIOS about it.
+const WAIT_HANDLER: [u32; 9] = [
+    0xe3a0_3301, // mov r3, #0x04000000
+    0xe283_3c02, // add r3, r3, #0x200
+    0xe1d3_10b2, // ldrh r1, [r3, #2]
+    0xe1c3_10b2, // strh r1, [r3, #2]
+    0xe3a0_2403, // mov r2, #0x03000000
+    0xe382_2c7f, // orr r2, r2, #0x7f00
+    0xe382_20f8, // orr r2, r2, #0xf8
+    0xe1c2_10b0, // strh r1, [r2]
+    0xe12f_ff1e, // bx r14
+]
+
+test "IntrWait and VBlankIntrWait go on after their state is loaded" {
+    for number in [4u32, 5] {
+        for cut in 0..60u64 {
+            // SWI, then the end
+            let machine = boot([0xef00_0000 | (number << 16), 0xeaff_fffe])?
+            install_handler(mut machine)
+            for i in 0..WAIT_HANDLER.len() { machine.store32(0x0300_1000 + 4 * i.to_u32(), WAIT_HANDLER[i], WORD) }
+            machine.store16(0x0400_0004, 8, HALF)
+            machine.store16(0x0300_7ff8, 1, HALF)
+            machine.cpu.r[0] = 1
+            machine.cpu.r[1] = 1
+            for _ in 0..cut { machine.step() }
+            let copy = Gba.new(machine.rom.clone())?
+            let r = chip.Sync.reader(saved(mut machine))
+            copy.sync(mut r)
+            finish(mut copy)
+            // The interrupt from before the call did not count, and the new one is used up.
+            assert copy.io[VCOUNT] == 160 && copy.ram[SEEN] == 0
+            finish(mut machine)
+            assert copy.now == machine.now && copy.cpu == machine.cpu
+        }
+    }
+}
+
+test "CpuSet and CpuFastSet copy and fill, also with interrupts in between and across a loaded state" {
+    // SWI 0B or 0C, units, R2 and the bytes that arrive
+    let cases: [(u32, u32, u64); 5] = [
+        (0x0b, 0x0000_0065, 202), (0x0b, 0x0400_0065, 404), (0x0b, 0x0100_0065, 202), (0x0c, 0x0000_0061, 416), (0x0c, 0x0100_0040, 256)
+    ]
+    for case in cases {
+        for broken in [false, true] {
+            let machine = boot([0xef00_0000 | (case.0 << 16), 0xeaff_fffe])?
+            install_handler(mut machine)
+            for i in 0..512u64 { machine.ram[EWRAM + i] = (i * 7 + 1).to_u8() }
+            machine.cpu.r[0] = 0x0200_0000
+            machine.cpu.r[1] = 0x0200_1000
+            machine.cpu.r[2] = case.1
+            let steps: u64 = 0
+            while !(finished(machine) && machine.io[IF] == 0) && steps < 10_000 {
+                if broken && steps % 40 == 5 { machine.request(VBLANK_IRQ) }
+                if broken && steps % 60 == 11 {
+                    let copy = Gba.new(machine.rom.clone())?
+                    let r = chip.Sync.reader(saved(mut machine))
+                    copy.sync(mut r)
+                    machine = move copy
+                }
+                machine.step()
+                steps += 1
+            }
+            let unit: u64 = if case.0 == 0x0c || case.1 & 0x400_0000 != 0 { 4 } else { 2 }
+            for i in 0..512u64 {
+                let from = if case.1 & 0x100_0000 != 0 { i % unit } else { i }
+                assert machine.ram[EWRAM + 0x1000 + i] == if i < case.2 { machine.ram[EWRAM + from] } else { 0 }
+            }
+            assert machine.cpu.r[2] == case.1 && machine.cpu.r[1] == 0x0200_1000 + case.2.to_u32()
+        }
+    }
+}
+
+test "a chain of transfers that start each other does not hold up the emulator" {
+    let machine = boot([0xeaff_fffe])?
+    // DMA3 writes the word that starts it again.
+    machine.store32(0x0200_0000, 0x8440_0001, WORD)
+    machine.store32(0x0400_00d4, 0x0200_0000, WORD)
+    machine.store32(0x0400_00d8, 0x0400_00dc, WORD)
+    machine.store32(0x0400_00dc, 0x8440_0001, WORD)
+    let before = machine.now
+    machine.run_frame(true)
+    machine.run_frame(true)
+    assert machine.now - before < 3 * FRAME
+}
+
+test "a sleeping machine still ends its frames" {
+    // HALTCNT with halt and stop, and no interrupt enabled
+    for value in [0u32, 0x80] {
+        let machine = boot([0xeaff_fffe])?
+        machine.store8(0x0400_0301, value)
+        for _ in 0..3u64 { machine.run_frame(true) }
+        assert machine.cpu.halted && machine.cpu.r[15] == 0x0800_0004
+        // Only a few interrupts end STOP.
+        machine.io[IE] = 0x1001
+        machine.request(1)
+        machine.step()
+        assert machine.cpu.halted == (value == 0x80)
+        machine.request(0x1000)
+        machine.step()
+        assert !machine.cpu.halted
+    }
+}
+
+test "the BIOS calculates divisions, roots, angles and matrices" {
+    let machine = boot([])?
+    // (number, R0, R1, result)
+    let cases: [(u32, u32, u32, u32); 11] = [
+        (6, 100, 7, 14), (6, 0xffff_ff9c, 7, 0xffff_fff2), (7, 7, 100, 14), (6, 0x8000_0000, 0xffff_ffff, 0x8000_0000), (6, 5, 0, 1)
+        (8, 0xffff_ffff, 0, 0xffff), (8, 99, 0, 9), (9, 0x4000, 0, 0x2000), (10, 0, 0x4000, 0x4000), (10, 0x4000, 0x4000, 0x2000), (10, 0xffff_c000, 0, 0x8000)
+    ]
+    for case in cases {
+        machine.cpu.r[0] = case.1
+        machine.cpu.r[1] = case.2
+        machine.call_bios(0, case.0)
+        assert machine.cpu.r[0] == case.3
+    }
+    // A quarter turn at double scale, for objects with 8 bytes between the numbers
+    machine.store32(0x0200_0000, 0x0200_0200, WORD)
+    machine.store32(0x0200_0004, 0x4000, WORD)
+    for x in [(0u64, 0x0200_0000u32), (1, 0x0200_0100), (2, 1), (3, 8)] { machine.cpu.r[x.0] = x.1 }
+    machine.call_bios(0, 15)
+    let result: [u32; 4] = [0, 0, 0, 0]
+    for i in 0..4u32 { result[i] = machine.load16(0x0200_0100 + 8 * i, HALF) }
+    assert result == [0, 0xfe00, 0x200, 0]
+}
+
+test "keys are low while pressed" {
+    let machine = boot([])?
+    machine.set_keys(0xffff_fe01)
+    assert machine.load16(0x0400_0130, HALF) == 0x01fe
+}

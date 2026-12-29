@@ -1,0 +1,240 @@
+namespace gba
+
+const USER: u32 = 0x10
+const FIQ: u32 = 0x11
+const IRQ: u32 = 0x12
+const SUPERVISOR: u32 = 0x13
+const UNDEFINED_MODE: u32 = 0x1b
+const SYSTEM: u32 = 0x1f
+
+/// Interrupts that end STOP: serial port, keypad and cartridge.
+const WAKE: u16 = 0x3080
+
+@derive(Eq)
+pub struct Cpu {
+    /// Between instructions R15 is one instruction ahead of the next one, while one executes two.
+    pub r: [u32; 16]
+    /// The flags as words that are cheap to store: N is bit 31 of `n`, Z means `z` is 0, C is 0 or 1,
+    /// V is bit 31 of `v`.
+    pub n: u32
+    pub z: u32
+    pub c: u32
+    pub v: u32
+    pub irq_off: bool
+    pub fiq_off: bool
+    pub thumb: bool
+    pub mode: u32
+    /// R13 and R14 of each bank. The active bank's are stale.
+    pub banked: [u32; 12]
+    /// R8-R12 of FIQ mode, or in FIQ mode those of all others.
+    pub high: [u32; 5]
+    /// By bank. The first one, of User and System mode, does not exist in hardware.
+    pub spsr: [u32; 6]
+    /// The next instruction and the one after it, fetched already.
+    pub decoded: u32
+    pub fetched: u32
+    /// Waits for `IE & IF`.
+    pub halted: bool
+    /// Halted by STOP: the other hardware sleeps too.
+    pub stopped: bool
+}
+
+/// Registers as the BIOS leaves them.
+fn Cpu.booted() -> Cpu {
+    let cpu = Cpu {
+        r: [0u32; 16], n: 0, z: 1, c: 0, v: 0, irq_off: false, fiq_off: false, thumb: false, mode: SYSTEM
+        banked: [0u32; 12], high: [0u32; 5], spsr: [0u32; 6], decoded: 0, fetched: 0, halted: false, stopped: false
+    }
+    cpu.reset_stacks()
+    cpu.r[15] = 0x0800_0000
+    cpu
+}
+
+fn Cpu.reset_stacks(mut cpu: Cpu) {
+    cpu.r[13] = 0x0300_7f00
+    cpu.banked[bank(IRQ) * 2] = 0x0300_7fa0
+    cpu.banked[bank(SUPERVISOR) * 2] = 0x0300_7fe0
+}
+
+fn Cpu.sync(mut cpu: Cpu, mut s: chip.Sync) {
+    for i in 0..16u64 { s.u32(mut cpu.r[i]) }
+    s.u32(mut cpu.n)
+    s.u32(mut cpu.z)
+    s.u32(mut cpu.c)
+    s.u32(mut cpu.v)
+    s.bool(mut cpu.irq_off)
+    s.bool(mut cpu.fiq_off)
+    s.bool(mut cpu.thumb)
+    s.u32(mut cpu.mode)
+    for i in 0..12u64 { s.u32(mut cpu.banked[i]) }
+    for i in 0..5u64 { s.u32(mut cpu.high[i]) }
+    for i in 0..6u64 { s.u32(mut cpu.spsr[i]) }
+    s.u32(mut cpu.decoded)
+    s.u32(mut cpu.fetched)
+    s.bool(mut cpu.halted)
+    s.bool(mut cpu.stopped)
+}
+
+priv fn bank(mode: u32) -> u64 {
+    match mode {
+        0x11 => 1
+        0x12 => 2
+        0x13 => 3
+        0x17 => 4
+        0x1b => 5
+        _ => 0
+    }
+}
+
+fn Cpu.cpsr(cpu: Cpu) -> u32 {
+    let zero: u32 = if cpu.z == 0 { 0x4000_0000 } else { 0 }
+    let i: u32 = if cpu.irq_off { 0x80 } else { 0 }
+    let f: u32 = if cpu.fiq_off { 0x40 } else { 0 }
+    let t: u32 = if cpu.thumb { 0x20 } else { 0 }
+    (cpu.n & 0x8000_0000) | zero | (cpu.c << 29) | ((cpu.v >> 31) << 28) | i | f | t | cpu.mode
+}
+
+fn Cpu.set_flags(mut cpu: Cpu, cpsr: u32) {
+    cpu.n = cpsr
+    cpu.z = ~cpsr & 0x4000_0000
+    cpu.c = (cpsr >> 29) & 1
+    cpu.v = (cpsr & 0x1000_0000) << 3
+}
+
+/// The SPSR of the current mode, or CPSR in the modes that have none.
+fn Cpu.saved(cpu: Cpu) -> u32 {
+    let at = bank(cpu.mode)
+    if at == 0 { cpu.cpsr() } else { cpu.spsr[at] }
+}
+
+fn Cpu.switch_mode(mut cpu: Cpu, mode: u32) {
+    let from = bank(cpu.mode)
+    let to = bank(mode)
+    cpu.mode = mode
+    if from == to { return }
+    for i in 0..2u64 {
+        cpu.banked[from * 2 + i] = cpu.r[13 + i]
+        cpu.r[13 + i] = cpu.banked[to * 2 + i]
+    }
+    if from == 1 || to == 1 {
+        for i in 0..5u64 {
+            let x = cpu.high[i]
+            cpu.high[i] = cpu.r[8 + i]
+            cpu.r[8 + i] = x
+        }
+    }
+}
+
+@inline(always)
+fn Cpu.holds(cpu: Cpu, condition: u32) -> bool {
+    match condition & 15 {
+        0 => cpu.z == 0
+        1 => cpu.z != 0
+        2 => cpu.c != 0
+        3 => cpu.c == 0
+        4 => cpu.n >> 31 != 0
+        5 => cpu.n >> 31 == 0
+        6 => cpu.v >> 31 != 0
+        7 => cpu.v >> 31 == 0
+        8 => cpu.c != 0 && cpu.z != 0
+        9 => cpu.c == 0 || cpu.z == 0
+        10 => (cpu.n ^ cpu.v) >> 31 == 0
+        11 => (cpu.n ^ cpu.v) >> 31 != 0
+        12 => cpu.z != 0 && (cpu.n ^ cpu.v) >> 31 == 0
+        13 => cpu.z == 0 || (cpu.n ^ cpu.v) >> 31 != 0
+        14 => true
+        _ => false
+    }
+}
+
+/// Mode, interrupt masks and flags, but not the THUMB bit.
+fn Gba.set_cpsr(mut gba: Gba, cpsr: u32) {
+    gba.cpu.set_flags(cpsr)
+    gba.cpu.irq_off = cpsr & 0x80 != 0
+    gba.cpu.fiq_off = cpsr & 0x40 != 0
+    // Bit 4 of the mode is fixed.
+    gba.cpu.switch_mode((cpsr & 0x1f) | 0x10)
+    gba.schedule()
+}
+
+/// Return from an exception, together with a jump.
+fn Gba.restore_cpsr(mut gba: Gba) {
+    let cpsr = gba.cpu.saved()
+    gba.cpu.thumb = cpsr & 0x20 != 0
+    gba.set_cpsr(cpsr)
+}
+
+@overflow(wrap)
+priv fn Gba.enter_exception(mut gba: Gba, mode: u32, vector: u32, link: u32) {
+    let cpsr = gba.cpu.cpsr()
+    gba.cpu.switch_mode(mode)
+    gba.cpu.spsr[bank(mode)] = cpsr
+    gba.cpu.r[14] = link
+    gba.cpu.irq_off = true
+    gba.cpu.thumb = false
+    gba.cpu.r[15] = vector
+    gba.jump()
+    gba.schedule()
+}
+
+@overflow(wrap)
+fn Gba.undefined(mut gba: Gba) {
+    gba.enter_exception(UNDEFINED_MODE, 4, gba.cpu.r[15] - if gba.cpu.thumb { 2 } else { 4 })
+}
+
+/// Runs what has to happen before the next instruction: events, DMA, sleep, interrupt entry.
+@inline(never)
+@overflow(wrap)
+fn Gba.attend(mut gba: Gba) {
+    gba.settle()
+    if gba.dma_waiting != 0 { return gba.run_dma() }
+    let requests = gba.io[IE] & gba.io[IF]
+    if gba.cpu.halted {
+        if requests == 0 {
+            gba.now = std.num.max(gba.now, gba.video.due)
+            return gba.settle()
+        }
+        gba.cpu.halted = false
+        gba.cpu.stopped = false
+    }
+    if requests != 0 && gba.io[IME] != 0 && !gba.cpu.irq_off {
+        gba.now += 1
+        gba.enter_exception(IRQ, 0x18, gba.cpu.r[15] + if gba.cpu.thumb { 2 } else { 0 })
+    }
+    gba.next = gba.video.due
+}
+
+/// Call after any change to a due time, IE, IF, IME, the interrupt mask of the CPU, its sleep or
+/// `dma_waiting`, and after events. It brings `attend` before the next instruction, which finds out how
+/// long the CPU may run. Nothing else moves `next` ahead, so `run_frame` always gets its turn.
+@inline(always)
+fn Gba.schedule(mut gba: Gba) { gba.next = 0 }
+
+fn Gba.request(mut gba: Gba, interrupt: u16) {
+    gba.io[IF] |= if gba.cpu.stopped { interrupt & WAKE } else { interrupt }
+    gba.schedule()
+}
+
+/// What `Code` depends on: the area of R15 and the width of opcodes.
+@inline(always)
+fn Cpu.code_key(cpu: Cpu) -> u32 { (cpu.r[15] >> 24) | if cpu.thumb { 0x100 } else { 0 } }
+
+/// Continues at R15.
+@inline
+@overflow(wrap)
+fn Gba.jump(mut gba: Gba) {
+    if gba.cpu.code_key() != gba.code.key { gba.map_code() }
+    gba.stream = gba.now + gba.code.first_half
+    gba.fetch_time = gba.code.first
+    if gba.cpu.thumb {
+        gba.cpu.r[15] &= ~1
+        gba.cpu.decoded = gba.fetch(false)
+        gba.cpu.r[15] += 2
+        gba.cpu.fetched = gba.fetch(false)
+    } else {
+        gba.cpu.r[15] &= ~3
+        gba.cpu.decoded = gba.fetch(true)
+        gba.cpu.r[15] += 4
+        gba.cpu.fetched = gba.fetch(true)
+    }
+}

@@ -99,18 +99,23 @@ fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
         }
     }
     gambatte(root, "gambatte", mut results)?
-    let table = std.text.from_utf8_lossy(std.sys.Fs.read(TABLE)?)
+    let lost = count_lost(results.scores, TABLE)?
+    std.sys.Stdio.write_out("${results.passed} of ${results.roms} pass, $lost lost against $TABLE\n")?
+    if lost == 0 { 0 } else { 1 }
+}
+
+/// Lines of the table that promise more than was reached.
+fn count_lost(scores: Map<str, u64>, path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let table = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
     let lost: u64 = 0
     for line in table.lines() {
         let tab = line.rfind("\t") catch { NotFound {} => continue }
-        let name = line[..tab]
-        if (results.scores.lookup(name) ?? 0) < score(line[tab + 1..]) {
+        if (scores.lookup(line[..tab]) ?? 0) < score(line[tab + 1..]) {
             lost += 1
             std.sys.Stdio.write_out("worse than expected: $line\n")?
         }
     }
-    std.sys.Stdio.write_out("${results.passed} of ${results.roms} pass, $lost lost against $TABLE\n")?
-    if lost == 0 { 0 } else { 1 }
+    lost
 }
 
 priv fn scenes(root: str) -> Vec<Scene> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -167,18 +172,20 @@ priv fn expected_picture(root: str, pictures: str, model: gb.Model) -> str needs
 }
 
 /// Paths relative to `root` of the ROMs in a folder and below, or of one ROM.
-priv fn find_roms(root: str, path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    if path.ends_with(".gb") || path.ends_with(".gbc") { return [path.clone()] }
+fn find_roms(root: str, path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if is_rom(path) { return [path.clone()] }
     let roms: Vec<str> = []
     for entry in std.sys.Fs.list("$root/$path")? {
         let inner = "$path/${entry.name}"
-        if entry.kind is .Dir || inner.ends_with(".gb") || inner.ends_with(".gbc") {
+        if entry.kind is .Dir || is_rom(inner) {
             for rom in find_roms(root, inner)? { roms.push(rom.clone()) }
         }
     }
     roms.sort()
     roms
 }
+
+priv fn is_rom(path: str) -> bool { path.ends_with(".gb") || path.ends_with(".gbc") || path.ends_with(".gba") }
 
 /// Mooneye names end in the hardware they hold for: `-G` monochrome, `-C` Color and Advance, `-S`
 /// Super, `-A` Advance, or a list of chips such as `-dmgABCmgb`. No ending means all of them, except

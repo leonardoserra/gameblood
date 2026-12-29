@@ -1,0 +1,48 @@
+namespace gba
+
+priv const WHITE: u16 = 0x7fff
+
+/// Draws the current line into the frame.
+@overflow(wrap)
+fn Gba.draw_line(mut gba: Gba) {
+    let row = gba.io[VCOUNT].to_u64() * WIDTH
+    let control = gba.io[DISPCNT]
+    if control & 0x80 != 0 {
+        for x in 0..WIDTH { gba.frame[row + x] = WHITE }
+        return
+    }
+    let backdrop = gba.color(0)
+    for x in 0..WIDTH { gba.frame[row + x] = backdrop }
+    if control & 0x400 == 0 { return }
+    let second: u64 = if control & 0x10 != 0 { 0xa000 } else { 0 }
+    match control & 7 {
+        3 => gba.draw_colors(row, VRAM + row * 2, WIDTH)
+        4 => for x in 0..WIDTH {
+            let index = gba.ram[VRAM + second + row + x]
+            if index != 0 { gba.frame[row + x] = gba.color(index.to_u64()) }
+        }
+        5 => if gba.io[VCOUNT] < 128 { gba.draw_colors(row, VRAM + second + gba.io[VCOUNT].to_u64() * 320, 160) }
+        _ => {}
+    }
+}
+
+@overflow(wrap)
+priv fn Gba.draw_colors(mut gba: Gba, row: u64, from: u64, count: u64) {
+    for x in 0..count { gba.frame[row + x] = std.bytes.load_u16_le(gba.ram, from + x * 2) & 0x7fff }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.color(gba: Gba, index: u64) -> u16 {
+    std.bytes.load_u16_le(gba.ram, PALETTE + index * 2) & 0x7fff
+}
+
+/// Writes the frame as 240x160 RGBA pixels.
+@overflow(wrap)
+pub fn Gba.write_rgba(gba: Gba, mut out: [u8]) {
+    for i in 0..WIDTH * HEIGHT {
+        let wide = gba.frame[i].to_u32()
+        let spread = ((wide & 0x1f) << 3) | ((wide & 0x3e0) << 6) | ((wide & 0x7c00) << 9)
+        std.bytes.store_u32_le_slice(mut out, i * 4, 0xff00_0000 | spread | ((spread >> 5) & 0x0007_0707))
+    }
+}

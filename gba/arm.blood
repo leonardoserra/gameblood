@@ -1,0 +1,464 @@
+namespace gba
+
+/// Classes of ARM instructions. 0-15 are the data processing operations by their number, with an immediate
+/// operand or a register shifted by a fixed amount.
+priv const SHIFTED_BY_REGISTER: u8 = 16
+priv const READ_STATUS: u8 = 17
+priv const WRITE_STATUS: u8 = 18
+priv const EXCHANGE: u8 = 19
+priv const MULTIPLY: u8 = 20
+priv const MULTIPLY_LONG: u8 = 21
+priv const SWAP: u8 = 22
+priv const LOAD_WORD: u8 = 23
+priv const LOAD_BYTE: u8 = 24
+priv const STORE_WORD: u8 = 25
+priv const STORE_BYTE: u8 = 26
+priv const LOAD_HALF: u8 = 27
+priv const LOAD_SIGNED_BYTE: u8 = 28
+priv const LOAD_SIGNED_HALF: u8 = 29
+priv const STORE_HALF: u8 = 30
+priv const LOAD_BLOCK: u8 = 31
+priv const STORE_BLOCK: u8 = 32
+priv const BRANCH: u8 = 33
+priv const BRANCH_LINK: u8 = 34
+priv const BIOS_CALL: u8 = 35
+priv const UNDEFINED: u8 = 36
+
+/// The class by bits 27-20 and 7-4 of the opcode.
+priv const CLASS: [u8; 4096] = classes()
+
+priv fn classes() -> [u8; 4096] {
+    let table: [u8; 4096] = [0; 4096]
+    for i in 0..4096u32 { table[i] = classify(i >> 4, i & 15) }
+    table
+}
+
+priv fn classify(high: u32, low: u32) -> u8 {
+    let load = high & 1 != 0
+    match high >> 5 {
+        0 => {
+            if low == 9 {
+                return match high >> 2 {
+                    0 => MULTIPLY
+                    2 | 3 => MULTIPLY_LONG
+                    4 | 5 => if high & 0x1b == 0x10 { SWAP } else { UNDEFINED }
+                    _ => UNDEFINED
+                }
+            }
+            if low & 9 == 9 {
+                return match (low >> 1) & 3 {
+                    1 => if load { LOAD_HALF } else { STORE_HALF }
+                    2 => if load { LOAD_SIGNED_BYTE } else { UNDEFINED }
+                    _ => if load { LOAD_SIGNED_HALF } else { UNDEFINED }
+                }
+            }
+            if high & 0x19 == 0x10 {
+                // Comparisons that would not set flags
+                return if low == 0 {
+                    if high & 2 == 0 { READ_STATUS } else { WRITE_STATUS }
+                } else if high == 0x12 && low == 1 {
+                    EXCHANGE
+                } else {
+                    UNDEFINED
+                }
+            }
+            if low & 1 != 0 { SHIFTED_BY_REGISTER } else { (high >> 1).to_u8() & 15 }
+        }
+        1 => if high & 0x19 == 0x10 {
+            if high & 2 != 0 { WRITE_STATUS } else { UNDEFINED }
+        } else {
+            (high >> 1).to_u8() & 15
+        }
+        2 | 3 => if high & 0x20 != 0 && low & 1 != 0 {
+            UNDEFINED
+        } else if high & 4 != 0 {
+            if load { LOAD_BYTE } else { STORE_BYTE }
+        } else {
+            if load { LOAD_WORD } else { STORE_WORD }
+        }
+        4 => if load { LOAD_BLOCK } else { STORE_BLOCK }
+        5 => if high & 0x10 != 0 { BRANCH_LINK } else { BRANCH }
+        // The console has no coprocessor.
+        6 => UNDEFINED
+        _ => if high & 0x10 != 0 { BIOS_CALL } else { UNDEFINED }
+    }
+}
+
+/// Runs the ARM instruction that was decoded last.
+@inline(always)
+@overflow(wrap)
+fn Gba.run_arm(mut gba: Gba) {
+    let op = gba.cpu.decoded
+    gba.cpu.decoded = gba.cpu.fetched
+    gba.cpu.r[15] += 4
+    gba.cpu.fetched = gba.fetch(true)
+    if op >> 28 != 14 && !gba.cpu.holds(op >> 28) { return }
+    let class = CLASS[((op >> 16) & 0xff0) | ((op >> 4) & 15)]
+    match class {
+        0 => gba.data(op, 0)
+        1 => gba.data(op, 1)
+        2 => gba.data(op, 2)
+        3 => gba.data(op, 3)
+        4 => gba.data(op, 4)
+        5 => gba.data(op, 5)
+        6 => gba.data(op, 6)
+        7 => gba.data(op, 7)
+        8 => gba.data(op, 8)
+        9 => gba.data(op, 9)
+        10 => gba.data(op, 10)
+        11 => gba.data(op, 11)
+        12 => gba.data(op, 12)
+        13 => gba.data(op, 13)
+        14 => gba.data(op, 14)
+        15 => gba.data(op, 15)
+        SHIFTED_BY_REGISTER => gba.data_shifted(op)
+        READ_STATUS => gba.cpu.r[(op >> 12) & 15] = if op & 0x40_0000 != 0 { gba.cpu.saved() } else { gba.cpu.cpsr() }
+        WRITE_STATUS => gba.write_status(op)
+        EXCHANGE => gba.branch_exchange(gba.cpu.r[op & 15])
+        MULTIPLY => gba.multiply(op)
+        MULTIPLY_LONG => gba.multiply_long(op)
+        SWAP => gba.swap(op)
+        LOAD_WORD => {
+            let at = gba.address(op, gba.single_offset(op))
+            gba.set_loaded(op, gba.read_word(at))
+        }
+        LOAD_BYTE => {
+            let at = gba.address(op, gba.single_offset(op))
+            gba.set_loaded(op, gba.read_byte(at))
+        }
+        STORE_WORD => {
+            let value = gba.stored(op)
+            let at = gba.address(op, gba.single_offset(op))
+            gba.store32(at, value, WORD)
+        }
+        STORE_BYTE => {
+            let value = gba.stored(op)
+            let at = gba.address(op, gba.single_offset(op))
+            gba.store8(at, value)
+        }
+        LOAD_HALF => {
+            let at = gba.address(op, gba.half_offset(op))
+            gba.set_loaded(op, gba.read_half(at))
+        }
+        LOAD_SIGNED_BYTE => {
+            let at = gba.address(op, gba.half_offset(op))
+            gba.set_loaded(op, gba.read_signed_byte(at))
+        }
+        LOAD_SIGNED_HALF => {
+            let at = gba.address(op, gba.half_offset(op))
+            gba.set_loaded(op, gba.read_signed_half(at))
+        }
+        STORE_HALF => {
+            let value = gba.stored(op)
+            let at = gba.address(op, gba.half_offset(op))
+            gba.store16(at, value, HALF)
+        }
+        LOAD_BLOCK => gba.load_block(op)
+        STORE_BLOCK => gba.store_block(op)
+        BRANCH => gba.branch(op)
+        BRANCH_LINK => {
+            gba.cpu.r[14] = gba.cpu.r[15] - 4
+            gba.branch(op)
+        }
+        BIOS_CALL => gba.call_bios(op, (op >> 16) & 0xff)
+        _ => gba.undefined()
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn Gba.branch(mut gba: Gba, op: u32) {
+    gba.cpu.r[15] += arithmetic_right(op << 8, 6)
+    gba.jump()
+}
+
+/// Bit 0 of the target chooses THUMB.
+@inline
+fn Gba.branch_exchange(mut gba: Gba, to: u32) {
+    gba.cpu.thumb = to & 1 != 0
+    gba.cpu.r[15] = to
+    gba.jump()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.data(mut gba: Gba, op: u32, operation: u32) {
+    let carry = gba.cpu.c
+    let b = if op & 0x200_0000 != 0 {
+        let turn = (op >> 7) & 30
+        let x = (op & 0xff).rotate_right(turn)
+        if turn != 0 { carry = x >> 31 }
+        x
+    } else if op & 0xff0 == 0 {
+        gba.cpu.r[op & 15]
+    } else {
+        gba.cpu.shift((op >> 5) & 3, gba.cpu.r[op & 15], (op >> 7) & 31, mut carry)
+    }
+    gba.operate(op, operation, gba.cpu.r[(op >> 16) & 15], b, carry)
+}
+
+/// The shift takes a cycle of its own, in which R15 moves on.
+@inline(never)
+@overflow(wrap)
+priv fn Gba.data_shifted(mut gba: Gba, op: u32) {
+    gba.idle(1)
+    let carry = gba.cpu.c
+    let late: u32 = if (op >> 16) & 15 == 15 { 4 } else { 0 }
+    let x = gba.cpu.r[op & 15] + if op & 15 == 15 { 4 } else { 0 }
+    let b = shift_by_register((op >> 5) & 3, x, gba.cpu.r[(op >> 8) & 15] & 0xff, mut carry)
+    gba.operate(op, (op >> 21) & 15, gba.cpu.r[(op >> 16) & 15] + late, b, carry)
+}
+
+/// `carry` is what the shifter puts into C after a logical operation.
+@inline(always)
+@overflow(wrap)
+priv fn Gba.operate(mut gba: Gba, op: u32, operation: u32, a: u32, b: u32, carry: u32) {
+    let set = op & 0x10_0000 != 0
+    let x = match operation {
+        0 | 8 => a & b
+        1 | 9 => a ^ b
+        2 | 10 => gba.cpu.add(a, ~b, 1, set)
+        3 => gba.cpu.add(b, ~a, 1, set)
+        4 | 11 => gba.cpu.add(a, b, 0, set)
+        5 => gba.cpu.add(a, b, gba.cpu.c, set)
+        6 => gba.cpu.add(a, ~b, gba.cpu.c, set)
+        7 => gba.cpu.add(b, ~a, gba.cpu.c, set)
+        12 => a | b
+        13 => b
+        14 => a & ~b
+        _ => ~b
+    }
+    let logical = match operation {
+        0 | 1 | 8 | 9 | 12 | 13 | 14 | 15 => true
+        _ => false
+    }
+    if logical && set {
+        gba.cpu.set_nz(x)
+        gba.cpu.c = carry
+    }
+    let d = (op >> 12) & 15
+    let kept = operation < 8 || operation > 11
+    if kept { gba.cpu.r[d] = x }
+    if d == 15 {
+        if set && kept {
+            gba.restore_cpsr()
+        } else if set {
+            gba.set_cpsr(gba.cpu.saved())
+        }
+        if kept { gba.jump() }
+    }
+}
+
+@overflow(wrap)
+priv fn Gba.write_status(mut gba: Gba, op: u32) {
+    let value = if op & 0x200_0000 != 0 { (op & 0xff).rotate_right((op >> 7) & 30) } else { gba.cpu.r[op & 15] }
+    // Only the flags and the low byte exist.
+    let mask: u32 = if op & 0x8_0000 != 0 { 0xf000_0000 } else { 0 }
+    if op & 0x1_0000 != 0 { mask |= 0xff }
+    if op & 0x40_0000 != 0 {
+        let at = bank(gba.cpu.mode)
+        gba.cpu.spsr[at] = (gba.cpu.spsr[at] & ~mask) | (value & mask)
+    } else {
+        if gba.cpu.mode == USER { mask &= 0xf000_0000 }
+        gba.set_cpsr((gba.cpu.cpsr() & ~mask) | (value & mask))
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn Gba.multiply(mut gba: Gba, op: u32) {
+    let multiplier = gba.cpu.r[(op >> 8) & 15]
+    let x = gba.cpu.r[op & 15] * multiplier
+    gba.idle(multiply_time(multiplier, true))
+    if op & 0x20_0000 != 0 {
+        x += gba.cpu.r[(op >> 12) & 15]
+        gba.idle(1)
+    }
+    if op & 0x10_0000 != 0 { gba.cpu.set_nz(x) }
+    gba.set_product((op >> 16) & 15, x)
+}
+
+@inline
+@overflow(wrap)
+priv fn Gba.multiply_long(mut gba: Gba, op: u32) {
+    let signed = op & 0x40_0000 != 0
+    let multiplier = gba.cpu.r[(op >> 8) & 15]
+    let low = (op >> 12) & 15
+    let high = (op >> 16) & 15
+    let x = if signed {
+        (gba.cpu.r[op & 15].to_i32().to_i64() * multiplier.to_i32().to_i64()).to_u64()
+    } else {
+        gba.cpu.r[op & 15].to_u64() * multiplier.to_u64()
+    }
+    gba.idle(multiply_time(multiplier, signed) + 1)
+    if op & 0x20_0000 != 0 {
+        x += (gba.cpu.r[high].to_u64() << 32) | gba.cpu.r[low].to_u64()
+        gba.idle(1)
+    }
+    if op & 0x10_0000 != 0 { gba.cpu.set_nz_long(x) }
+    gba.set_product(low, x.to_u32())
+    gba.set_product(high, (x >> 32).to_u32())
+}
+
+/// R15 cannot take a product.
+@inline(always)
+priv fn Gba.set_product(mut gba: Gba, d: u32, x: u32) { if d != 15 { gba.cpu.r[d] = x } }
+
+@overflow(wrap)
+priv fn Gba.swap(mut gba: Gba, op: u32) {
+    let at = gba.cpu.r[(op >> 16) & 15]
+    let value = gba.cpu.r[op & 15]
+    let old = if op & 0x40_0000 != 0 {
+        let old = gba.read_byte(at)
+        gba.store8(at, value)
+        old
+    } else {
+        let old = gba.read_word(at)
+        gba.store32(at, value, WORD)
+        old
+    }
+    gba.set_loaded(op, old)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Gba.single_offset(gba: Gba, op: u32) -> u32 {
+    if op & 0x200_0000 == 0 { return op & 0xfff }
+    let carry = gba.cpu.c
+    gba.cpu.shift((op >> 5) & 3, gba.cpu.r[op & 15], (op >> 7) & 31, mut carry)
+}
+
+@inline(always)
+priv fn Gba.half_offset(gba: Gba, op: u32) -> u32 {
+    if op & 0x40_0000 != 0 { ((op >> 4) & 0xf0) | (op & 15) } else { gba.cpu.r[op & 15] }
+}
+
+/// The address of a transfer. Writes the base back before the transfer, so that a loaded value wins.
+@inline(always)
+@overflow(wrap)
+priv fn Gba.address(mut gba: Gba, op: u32, offset: u32) -> u32 {
+    let n = (op >> 16) & 15
+    let base = gba.cpu.r[n]
+    let moved = if op & 0x80_0000 != 0 { base + offset } else { base - offset }
+    let before = op & 0x100_0000 != 0
+    if (!before || op & 0x20_0000 != 0) && n != 15 { gba.cpu.r[n] = moved }
+    if before { moved } else { base }
+}
+
+/// Taken before the base is written back. R15 has moved on.
+@inline(always)
+@overflow(wrap)
+priv fn Gba.stored(gba: Gba, op: u32) -> u32 {
+    let d = (op >> 12) & 15
+    gba.cpu.r[d] + if d == 15 { 4 } else { 0 }
+}
+
+@inline(always)
+priv fn Gba.set_loaded(mut gba: Gba, op: u32, value: u32) {
+    let d = (op >> 12) & 15
+    gba.cpu.r[d] = value
+    if d == 15 { gba.jump() }
+}
+
+/// A word from an odd address arrives rotated.
+@inline(always)
+@overflow(wrap)
+fn Gba.read_word(mut gba: Gba, at: u32) -> u32 {
+    let x = gba.load32(at, WORD)
+    gba.idle(1)
+    x.rotate_right((at & 3) << 3)
+}
+
+@inline(always)
+@overflow(wrap)
+fn Gba.read_half(mut gba: Gba, at: u32) -> u32 {
+    let x = gba.load16(at, HALF)
+    gba.idle(1)
+    x.rotate_right((at & 1) << 3)
+}
+
+/// From an odd address only the upper byte arrives.
+@inline(always)
+@overflow(wrap)
+fn Gba.read_signed_half(mut gba: Gba, at: u32) -> u32 {
+    let x = gba.load16(at, HALF)
+    gba.idle(1)
+    arithmetic_right(x << 16, 16 + ((at & 1) << 3))
+}
+
+@inline(always)
+fn Gba.read_byte(mut gba: Gba, at: u32) -> u32 {
+    let x = gba.load8(at)
+    gba.idle(1)
+    x
+}
+
+@inline(always)
+fn Gba.read_signed_byte(mut gba: Gba, at: u32) -> u32 { arithmetic_right(gba.read_byte(at) << 24, 24) }
+
+/// Address of the lowest word and the new base of a block transfer. An empty list moves R15 alone, but the
+/// base by 16 words.
+@inline(always)
+@overflow(wrap)
+priv fn Gba.block(gba: Gba, op: u32) -> (u32, u32, u32) {
+    let list = op & 0xffff
+    let size: u32 = 64
+    if list == 0 { list = 0x8000 } else { size = list.popcount() * 4 }
+    let base = gba.cpu.r[(op >> 16) & 15]
+    let up = op & 0x80_0000 != 0
+    let moved = if up { base + size } else { base - size }
+    let at = if up { base } else { moved }
+    if up == (op & 0x100_0000 != 0) { at += 4 }
+    (list, at, moved)
+}
+
+/// With the `^` bit, and R15 not among the loaded registers, the registers of User mode take part.
+@overflow(wrap)
+fn Gba.load_block(mut gba: Gba, op: u32) {
+    let (list, at, moved) = gba.block(op)
+    let n = (op >> 16) & 15
+    if op & 0x20_0000 != 0 && n != 15 { gba.cpu.r[n] = moved }
+    let mode = gba.cpu.mode
+    let status = op & 0x40_0000 != 0
+    let user = status && list & 0x8000 == 0
+    if user { gba.cpu.switch_mode(USER) }
+    let kind = WORD
+    let left = list
+    while left != 0 {
+        gba.cpu.r[left.trailing_zeros() & 15] = gba.load32(at, kind)
+        left &= left - 1
+        at += 4
+        kind = WORD_NEXT
+    }
+    gba.idle(1)
+    if user { gba.cpu.switch_mode(mode) }
+    if list & 0x8000 != 0 {
+        if status { gba.restore_cpsr() }
+        gba.jump()
+    }
+}
+
+/// The base is written back after the first word, so only a base that comes first is stored unchanged.
+@overflow(wrap)
+fn Gba.store_block(mut gba: Gba, op: u32) {
+    let (list, at, moved) = gba.block(op)
+    let n = (op >> 16) & 15
+    let mode = gba.cpu.mode
+    let user = op & 0x40_0000 != 0
+    let back = op & 0x20_0000 != 0 && n != 15
+    if user { gba.cpu.switch_mode(USER) }
+    let kind = WORD
+    let left = list
+    while left != 0 {
+        let i = left.trailing_zeros() & 15
+        let value = gba.cpu.r[i]
+        if i == 15 { value += if gba.cpu.thumb { 2 } else { 4 } }
+        gba.store32(at, value, kind)
+        if back && !user { gba.cpu.r[n] = moved }
+        left &= left - 1
+        at += 4
+        kind = WORD_NEXT
+    }
+    if user { gba.cpu.switch_mode(mode) }
+    if back { gba.cpu.r[n] = moved }
+}

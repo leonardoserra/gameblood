@@ -43,6 +43,12 @@ pub fn Sync.u16(mut s: Sync, mut x: u16) {
     x = wide.to_u16()
 }
 
+pub fn Sync.u32(mut s: Sync, mut x: u32) {
+    let wide = x.to_u64()
+    s.little_endian(mut wide, 4)
+    x = wide.to_u32()
+}
+
 pub fn Sync.u64(mut s: Sync, mut x: u64) {
     s.little_endian(mut x, 8)
 }

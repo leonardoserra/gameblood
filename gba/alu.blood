@@ -1,0 +1,107 @@
+namespace gba
+
+/// `a + b + carry`. Subtraction is addition of the inverted operand with carry 1.
+@inline(always)
+@overflow(wrap)
+fn Cpu.add(mut cpu: Cpu, a: u32, b: u32, carry: u32, set: bool) -> u32 {
+    let wide = a.to_u64() + b.to_u64() + carry.to_u64()
+    let x = wide.to_u32()
+    if set {
+        cpu.set_nz(x)
+        cpu.c = (wide >> 32).to_u32()
+        cpu.v = (a ^ x) & (b ^ x)
+    }
+    x
+}
+
+@inline(always)
+fn Cpu.set_nz(mut cpu: Cpu, x: u32) {
+    cpu.n = x
+    cpu.z = x
+}
+
+/// The flags of a 64-bit product.
+@inline(always)
+fn Cpu.set_nz_long(mut cpu: Cpu, x: u64) {
+    cpu.n = (x >> 32).to_u32()
+    cpu.z = cpu.n | x.to_u32()
+}
+
+/// A shift whose amount stands in the opcode. Amount 0 means 32 for LSR and ASR, and RRX for ROR.
+@inline(always)
+@overflow(wrap)
+fn Cpu.shift(cpu: Cpu, kind: u32, x: u32, amount: u32, mut carry: u32) -> u32 {
+    if amount == 0 {
+        match kind {
+            0 => x
+            1 => {
+                carry = x >> 31
+                0
+            }
+            2 => {
+                carry = x >> 31
+                0 - carry
+            }
+            _ => {
+                carry = x & 1
+                (cpu.c << 31) | (x >> 1)
+            }
+        }
+    } else if kind == 0 {
+        carry = (x >> (32 - amount)) & 1
+        x << amount
+    } else {
+        carry = (x >> (amount - 1)) & 1
+        match kind {
+            1 => x >> amount
+            2 => arithmetic_right(x, amount)
+            _ => x.rotate_right(amount)
+        }
+    }
+}
+
+/// A shift by the low byte of a register.
+@inline
+@overflow(wrap)
+fn shift_by_register(kind: u32, x: u32, amount: u32, mut carry: u32) -> u32 {
+    if amount == 0 { return x }
+    match kind {
+        0 => if amount < 32 {
+            carry = (x >> (32 - amount)) & 1
+            x << amount
+        } else {
+            carry = if amount == 32 { x & 1 } else { 0 }
+            0
+        }
+        1 => if amount < 32 {
+            carry = (x >> (amount - 1)) & 1
+            x >> amount
+        } else {
+            carry = if amount == 32 { x >> 31 } else { 0 }
+            0
+        }
+        2 => if amount < 32 {
+            carry = (x >> (amount - 1)) & 1
+            arithmetic_right(x, amount)
+        } else {
+            carry = x >> 31
+            0 - carry
+        }
+        _ => {
+            carry = (x >> ((amount - 1) & 31)) & 1
+            x.rotate_right(amount & 31)
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn arithmetic_right(x: u32, amount: u32) -> u32 { (x.to_i32() >> amount.to_i32()).to_u32() }
+
+/// Internal cycles of a multiplication: one for each byte of the multiplier that is not just sign.
+@inline
+@overflow(wrap)
+fn multiply_time(multiplier: u32, signed: bool) -> u64 {
+    let x = if signed { multiplier ^ arithmetic_right(multiplier, 31) } else { multiplier }
+    ((39 - (x | 1).leading_zeros()) >> 3).to_u64()
+}

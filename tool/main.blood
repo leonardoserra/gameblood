@@ -4,6 +4,10 @@ const USAGE: str = """
     tool run ROM [--frames N] [--model pocket|color] [--png OUT.png] [--wav OUT.wav] [--keys 120:start,130:-,200:a+right]
     tool bench ROM [--frames N] [--model pocket|color]
     tool suite gb DIR
+    tool suite gba DIR...
+
+    KEYS: a b select start right left up down, on the Advance also l r. An Advance ROM ends in .gba and has no
+    --model and no --wav.
 
     """
 
@@ -28,6 +32,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("unsupported cartridge: $chip")
                 1
             }
+            gba.BadSize {} => {
+                std.sys.Stdio.eprintln("not a Game Boy Advance ROM: it is shorter than the header or longer than 32 MB")
+                1
+            }
             image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit => {
                 std.sys.Stdio.eprintln("an expected picture is not a valid PNG")
                 1
@@ -40,14 +48,16 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, gb.CartridgeError, image.Error, std.sys.IoError } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, gb.CartridgeError, gba.BadSize, image.Error, std.sys.IoError } {
     if args.len() < 2 { fail Usage {} }
     if args[0] == "suite" {
+        if args.len() >= 3 && args[1] == "gba" { return run_advance_suite(args[2..])? }
         if args.len() != 3 || args[1] != "gb" { fail Usage {} }
         return run_suite(args[2])?
     }
     let frames: u64 = 600
     let rom = std.sys.Fs.read(args[1])?
+    let advance = is_advance(args[1], rom)
     let model: gb.Model = if rom.len() > 0x143 && rom[0x143] & 0x80 != 0 { .Color } else { .Pocket }
     let png = ""
     let wav = ""
@@ -57,33 +67,39 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
         if i + 1 == args.len() { fail Usage {} }
         match args[i] {
             "--frames" => frames = parse_frame(args[i + 1])?
-            "--model" => model = match args[i + 1] {
+            "--model" if !advance => model = match args[i + 1] {
                 "pocket" => .Pocket
                 "color" => .Color
                 _ => fail Usage {}
             }
             "--png" => png = args[i + 1].clone()
-            "--wav" => wav = args[i + 1].clone()
+            "--wav" if !advance => wav = args[i + 1].clone()
             "--keys" => presses = parse_presses(args[i + 1])?
             _ => fail Usage {}
         }
         i += 2
     }
     match args[0] {
+        "run" if advance => {
+            let pixels = advance_picture(gba.Gba.new(move rom)?, presses, std.num.max(frames, 1))
+            if png != "" { write_png(png, gba.WIDTH, gba.HEIGHT, move pixels)? }
+        }
+        "bench" if advance => bench_advance(move rom, std.num.max(frames, 1))?
         "run" => {
             let run = Run.new(gb.Gb.new(move rom, model)?, move presses)
             if wav != "" { std.sys.Fs.write(wav, run.record(frames * gb.FRAME))? }
             let pixels = run.picture_at(frames * gb.FRAME)
             std.sys.Stdio.write_out(run.sent)?
-            if png != "" {
-                let encoded = image.png_encode(image.Image { w: gb.WIDTH.to_u32(), h: gb.HEIGHT.to_u32(), pixels: move pixels })?
-                std.sys.Fs.write(png, encoded)?
-            }
+            if png != "" { write_png(png, gb.WIDTH, gb.HEIGHT, move pixels)? }
         }
         "bench" => bench(move rom, model, std.num.max(frames, 1))?
         _ => fail Usage {}
     }
     0
+}
+
+priv fn write_png(path: str, width: u64, height: u64, move pixels: Vec<u8>) needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
+    std.sys.Fs.write(path, image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels })?)?
 }
 
 /// Ten million frames are about two days.
@@ -111,6 +127,8 @@ priv fn parse_presses(text: str) -> Vec<Press> fails { Usage } {
                 "left" => 32
                 "up" => 64
                 "down" => 128
+                "r" => 256
+                "l" => 512
                 "-" => 0
                 _ => fail Usage {}
             }
@@ -216,9 +234,8 @@ priv fn bench(move rom: Vec<u8>, model: gb.Model, frames: u64) needs { std.sys.S
         }
         let micros = (std.perf.now_ns() - start) / 1000 / frames
         allocs = (std.perf.heap_allocs() - allocs) / frames
-        let digits = "${1000 + micros % 1000}"
         let name = if rate == 0 { "muted" } else { "with sound" }
-        std.sys.Stdio.write_out("$name: ${micros / 1000}.${digits[1..]} ms per frame, $allocs heap allocations per frame\n")?
+        std.sys.Stdio.write_out("$name: ${thousandths(micros)} ms per frame, $allocs heap allocations per frame\n")?
     }
 
     let sleeper = gb.Gb.new(move rom, model)?

@@ -2,5 +2,5 @@ Package {
     name: "tool"
     entry: "tool.main"
     caps: [.Fs, .Stdio, .Env]
-    deps: [Dep { name: "gb", source: .Path { path: "../gb" }, caps: [] }, Dep { name: "image", source: .Blood }]
+    deps: [Dep { name: "gb", source: .Path { path: "../gb" }, caps: [] }, Dep { name: "gba", source: .Path { path: "../gba" }, caps: [] }, Dep { name: "image", source: .Blood }]
 }

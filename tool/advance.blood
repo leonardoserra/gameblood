@@ -1,0 +1,90 @@
+namespace tool
+
+const ADVANCE_TABLE: str = "tool/expected/gba.tsv"
+
+/// Every Advance cartridge has this byte at B2.
+fn is_advance(path: str, rom: Vec<u8>) -> bool {
+    path.ends_with(".gba") || (rom.len() >= 0xc0 && rom[0xb2] == 0x96 && !path.ends_with(".gb") && !path.ends_with(".gbc"))
+}
+
+/// Runs `frames` frames with the keys of `presses` and returns the RGBA pixels of the last one.
+fn advance_picture(move machine: gba.Gba, presses: Vec<Press>, frames: u64) -> Vec<u8> {
+    let pressed: u64 = 0
+    for frame in 0..frames {
+        while pressed < presses.len() && frame * gb.FRAME >= presses[pressed].at {
+            machine.set_keys(presses[pressed].keys)
+            pressed += 1
+        }
+        machine.run_frame(frame + 1 == frames)
+    }
+    let pixels: Vec<u8> = Vec.filled(gba.WIDTH * gba.HEIGHT * 4, 0)
+    machine.write_rgba(mut pixels)
+    pixels
+}
+
+fn bench_advance(move rom: Vec<u8>, frames: u64) needs { std.sys.Stdio } fails { gba.BadSize, std.sys.IoError } {
+    let machine = gba.Gba.new(rom.clone())?
+    machine.run_frame(true)
+    let allocs = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for _ in 0..frames { machine.run_frame(true) }
+    let time = std.perf.now_ns() - start
+    allocs = (std.perf.heap_allocs() - allocs) / frames
+
+    let counter = gba.Gba.new(move rom)?
+    counter.run_frame(false)
+    let instructions: u64 = 0
+    let halted: u64 = 0
+    let begin = counter.now
+    for _ in 0..frames {
+        counter.frame_done = false
+        while !counter.frame_done {
+            let before = counter.now
+            counter.step()
+            if counter.cpu.halted { halted += counter.now - before } else { instructions += 1 }
+        }
+    }
+    let share = halted * 100 / (counter.now - begin)
+    std.sys.Stdio.write_out("${thousandths(time / 1000 / frames)} ms per frame, ${thousandths(time * 1000 / std.num.max(instructions, 1))} ns per instruction, ${instructions / frames} instructions per frame, $share% halted, $allocs heap allocations per frame, $frames frames\n")?
+}
+
+fn thousandths(x: u64) -> str {
+    let digits = "${1000 + x % 1000}"
+    "${x / 1000}.${digits[1..]}"
+}
+
+/// Runs the test ROMs in `folders` that give a verdict.
+fn run_advance_suite(folders: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gba.BadSize } {
+    let scores: Map<str, u64> = Map.new()
+    let passed: u64 = 0
+    for folder in folders {
+        for path in find_roms(folder, ".")? {
+            // These only draw.
+            if path.contains("/ppu/") { continue }
+            let failure = failed_test(gba.Gba.new(std.sys.Fs.read("$folder/$path")?)?, if path.ends_with("/thumb.gba") { 7 } else { 12 })
+            let name = path[2..].clone()
+            std.sys.Stdio.write_out("$name\t${if failure == "" { "pass" } else { "fail" }}\t$failure\n")?
+            if failure == "" { passed += 1 }
+            scores.insert(move name, if failure == "" { 1 } else { 0 })
+        }
+    }
+    let lost = count_lost(scores, ADVANCE_TABLE)?
+    std.sys.Stdio.write_out("$passed of ${scores.len()} pass, $lost lost against $ADVANCE_TABLE\n")?
+    if lost == 0 { 0 } else { 1 }
+}
+
+/// Every ROM ends in a loop of one ARM branch. Those of jsmolka then hold the number of the first failed
+/// test in R12, or in R7 when they test THUMB. FuzzARM writes the failed instruction to the external work RAM.
+/// Empty when nothing failed.
+priv fn failed_test(move machine: gba.Gba, verdict: u64) -> str {
+    for _ in 0..12_000u64 {
+        machine.run_frame(false)
+        let text = std.text.from_utf8_lossy(machine.ram[gba.EWRAM..gba.EWRAM + 16].to_vec())
+        if text.starts_with("AAAA") || text.starts_with("TTTT") { return text }
+        if !machine.cpu.thumb && machine.cpu.decoded == 0xeaff_fffe {
+            let number = machine.cpu.r[verdict]
+            return if number == 0 { "" } else { "test $number" }
+        }
+    }
+    "no end"
+}

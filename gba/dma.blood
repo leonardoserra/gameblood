@@ -1,0 +1,54 @@
+namespace gba
+
+/// First of the six registers of a channel: source, destination, count, control.
+priv const DMA: u64 = 0x0b0 / 2
+
+/// After a write to the control register that held `old`. Start times other than "at once" wait for events.
+@overflow(wrap)
+fn Gba.write_dma(mut gba: Gba, channel: u8, old: u16) {
+    let control = gba.io[DMA + 6 * channel.to_u64() + 5]
+    if control & ~old & 0x8000 != 0 && control & 0x3000 == 0 {
+        gba.dma_waiting |= 1 << channel
+        gba.schedule()
+    }
+}
+
+/// Runs the first waiting channel to its end. The CPU stands still.
+@overflow(wrap)
+fn Gba.run_dma(mut gba: Gba) {
+    let channel = (gba.dma_waiting.trailing_zeros() & 3).to_u64()
+    gba.dma_waiting &= gba.dma_waiting - 1
+    let at = DMA + 6 * channel
+    let control = gba.io[at + 5]
+    gba.io[at + 5] = control & 0x7fff
+    // Address and count lines that a channel does not have.
+    let from = ((gba.io[at + 1].to_u32() << 16) | gba.io[at].to_u32()) & if channel == 0 { 0x07ff_ffff } else { 0x0fff_ffff }
+    let to = ((gba.io[at + 3].to_u32() << 16) | gba.io[at + 2].to_u32()) & if channel == 3 { 0x0fff_ffff } else { 0x07ff_ffff }
+    let limit: u32 = if channel == 3 { 0x10000 } else { 0x4000 }
+    let count = gba.io[at + 4].to_u32() & (limit - 1)
+    if count == 0 { count = limit }
+    let wide = control & 0x400 != 0
+    let size: u32 = if wide { 4 } else { 2 }
+    let from_step = address_step(control >> 7, size)
+    let to_step = address_step(control >> 5, size)
+    let kind = if wide { WORD } else { HALF }
+    for _ in 0..count {
+        if wide { gba.store32(to, gba.load32(from, kind), kind) } else { gba.store16(to, gba.load16(from, kind), kind) }
+        from += from_step
+        to += to_step
+        kind |= HALF_NEXT
+    }
+    gba.idle(2)
+    if control & 0x4000 != 0 { gba.request(0x100 << channel.to_u16()) }
+    gba.schedule()
+}
+
+/// Up, down, fixed, up and reload.
+@overflow(wrap)
+priv fn address_step(control: u16, size: u32) -> u32 {
+    match control & 3 {
+        1 => 0 - size
+        2 => 0
+        _ => size
+    }
+}

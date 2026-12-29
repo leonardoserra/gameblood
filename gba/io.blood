@@ -1,0 +1,150 @@
+namespace gba
+
+/// Registers by halfword.
+const DISPCNT: u64 = 0
+const DISPSTAT: u64 = 0x004 / 2
+const VCOUNT: u64 = 0x006 / 2
+const KEYINPUT: u64 = 0x130 / 2
+const RCNT: u64 = 0x134 / 2
+const IE: u64 = 0x200 / 2
+const IF: u64 = 0x202 / 2
+const WAITCNT: u64 = 0x204 / 2
+const IME: u64 = 0x208 / 2
+const POSTFLG: u64 = 0x300 / 2
+
+/// Bits that can be read, and bits that a write changes.
+priv const READABLE: [u16; 512] = readable()
+priv const WRITABLE: [u16; 512] = writable()
+
+priv fn readable() -> [u16; 512] {
+    let table: [u16; 512] = [0; 512]
+    // LCD
+    table[0x000 / 2] = 0xffff
+    table[0x002 / 2] = 0x0001
+    table[0x004 / 2] = 0xff3f
+    table[0x006 / 2] = 0x00ff
+    table[0x008 / 2] = 0xdfff
+    table[0x00a / 2] = 0xdfff
+    table[0x00c / 2] = 0xffff
+    table[0x00e / 2] = 0xffff
+    table[0x048 / 2] = 0x3f3f
+    table[0x04a / 2] = 0x3f3f
+    table[0x050 / 2] = 0x3fff
+    table[0x052 / 2] = 0x1f1f
+    // Sound
+    table[0x060 / 2] = 0x007f
+    table[0x062 / 2] = 0xffc0
+    table[0x064 / 2] = 0x4000
+    table[0x068 / 2] = 0xffc0
+    table[0x06c / 2] = 0x4000
+    table[0x070 / 2] = 0x00e0
+    table[0x072 / 2] = 0xe000
+    table[0x074 / 2] = 0x4000
+    table[0x078 / 2] = 0xff00
+    table[0x07c / 2] = 0x40ff
+    table[0x080 / 2] = 0xff77
+    table[0x082 / 2] = 0x770f
+    table[0x084 / 2] = 0x008f
+    table[0x088 / 2] = 0xc3fe
+    for i in 0..8u64 { table[0x090 / 2 + i] = 0xffff }
+    // DMA
+    for i in 0..3u64 { table[(0x0ba + 12 * i) / 2] = 0xf7e0 }
+    table[0x0de / 2] = 0xffe0
+    // Timers
+    for i in 0..4u64 {
+        table[0x100 / 2 + 2 * i] = 0xffff
+        table[0x102 / 2 + 2 * i] = 0x00c7
+    }
+    // Serial port and keypad
+    for i in 0..6u64 { table[0x120 / 2 + i] = 0xffff }
+    table[0x130 / 2] = 0x03ff
+    table[0x132 / 2] = 0xc3ff
+    table[0x134 / 2] = 0xc1ff
+    table[0x140 / 2] = 0x0047
+    for i in 0..4u64 { table[0x150 / 2 + i] = 0xffff }
+    table[0x158 / 2] = 0x003a
+    // System
+    table[0x200 / 2] = 0x3fff
+    table[0x202 / 2] = 0x3fff
+    table[0x204 / 2] = 0x5fff
+    table[0x208 / 2] = 0x0001
+    table[0x300 / 2] = 0x0001
+    table
+}
+
+priv fn writable() -> [u16; 512] {
+    let table = readable()
+    // Bit 3 of DISPCNT only yields to the BIOS.
+    table[0x000 / 2] = 0xfff7
+    table[0x004 / 2] = 0xff38
+    table[0x006 / 2] = 0
+    // Scrolling, rotation and window borders
+    for i in 0x10 / 2..0x48 / 2u64 { table[i] = 0xffff }
+    table[0x04c / 2] = 0xffff
+    table[0x054 / 2] = 0x001f
+    table[0x062 / 2] = 0xffff
+    table[0x064 / 2] = 0xc7ff
+    table[0x068 / 2] = 0xffff
+    table[0x06c / 2] = 0xc7ff
+    table[0x072 / 2] = 0xe0ff
+    table[0x074 / 2] = 0xc7ff
+    table[0x078 / 2] = 0xff3f
+    table[0x07c / 2] = 0xc0ff
+    table[0x082 / 2] = 0xff0f
+    table[0x084 / 2] = 0x0080
+    for i in 0..4u64 {
+        for j in 0..5u64 { table[0x0b0 / 2 + 6 * i + j] = 0xffff }
+    }
+    table[0x130 / 2] = 0
+    table[0x202 / 2] = 0
+    table
+}
+
+/// A word of registers.
+@overflow(wrap)
+fn Gba.read_io(gba: Gba, at: u32) -> u32 {
+    if at & 0xfffc == 0x800 { return gba.memory_control }
+    if at & 0xff_ffff >= 0x400 { return gba.open_bus() }
+    let i = ((at & 0x3fc) >> 1).to_u64()
+    if READABLE[i] | READABLE[i + 1] == 0 { return gba.open_bus() }
+    ((gba.io[i + 1] & READABLE[i + 1]).to_u32() << 16) | (gba.io[i] & READABLE[i]).to_u32()
+}
+
+/// Writes the bits of `mask` in the halfword at `at`.
+@overflow(wrap)
+fn Gba.write_io(mut gba: Gba, at: u32, value: u32, mask: u32) {
+    if at & 0xfffc == 0x800 {
+        let shift = (at & 2) << 3
+        gba.memory_control = (gba.memory_control & ~(mask << shift)) | ((value & mask) << shift)
+        return gba.update_waits()
+    }
+    if at & 0xff_ffff >= 0x400 { return }
+    let i = ((at & 0x3fe) >> 1).to_u64()
+    let bits = mask.to_u16() & WRITABLE[i]
+    let old = gba.io[i]
+    gba.io[i] = (old & ~bits) | (value.to_u16() & bits)
+    match at & 0x3fe {
+        0x004 => gba.compare_line()
+        0x0ba => gba.write_dma(0, old)
+        0x0c6 => gba.write_dma(1, old)
+        0x0d2 => gba.write_dma(2, old)
+        0x0de => gba.write_dma(3, old)
+        0x200 | 0x208 => gba.schedule()
+        0x202 => {
+            gba.io[IF] &= ~(value & mask).to_u16()
+            gba.schedule()
+        }
+        0x204 => {
+            gba.update_waits()
+            gba.break_stream()
+        }
+        0x300 => if mask & 0xff00 != 0 { gba.halt(value & 0x8000 != 0) }
+        _ => {}
+    }
+}
+
+fn Gba.halt(mut gba: Gba, stop: bool) {
+    gba.cpu.halted = true
+    gba.cpu.stopped = stop
+    gba.schedule()
+}
