@@ -5,6 +5,7 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
 ## Done means
 
 - A person adds a game, picks it, plays it with on-screen buttons, keyboard or gamepad, and finds it saved next time.
+- Cheat codes made for the GameShark, Xploder and similar devices can be added to a game and switched on and off.
 - Every budget in this file is measured and met.
 - Every step below passed its tests and a review with no open findings.
 
@@ -67,6 +68,7 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
 | Page size | ≤ 1 MB | `tool pack` |
 | Idle library or menu | 0 frames, 0 timers | Chromium |
 | Any ROM content | never traps | random-ROM test per machine |
+| Cheats | none on: no cost. 100 codes on: ≤ 1 % of a frame, 0 heap allocations | `tool bench` |
 
 ## Interface
 
@@ -78,9 +80,33 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
   - The D-pad takes 8 directions and follows a sliding thumb. One thumb can roll over A and B.
   - A pressed button lights up and vibrates. With a keyboard, each button shows its key, so no help screen is needed.
   - `L` and `R` appear only for Advance games.
-- Menu: Resume, Save, Load, Speed, Sound, Restart, Library.
+- Menu: Resume, Save, Load, Speed, Sound, Cheats, Restart, Library.
 - Leaving a game, hiding the page or closing it saves by itself.
 - LCD pixels scale by whole numbers, except on dense phone screens where that would waste more than 15 % of the width.
+
+## Cheat codes
+
+A person pastes codes, as printed in a magazine or on a web page, and switches each cheat on or off while the game runs.
+
+| Device | Console | Code | What it does |
+|---|---|---|---|
+| GameShark, Action Replay, Xploder GB | Pocket, Color | `01VVLLHH` | writes value `VV` to memory address `HHLL`; `9b` instead of `01` picks work memory bank `b`, `8b` a bank of the cartridge's memory |
+| Game Genie | Pocket, Color | `ABC-DEF`, `ABC-DEF-GHI` | replaces a byte of the game program |
+| Xploder Advance, CodeBreaker | Advance | `AAAAAAAA VVVV` | writes, conditions, sums, series; plain or encrypted |
+| GameShark, Action Replay v1 to v3 | Advance | `XXXXXXXX YYYYYYYY` | the same, and changes to the program; two encryptions, told apart by which one gives valid codes |
+
+- **How it works**
+  - The devices hook a routine of the game and rewrite memory about once per frame. Here the codes run between two frames, at the start of the vertical blank, so nothing has to be hooked. Lines that only name a hook address are read and skipped.
+  - Program codes change the one copy of the cartridge in memory when a cheat is switched on, and the old bytes come back when it is switched off. The Game Genie compares every single read instead, which would slow down every instruction. On cartridges with banks, each bank that holds the expected old byte is changed, which gives the same result.
+  - Switching a cheat translates its text into a flat list once. A frame only walks that list.
+- **How it looks**
+  - One more line in the menu, `Cheats`, opens a list: a name and `On` or `Off` per cheat, and `+ Add codes`.
+  - `+ Add codes` opens a text field, so a phone's own keyboard and paste work. It takes one code or a whole list, a line without a code names the cheat after it, and it reads the `.cht` lists of RetroArch as text or as a file.
+  - A single new cheat is on at once. A pasted list starts switched off, because lists often hold variants that exclude each other.
+  - A line that is no valid code for this console is named in a message, and the rest is kept.
+- **Proof before building**, on the published lists of the libretro database
+  - Game Genie: 10,432 of 10,479 addresses land in the cartridge, as the documented layout demands.
+  - Advance encryptions: the GameShark v1 formula turns published codes into neighbouring addresses, the v3 formula into lines that hold the game's own ID, and the CodeBreaker formula gives the known result for a code taken from the real device's program.
 
 ## Steps
 
@@ -95,15 +121,19 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 | 5 | `gba` full PPU, DMA, timers, interrupts, keypad | jsmolka `ppu`; mGBA suite DMA, timer, memory and I/O parts | |
 | 6 | `gba` sound, SRAM, Flash, EEPROM, clock chip, remaining BIOS calls | jsmolka `save`; mGBA suite BIOS math; random ROMs | |
 | 7 | `app`: library, storage, input, pacing, menu, drawing, save states | native tests of every flow; screens rendered to PNG at phone, tablet and desktop size | |
-| 8 | `web` shim, page builder, offline install, measurements | Chromium: add, play, save, reload, resume, offline; every budget | |
-| 9 | README, final check, push | clean clone builds and passes | |
+| 8 | Cheat codes: formats, engine, list in the menu, `.cht` import | tests per format with documented codes; each format changes a running game on its console; the published lists are read; cost inside the budget | |
+| 9 | `web` shim, page builder, offline install, measurements | Chromium: add, play, save, reload, resume, offline; every budget | |
+| 10 | README, final check, push | clean clone builds and passes | |
 
 ## Out of scope
 
-- Link cable, infrared, printer, camera, Super Game Boy features, cheats, netplay.
+- Link cable, infrared, printer, camera, Super Game Boy features, netplay.
 - Cartridge chips MBC6, MBC7, MMM01, HuC1, HuC3, TAMA5, and Advance tilt, gyro and solar sensors. The app names the unsupported chip instead of failing silently.
 - Register writes that land between the two or three reads of one tile fetch act on whole tiles. Finer steps need a renderer that works dot by dot, which costs time and energy on every line of every game.
 - On the Pocket, a disabled window inserts one stray pixel only in the line where it is switched off. Pan Docs describes it for later lines too, but a test ROM checked on that console contradicts this.
 - The thinner sound of the Pocket and Color: their output filter removes most of the bass below about 700 Hz. All models here use the gentle filter of the first Game Boy, so music keeps its bass.
 - On the Advance: the slower fetch where opcodes cross into the next 128 KB of the cartridge (a few cycles in 65,536 instructions), what a load leaves on the bus for THUMB code in the fast RAM that then reads unmapped memory, and the carry flag after a multiplication, which the CPU's manual calls meaningless. Each would cost time in every game and is not known to matter in one.
+- Cheat codes that cannot be read or have no counterpart; the app says so when one is added.
+  - Encoded codes of the Xploder GB, which start with `0D` or `0C`. Their byte table is published nowhere. Comparing lists of the same games recovers about 110 of its 256 entries, and a wrong entry would write to a wrong address. The same device also takes the plain `01` codes above.
+  - Advance codes after a `DEADFACE` line, which changes the key with a table that exists only inside the device, and codes that wait for the device's own button or slow the game down.
 - Original BIOS and boot ROM files. Their documented behaviour is written in Blood; no copyrighted file is needed or shipped.
