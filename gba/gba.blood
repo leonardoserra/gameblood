@@ -182,7 +182,8 @@ priv fn Gba.bound_times(mut gba: Gba) {
     gba.now &= 0x0fff_ffff_ffff_ffff
     gba.fetch_time &= 0xff
     gba.stream = std.num.min(gba.stream, gba.now + 0xff)
-    if gba.video.line_at > gba.now || gba.now - gba.video.line_at > long_ago { gba.video.line_at = gba.now }
+    // `repeat_call` can take back the cycle in which the line began.
+    if gba.video.line_at > gba.now + 1 || gba.now + 1 - gba.video.line_at > long_ago { gba.video.line_at = gba.now }
     if gba.video.due - gba.video.line_at > LINE { gba.video.due = gba.video.line_at + LINE }
     for i in 0..4u64 {
         // A timer starts 2 cycles after its write.

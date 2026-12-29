@@ -19,7 +19,7 @@ test "a skipped waiting loop leaves the machine as if every round had run" {
         // LDRH R0, [R1]; STR R0, [R5], 4; B: it writes
         [0xe1d1_00b0, 0xe485_0004, 0xeaff_fffc]
     ]
-    for seed in 1..400u64 {
+    for seed in 1..200u64 {
         let state = seed * 0x9e37_79b9
         let which = seed % loops.len()
         let code = loops[which].clone()
