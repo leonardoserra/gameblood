@@ -332,6 +332,129 @@ test "CpuSet and CpuFastSet copy and fill, also with interrupts in between and a
     }
 }
 
+test "CpuFastSet loads 8 words before it stores them" {
+    let machine = boot([0xef0c_0000, 0xeaff_fffe])?
+    for i in 0..18u32 { machine.store32(0x0200_0000 + 4 * i, i, WORD) }
+    for x in [(0u64, 0x0200_0000u32), (1, 0x0200_0004), (2, 16)] { machine.cpu.r[x.0] = x.1 }
+    finish(mut machine)
+    let expected: [u32; 18] = [0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 9, 10, 11, 12, 13, 14, 15, 17]
+    for i in 0..18u32 { assert machine.load32(0x0200_0000 + 4 * i, WORD) == expected[i] }
+}
+
+test "bits of R2 that CpuSet ignores change nothing, whatever R3 holds" {
+    // (SWI, R2, R3, bytes copied)
+    let cases: [(u32, u32, u32, u64); 7] = [
+        (0x0c, 0x8000_0009, 0x1234, 64), (0x0b, 0x8000_0009, 0x1234, 18), (0x0c, 0xfae0_0009, 0xffff_ffff, 64)
+        // The pattern of a running copy, with an R3 that does not fit
+        (0x0c, 0xa840_0009, 0x1234, 64), (0x0c, 0xa840_0008, 8, 32), (0x0b, 0xa840_0009, 0x0400_1234, 18), (0x0b, 0xac40_0009, 9, 36)
+    ]
+    for case in cases {
+        let machine = boot([0xef00_0000 | (case.0 << 16), 0xeaff_fffe])?
+        for i in 0..100u64 { machine.ram[EWRAM + i] = 0x55 }
+        for x in [(0u64, 0x0200_0000u32), (1, 0x0200_1000), (2, case.1), (3, case.2)] { machine.cpu.r[x.0] = x.1 }
+        finish(mut machine)
+        for i in 0..100u64 { assert machine.ram[EWRAM + 0x1000 + i] == if i < case.3 { 0x55 } else { 0 } }
+        assert machine.cpu.r[2] == case.1
+    }
+}
+
+test "CpuSet and CpuFastSet refuse a source in the BIOS" {
+    // Begin or end inside it
+    for case in [(0x0bu32, 0u32, 0x0400_0004u32), (0x0b, 0, 0x8400_0004), (0x0c, 0x100, 8), (0x0b, 0xffff_fff0, 0x0400_0010), (0x0b, 0x01ff_fff0, 0x0400_0010)] {
+        let machine = boot([0xef00_0000 | (case.0 << 16), 0xeaff_fffe])?
+        machine.store32(0x0200_1000, 0x1234_5678, WORD)
+        for x in [(0u64, case.1), (1, 0x0200_1000), (2, case.2)] { machine.cpu.r[x.0] = x.1 }
+        finish(mut machine)
+        assert machine.load32(0x0200_1000, WORD) == 0x1234_5678 && machine.cpu.r[1] == 0x0200_1000
+    }
+}
+
+test "CpuSet reads halfwords from odd addresses as LDRH does, and a fill reads its value once" {
+    let machine = boot([0xef0b_0000, 0xeaff_fffe])?
+    machine.store32(0x0200_0000, 0x4433_2211, WORD)
+    for x in [(0u64, 0x0200_0001u32), (1, 0x0200_1000), (2, 2)] { machine.cpu.r[x.0] = x.1 }
+    finish(mut machine)
+    assert machine.load32(0x0200_1000, WORD) == 0x0044_0022
+    let copy = boot([0xef0b_0000, 0xeaff_fffe])?
+    let fill = boot([0xef0b_0000, 0xeaff_fffe])?
+    for i in 0..3u64 {
+        copy.cpu.r[i] = [0x0800_0000u32, 0x0300_0000, 8][i]
+        fill.cpu.r[i] = [0x0800_0000u32, 0x0300_0000, 0x0100_0008][i]
+    }
+    finish(mut copy)
+    finish(mut fill)
+    // 7 reads of 5 cycles less, and in each of the 8 rounds no LDRH, which takes 2 itself
+    assert copy.now - fill.now == 7 * 5 + 8 * 2
+}
+
+test "SoftReset starts in the cartridge, or in the external work RAM when 03007FFA is set, and clears its memory" {
+    for flag in [0u32, 1] {
+        let machine = boot([0xef00_0000])?
+        // MOV R1, 1 and a loop in the external work RAM
+        machine.store32(0x0200_0000, 0xe3a0_1001, WORD)
+        machine.store32(0x0200_0004, 0xeaff_fffe, WORD)
+        machine.store32(0x0300_7dfc, 0x1111, WORD)
+        machine.store32(0x0300_7e00, 0x2222, WORD)
+        machine.store8(0x0300_7ffa, flag)
+        machine.cpu.r[4] = 5
+        // The branch to the program, then the call
+        machine.step()
+        machine.step()
+        assert machine.cpu.r[15] == (if flag == 0 { 0x0800_0004 } else { 0x0200_0004 })
+        assert machine.cpu.mode == SYSTEM && machine.cpu.r[13] == 0x0300_7f00 && machine.cpu.r[4] == 0
+        assert machine.load32(0x0300_7dfc, WORD) == 0x1111 && machine.load32(0x0300_7e00, WORD) == 0 && machine.load8(0x0300_7ffa) == 0
+    }
+}
+
+test "RegisterRamReset clears what R0 names, but not the last 512 bytes of the internal work RAM" {
+    let places: [u32; 6] = [0x0200_0000, 0x0300_7dfc, 0x0500_0000, 0x0600_0000, 0x0700_0000, 0x0300_7e00]
+    for part in 0..5u32 {
+        let machine = boot([])?
+        for at in places { machine.store32(at, 0x1111_1111, WORD) }
+        machine.cpu.r[0] = 1 << part
+        machine.call_bios(0, 1)
+        for i in 0..6u32 { assert machine.load32(places[i], WORD) == if i == part { 0 } else { 0x1111_1111 } }
+    }
+}
+
+test "IntrWait switches interrupts on" {
+    let machine = boot([0xef04_0000, 0xeaff_fffe])?
+    install_handler(mut machine)
+    for i in 0..WAIT_HANDLER.len() { machine.store32(0x0300_1000 + 4 * i.to_u32(), WAIT_HANDLER[i], WORD) }
+    machine.store16(0x0400_0208, 0, HALF)
+    machine.store16(0x0400_0004, 8, HALF)
+    machine.cpu.r[0] = 1
+    machine.cpu.r[1] = 1
+    finish(mut machine)
+    assert machine.io[IME] == 1 && machine.io[VCOUNT] == 160
+}
+
+test "Div and Sqrt take the time of their operands" {
+    // (SWI, R0, R1, cycles for a call from the internal work RAM)
+    let cases: [(u32, u32, u32, u64); 5] = [
+        (6, 0x1234_5678, 255, 330), (6, 255, 0x1234_5678, 70), (8, 0, 0, 99), (8, 255, 0, 214), (8, 0x1234_5678, 0, 1130)
+    ]
+    for case in cases {
+        let machine = boot([])?
+        machine.cpu.r[0] = case.1
+        machine.cpu.r[1] = case.2
+        machine.store32(0x0300_0000, 0xef00_0000 | (case.0 << 16), WORD)
+        go(mut machine, 0x0300_0000, false)
+        assert time(mut machine) == case.3
+    }
+}
+
+test "a cartridge takes a power of two in memory" {
+    for case in [(0xc0u64, 0x200u64), (0x200, 0x200), (0x201, 0x400), (0x110_0000, 0x200_0000), (0x200_0000, 0x200_0000)] {
+        assert padded_size(case.0) == case.1
+    }
+    let rom: Vec<u8> = Vec.with_capacity(padded_size(0x11_0000))
+    rom.resize_u8(0x11_0000, 1)
+    let before = std.perf.heap_allocs()
+    rom.resize_u8(padded_size(rom.len()), 0)
+    assert std.perf.heap_allocs() == before
+}
+
 test "a chain of transfers that start each other does not hold up the emulator" {
     let machine = boot([0xeaff_fffe])?
     // DMA3 writes the word that starts it again.
@@ -375,6 +498,13 @@ test "the BIOS calculates divisions, roots, angles and matrices" {
         machine.cpu.r[1] = case.2
         machine.call_bios(0, case.0)
         assert machine.cpu.r[0] == case.3
+    }
+    // What ArcTan and ArcTan2 leave in R1 and R3
+    for case in [(9u32, 0x4000u32, 0u32, 0xffff_c000u32, 0x8000u32), (10, 0x4000, 0x4000, 0xffff_c000, 0x170), (10, 0, 0x4000, 0x4000, 0x170), (10, 0x4000, 0, 0, 0x170)] {
+        machine.cpu.r[0] = case.1
+        machine.cpu.r[1] = case.2
+        machine.call_bios(0, case.0)
+        assert machine.cpu.r[1] == case.3 && machine.cpu.r[3] == case.4
     }
     // A quarter turn at double scale, for objects with 8 bytes between the numbers
     machine.store32(0x0200_0000, 0x0200_0200, WORD)

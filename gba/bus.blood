@@ -132,10 +132,19 @@ priv fn Gba.take_bus(mut gba: Gba, at: u32, kind: u64) {
     gba.idle(gba.waits[kind + (at >> 24).to_u64()].to_u64())
 }
 
-/// The prefetch buffer starts again, as after a data access to the cartridge.
+/// The prefetch buffer starts again.
 @inline(always)
 @overflow(wrap)
-fn Gba.break_stream(mut gba: Gba) { gba.stream = gba.now + gba.code.first_half }
+fn Gba.restart_stream(mut gba: Gba) { gba.stream = gba.now + gba.code.first_half }
+
+/// A data access to the cartridge takes the bus from the prefetch buffer, which costs a cycle, and the
+/// buffer starts again. Sequential accesses follow without a new interruption.
+@inline(always)
+@overflow(wrap)
+priv fn Gba.break_stream(mut gba: Gba, kind: u64) {
+    if gba.code.buffered && kind & HALF_NEXT == 0 { gba.now += 1 }
+    gba.restart_stream()
+}
 
 /// Offset in `rom`, or a number past its end.
 @inline(always)
@@ -154,10 +163,10 @@ fn Gba.load32(mut gba: Gba, at: u32, kind: u64) -> u32 {
     if mask != 0 { return std.bytes.load_u32_le(gba.ram, (START[at >> 24] + (at & mask & ~3)).to_u64()) }
     let offset = rom_offset(at)
     if offset < gba.rom.len() {
-        gba.break_stream()
+        gba.break_stream(kind)
         return std.bytes.load_u32_le(gba.rom, offset & ~3)
     }
-    gba.load_other(at)
+    gba.load_other(at, kind)
 }
 
 /// The aligned halfword around `at`.
@@ -169,10 +178,10 @@ fn Gba.load16(mut gba: Gba, at: u32, kind: u64) -> u32 {
     if mask != 0 { return std.bytes.load_u16_le(gba.ram, (START[at >> 24] + (at & mask & ~1)).to_u64()).to_u32() }
     let offset = rom_offset(at)
     if offset < gba.rom.len() {
-        gba.break_stream()
+        gba.break_stream(kind)
         return std.bytes.load_u16_le(gba.rom, offset & ~1).to_u32()
     }
-    (gba.load_other(at) >> ((at & 2) << 3)) & 0xffff
+    (gba.load_other(at, kind) >> ((at & 2) << 3)) & 0xffff
 }
 
 @inline
@@ -183,16 +192,16 @@ fn Gba.load8(mut gba: Gba, at: u32) -> u32 {
     if mask != 0 { return gba.ram[START[at >> 24] + (at & mask)].to_u32() }
     let offset = rom_offset(at)
     if offset < gba.rom.len() {
-        gba.break_stream()
+        gba.break_stream(HALF)
         return gba.rom[offset].to_u32()
     }
-    (gba.load_other(at) >> ((at & 3) << 3)) & 0xff
+    (gba.load_other(at, HALF) >> ((at & 3) << 3)) & 0xff
 }
 
 /// The aligned word around `at` in the areas with special rules.
 @inline(never)
 @overflow(wrap)
-priv fn Gba.load_other(mut gba: Gba, at: u32) -> u32 {
+priv fn Gba.load_other(mut gba: Gba, at: u32, kind: u64) -> u32 {
     match at >> 24 {
         0 => if at >= 0x4000 {
             gba.open_bus()
@@ -208,7 +217,7 @@ priv fn Gba.load_other(mut gba: Gba, at: u32) -> u32 {
         6 => std.bytes.load_u32_le(gba.ram, vram_offset(at) & ~3)
         8 | 9 | 10 | 11 | 12 | 13 => {
             // The cartridge shares its lines for address and data, so an empty one returns the address.
-            gba.break_stream()
+            gba.break_stream(kind)
             let half = (at >> 1) & 0xfffe
             half | ((half | 1) << 16)
         }
@@ -250,7 +259,7 @@ fn Gba.store32(mut gba: Gba, at: u32, value: u32, kind: u64) {
     gba.take_bus(at, kind)
     let mask = MASK[at >> 24]
     if mask != 0 { return std.bytes.store_u32_le_slice(mut gba.ram, (START[at >> 24] + (at & mask & ~3)).to_u64(), value) }
-    gba.store_other(at & ~3, value, 4)
+    gba.store_other(at & ~3, value, 4, kind)
 }
 
 @inline
@@ -259,7 +268,7 @@ fn Gba.store16(mut gba: Gba, at: u32, value: u32, kind: u64) {
     gba.take_bus(at, kind)
     let mask = MASK[at >> 24]
     if mask != 0 { return std.bytes.store_u16_le_slice(mut gba.ram, (START[at >> 24] + (at & mask & ~1)).to_u64(), value.to_u16()) }
-    gba.store_other(at & ~1, value, 2)
+    gba.store_other(at & ~1, value, 2, kind)
 }
 
 @inline
@@ -270,13 +279,13 @@ fn Gba.store8(mut gba: Gba, at: u32, value: u32) {
     if mask >= 0x7fff {
         gba.ram[START[at >> 24] + (at & mask)] = value.to_u8()
     } else {
-        gba.store_other(at, value, 1)
+        gba.store_other(at, value, 1, HALF)
     }
 }
 
 @inline(never)
 @overflow(wrap)
-priv fn Gba.store_other(mut gba: Gba, at: u32, value: u32, size: u32) {
+priv fn Gba.store_other(mut gba: Gba, at: u32, value: u32, size: u32, kind: u64) {
     match at >> 24 {
         4 => {
             gba.settle()
@@ -304,7 +313,7 @@ priv fn Gba.store_other(mut gba: Gba, at: u32, value: u32, size: u32) {
                 _ => std.bytes.store_u32_le_slice(mut gba.ram, offset, value)
             }
         }
-        8 | 9 | 10 | 11 | 12 | 13 => gba.break_stream()
+        8 | 9 | 10 | 11 | 12 | 13 => gba.break_stream(kind)
         _ => {}
     }
 }

@@ -136,7 +136,7 @@ fn Gba.write_io(mut gba: Gba, at: u32, value: u32, mask: u32) {
         }
         0x204 => {
             gba.update_waits()
-            gba.break_stream()
+            gba.restart_stream()
         }
         0x300 => if mask & 0xff00 != 0 { gba.halt(value & 0x8000 != 0) }
         _ => {}

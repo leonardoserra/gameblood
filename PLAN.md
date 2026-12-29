@@ -63,7 +63,7 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
 | Pocket/Color frame, wasm | ≤ 1.5 ms average | `tool bench` and Chromium |
 | Advance frame, wasm | ≤ 4 ms average | `tool bench` and Chromium |
 | Heap allocations per frame | 0 | test per machine |
-| Memory over the ROM | ≤ 16 MB | Chromium |
+| Memory over the ROM, counted at its full cartridge size (the next power of two) | ≤ 16 MB | Chromium |
 | Page size | ≤ 1 MB | `tool pack` |
 | Idle library or menu | 0 frames, 0 timers | Chromium |
 | Any ROM content | never traps | random-ROM test per machine |

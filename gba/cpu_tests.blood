@@ -250,6 +250,21 @@ test "opcodes from the cartridge cost its wait states, or nothing while the pref
     assert time(mut slow) == 2
 }
 
+test "a data access to the cartridge takes a cycle from the prefetch buffer, which then starts again" {
+    // LDR R0, [R1] with accesses of 4 and 2 cycles to the cartridge
+    let code: Vec<u16> = Vec.filled(40, 0x6808)
+    let machine = boot_thumb(code)?
+    machine.store16(0x0400_0204, 0x4317, HALF)
+    for case in [(0x0300_0000u32, 3u64), (0x0800_0000, 11)] {
+        go(mut machine, 0x0800_00c8, true)
+        machine.cpu.r[1] = case.0
+        machine.step()
+        machine.cpu.r[1] = case.0
+        // From the cartridge: 3 more for the opcode, 4 + 2 for the word, 1 for the buffer, 1 internal
+        assert time(mut machine) == case.1
+    }
+}
+
 test "misaligned loads rotate, and misaligned stores go to the aligned address" {
     let machine = boot([])?
     machine.store32(0x0300_0000, 0x8765_4321, WORD)

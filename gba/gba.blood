@@ -40,11 +40,18 @@ pub struct Gba {
     pub frame_done: bool
 }
 
+/// Size of a cartridge file of `size` bytes in memory. A power of two lets a mask bound every access.
+pub fn padded_size(size: u64) -> u64 {
+    let padded: u64 = 0x200
+    while padded < size && padded < 0x200_0000 { padded *= 2 }
+    padded
+}
+
+/// `rom` grows to `padded_size`. The caller reserves that capacity before it fills `rom`, or both sizes are
+/// in memory while it grows, and wasm memory never shrinks.
 pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
     if rom.len() < 0xc0 || rom.len() > 0x200_0000 { fail BadSize {} }
-    let size: u64 = 0x200
-    while size < rom.len() { size *= 2 }
-    rom.resize_u8(size, 0)
+    rom.resize_u8(padded_size(rom.len()), 0)
     // The BIOS hands over in line 126.
     let now = 126 * LINE
     let gba = Gba {

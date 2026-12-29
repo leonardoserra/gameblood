@@ -18,8 +18,11 @@ priv const VECTORS: [(u64, u32); 16] = [
 const SEEN: u64 = IWRAM + 0x7ff8
 /// R0 while VBlankIntrWait waits.
 priv const WAITING: u32 = 0x4b4c_4256
-/// Bit of R2 while CpuSet or CpuFastSet runs. The BIOS ignores it.
-priv const COPYING: u32 = 0x8000_0000
+/// The bits of R2 that CpuSet and CpuFastSet ignore, and what they hold while a copy runs.
+priv const IGNORED: u32 = 0xfae0_0000
+priv const COPYING: u32 = 0xa840_0000
+
+priv const ENTRY_AND_EXIT: u64 = 53
 
 /// Sines of 0 to 90 degrees in 64 steps with 14 fractional bits.
 priv const SINES: [i32; 65] = [
@@ -35,45 +38,40 @@ fn Gba.write_bios(mut gba: Gba) {
 }
 
 /// Runs a BIOS function between two instructions. `op` is the calling instruction. Unknown numbers do nothing.
+/// Costs are those of the real functions with the exception entry and exit.
 @inline(never)
 @overflow(wrap)
 fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
     gba.bios_word = 0xe3a0_2004
-    // Entry and exit
-    gba.idle(40)
     match number {
-        0x00 => gba.soft_reset()
+        0x00 => return gba.soft_reset()
         0x01 => gba.reset_ram(gba.cpu.r[0])
         0x02 => gba.halt(false)
         0x03 => gba.halt(true)
         0x04 => {
             if gba.cpu.r[0] != 0 { gba.forget_interrupts() }
             gba.cpu.r[0] = 0
-            gba.wait_for_interrupt(op)
+            if !gba.interrupt_came() { return gba.repeat_call(op) }
         }
         0x05 => {
             gba.cpu.r[1] = 1
             if gba.cpu.r[0] != WAITING { gba.forget_interrupts() }
             gba.cpu.r[0] = WAITING
-            gba.wait_for_interrupt(op)
+            if !gba.interrupt_came() { return gba.repeat_call(op) }
         }
         0x06 => gba.divide(gba.cpu.r[0], gba.cpu.r[1])
         0x07 => gba.divide(gba.cpu.r[1], gba.cpu.r[0])
-        0x08 => {
-            gba.idle(200)
-            gba.cpu.r[0] = square_root(gba.cpu.r[0])
-        }
+        0x08 => gba.square_root()
         0x09 => {
-            gba.idle(60)
-            gba.cpu.r[0] = arc_tangent(gba.cpu.r[0].to_i32()).to_u32()
+            let (angle, square, sum) = arc_tangent(gba.cpu.r[0].to_i32())
+            gba.cpu.r[0] = angle.to_u32()
+            gba.cpu.r[1] = square.to_u32()
+            gba.cpu.r[3] = sum.to_u32()
+            gba.idle(42)
         }
-        0x0a => {
-            gba.idle(140)
-            gba.cpu.r[0] = arc_tangent_2(gba.cpu.r[0].to_i32(), gba.cpu.r[1].to_i32()).to_u32() & 0xffff
-            gba.cpu.r[3] = 0x170
-        }
-        0x0b => gba.copy_memory(op, 1)
-        0x0c => gba.copy_memory(op, 8)
+        0x0a => gba.arc_tangent_2(gba.cpu.r[0].to_i32(), gba.cpu.r[1].to_i32())
+        0x0b => if !gba.copy_memory(1) { return gba.repeat_call(op) }
+        0x0c => if !gba.copy_memory(8) { return gba.repeat_call(op) }
         0x0d => {
             gba.idle(0x8000)
             gba.cpu.r[0] = 0xbaae_187f
@@ -82,12 +80,20 @@ fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
         0x0f => gba.set_object_affine()
         _ => {}
     }
+    // The BIOS reads the number of the call from the caller's opcode.
+    gba.idle(ENTRY_AND_EXIT + gba.waits[HALF + (gba.cpu.r[15] >> 24).to_u64()].to_u64())
+    // The return fetches the next instructions again.
+    gba.cpu.r[15] -= if gba.cpu.thumb { 2 } else { 4 }
+    gba.jump()
 }
 
 /// Makes the calling instruction the next one again. Long functions run in parts this way, so that events
 /// and interrupts come in between. All they remember is in registers, which every handler preserves.
+/// The repetition is ours, so its fetch is free. Each part has to take time by itself.
 @overflow(wrap)
 priv fn Gba.repeat_call(mut gba: Gba, op: u32) {
+    gba.fetch_time = 0
+    if gba.code.buffered { gba.now -= 1 }
     gba.cpu.fetched = gba.cpu.decoded
     gba.cpu.decoded = op
     gba.cpu.r[15] -= if gba.cpu.thumb { 2 } else { 4 }
@@ -100,98 +106,155 @@ priv fn Gba.forget_interrupts(mut gba: Gba) {
     std.bytes.store_u16_le_slice(mut gba.ram, SEEN, seen)
 }
 
-/// Until the program's handler has seen an interrupt that R1 names.
-priv fn Gba.wait_for_interrupt(mut gba: Gba, op: u32) {
+/// Whether the program's handler has seen an interrupt that R1 names. If not, the CPU sleeps.
+priv fn Gba.interrupt_came(mut gba: Gba) -> bool {
     gba.io[IME] = 1
-    if gba.seen() & gba.cpu.r[1].to_u16() != 0 {
-        gba.forget_interrupts()
-        gba.cpu.r[0] = 0
-        gba.schedule()
-    } else {
-        gba.repeat_call(op)
+    gba.idle(30)
+    gba.schedule()
+    if gba.seen() & gba.cpu.r[1].to_u16() == 0 {
         gba.halt(false)
+        return false
     }
+    gba.forget_interrupts()
+    gba.cpu.r[0] = 0
+    true
 }
 
-/// CpuSet with `group` 1, CpuFastSet with 8 words at a time. R3, which the call may destroy, keeps R2.
+/// CpuSet with `group` 1, CpuFastSet with 8 words at a time. Copies up to 8 units and tells whether that was
+/// all. Until then R3, which the call may destroy, keeps the caller's R2, and R2 counts down.
 @overflow(wrap)
-priv fn Gba.copy_memory(mut gba: Gba, op: u32, group: u32) {
+priv fn Gba.copy_memory(mut gba: Gba, group: u32) -> bool {
     let control = gba.cpu.r[2]
     let left = control & 0x1f_ffff
-    let wide = group == 8 || control & 0x400_0000 != 0
-    let size: u32 = if wide { 4 } else { 2 }
-    if control & COPYING == 0 {
+    let asked = gba.cpu.r[3]
+    let modes = ~IGNORED & ~0x1f_ffff
+    // R2 is only ours if R3 fits: the same modes and more units than are left.
+    let running = control & IGNORED == COPYING && (control ^ asked) & modes == 0 && left < rounded(asked, group) && left % group == 0
+    if !running {
+        asked = control
         gba.cpu.r[3] = control
-        left = (left + group - 1) / group * group
-        // The BIOS does not copy from itself.
-        let from = gba.cpu.r[0]
-        if from & 0x0e00_0000 == 0 || (from + left * size) & 0x0e00_0000 == 0 { left = 0 }
-    } else {
-        gba.now -= 40
+        left = rounded(control, group)
+        gba.idle(5)
     }
     let fill = control & 0x100_0000 != 0
+    let wide = group == 8 || control & 0x400_0000 != 0
+    let size: u32 = if wide { 4 } else { 2 }
+    let from = gba.cpu.r[0]
+    let to = gba.cpu.r[1]
+    // The BIOS does not copy from itself.
+    if !running && (from & 0x0e00_0000 == 0 || (from + left * size) & 0x0e00_0000 == 0) { left = 0 }
     let count = std.num.min(left, 8)
-    let kind = if wide { WORD } else { HALF }
-    for _ in 0..count {
-        let from = gba.cpu.r[0]
-        let to = gba.cpu.r[1]
-        if wide { gba.store32(to, gba.load32(from, kind), kind) } else { gba.store16(to, gba.load16(from, kind), kind) }
-        if !fill { gba.cpu.r[0] = from + size }
-        gba.cpu.r[1] = to + size
-        // Single transfers come with their own loop.
-        if group == 8 { kind = WORD_NEXT } else { gba.idle(6) }
-    }
-    if left == count {
-        gba.cpu.r[2] = gba.cpu.r[3]
+    let units: [u32; 8] = [0; 8]
+    if group == 8 {
+        // CpuFastSet loads 8 words before it stores them.
+        for i in 0..count { units[i] = if fill && i != 0 { units[0] } else { gba.load32(from + i * 4, following(i)) } }
+        for i in 0..count { gba.store32(to + i * 4, units[i], following(i)) }
+        gba.idle(8)
     } else {
-        gba.cpu.r[2] = (control & ~0x1f_ffff) | COPYING | (left - count)
-        gba.repeat_call(op)
+        // The loop around the transfers
+        let cycles: u64 = (if wide { 7 } else { 8 }) - if fill { 2 } else { 0 }
+        for i in 0..count {
+            // A fill reads its value once.
+            if i == 0 || !fill {
+                let at = from + i * size
+                units[0] = if wide { gba.load32(at, WORD) } else { gba.load16(at, HALF).rotate_right((at & 1) << 3) }
+            }
+            if wide { gba.store32(to + i * 4, units[0], WORD) } else { gba.store16(to + i * 2, units[0], HALF) }
+            gba.idle(cycles)
+        }
     }
+    if !fill { gba.cpu.r[0] = from + count * size }
+    gba.cpu.r[1] = to + count * size
+    left -= count
+    gba.cpu.r[2] = if left == 0 { asked } else { COPYING | (control & modes) | left }
+    left == 0
 }
+
+/// CpuFastSet moves whole groups.
+@overflow(wrap)
+priv fn rounded(control: u32, group: u32) -> u32 { ((control & 0x1f_ffff) + group - 1) / group * group }
+
+priv fn following(i: u32) -> u64 { if i == 0 { WORD } else { WORD_NEXT } }
 
 /// Division by zero hangs the BIOS. Here it gives 1 or -1 and leaves the number as the rest.
 @overflow(wrap)
 priv fn Gba.divide(mut gba: Gba, number: u32, by: u32) {
-    gba.idle(100)
     let a = number.to_i32().to_i64()
     let b = by.to_i32().to_i64()
     let quotient: i64 = if b != 0 { a / b } else if a < 0 { -1 } else { 1 }
     gba.cpu.r[0] = quotient.to_u32()
     gba.cpu.r[1] = (a - quotient * b).to_u32()
-    gba.cpu.r[3] = (if quotient < 0 { -quotient } else { quotient }).to_u32()
+    gba.cpu.r[3] = magnitude(quotient.to_i32())
+    gba.idle(DIVIDE_BIT * quotient_bits(magnitude(number.to_i32()), magnitude(by.to_i32())))
 }
 
+/// The BIOS divides bit by bit.
+priv const DIVIDE_BIT: u64 = 13
+
+/// It moves the divisor up until it passes half of the number, and then as many steps down.
 @overflow(wrap)
-priv fn square_root(x: u32) -> u32 {
-    let root: u32 = 0
-    let bit: u32 = 0x8000
-    while bit != 0 {
-        let tried = root | bit
-        if tried * tried <= x { root = tried }
-        bit >>= 1
+priv fn quotient_bits(number: u32, by: u32) -> u64 {
+    let bits: u64 = 1
+    let moved = by
+    while moved != 0 && moved < number >> 1 {
+        moved <<= 1
+        bits += 1
     }
-    root
+    bits
 }
 
-/// The polynomial of the BIOS with 14 fractional bits.
+/// Newton's method from a power of two near the root, as in the BIOS.
 @overflow(wrap)
-priv fn arc_tangent(tangent: i32) -> i32 {
+priv fn Gba.square_root(mut gba: Gba) {
+    let x = gba.cpu.r[0]
+    let root: u32 = 1
+    let above = x
+    gba.idle(4)
+    while root < above {
+        above >>= 1
+        root <<= 1
+        gba.idle(6)
+    }
+    let searching = true
+    while searching {
+        gba.idle(6 + DIVIDE_BIT * quotient_bits(x, root))
+        // The root of 0 arrives at 0 and stays.
+        let better = if root == 0 { 0 } else { (root + x / root) >> 1 }
+        searching = better < root
+        if searching { root = better }
+    }
+    gba.cpu.r[0] = root
+}
+
+/// The polynomial of the BIOS with 14 fractional bits. Also gives what its registers R1 and R3 hold then.
+@overflow(wrap)
+priv fn arc_tangent(tangent: i32) -> (i32, i32, i32) {
     let square = -((tangent * tangent) >> 14)
     let sum = ((square * 0xa9) >> 14) + 0x390
     for term in [0x91ci32, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9] { sum = ((sum * square) >> 14) + term }
-    (tangent * sum) >> 16
+    ((tangent * sum) >> 16, square, sum)
 }
 
+/// R1 keeps `y` when a coordinate is 0.
 @overflow(wrap)
-priv fn arc_tangent_2(x: i32, y: i32) -> i32 {
-    if y == 0 { return if x < 0 { 0x8000 } else { 0 } }
-    if x == 0 { return if y < 0 { 0xc000 } else { 0x4000 } }
-    let steep = magnitude(y) > magnitude(x)
-    if steep {
-        (if y < 0 { 0xc000 } else { 0x4000 }) - arc_tangent(ratio(x, y))
+priv fn Gba.arc_tangent_2(mut gba: Gba, x: i32, y: i32) {
+    gba.cpu.r[3] = 0x170
+    let angle = if y == 0 {
+        if x < 0 { 0x8000 } else { 0 }
+    } else if x == 0 {
+        if y < 0 { 0xc000 } else { 0x4000 }
     } else {
-        (if x < 0 { 0x8000 } else if y < 0 { 0x1_0000 } else { 0 }) + arc_tangent(ratio(y, x))
+        gba.idle(140)
+        let steep = magnitude(y) > magnitude(x)
+        let (part, square, _) = arc_tangent(if steep { ratio(x, y) } else { ratio(y, x) })
+        gba.cpu.r[1] = square.to_u32()
+        if steep {
+            (if y < 0 { 0xc000 } else { 0x4000 }) - part
+        } else {
+            (if x < 0 { 0x8000 } else if y < 0 { 0x1_0000 } else { 0 }) + part
+        }
     }
+    gba.cpu.r[0] = angle.to_u32() & 0xffff
 }
 
 @overflow(wrap)
