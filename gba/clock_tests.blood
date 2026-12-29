@@ -1,0 +1,204 @@
+namespace gba
+
+/// 31 December 2023, a Sunday, 23:59:58 in Unix time
+priv const NEW_YEARS_EVE: u64 = 1_704_067_198
+
+fn set_lines(mut machine: Gba, value: u32) { machine.store16(0x0800_00c4, value, HALF) }
+
+/// Opens the port and selects the chip.
+fn select_clock(mut machine: Gba) {
+    machine.store16(0x0800_00c8, 1, HALF)
+    machine.store16(0x0800_00c6, 7, HALF)
+    set_lines(mut machine, 1)
+    set_lines(mut machine, 5)
+}
+
+/// Sends the lowest bit first.
+fn send_bits(mut machine: Gba, value: u64, count: u64) {
+    for i in 0..count {
+        let bit = ((value >> i) & 1).to_u32() * 2
+        set_lines(mut machine, 4 | bit)
+        set_lines(mut machine, 5 | bit)
+    }
+}
+
+/// The command `number` for reading `count` bytes.
+fn read_clock(mut machine: Gba, number: u64, count: u64) -> Vec<u8> {
+    select_clock(mut machine)
+    send_bits(mut machine, 0x86 | (number << 4), 8)
+    machine.store16(0x0800_00c6, 5, HALF)
+    let bytes: Vec<u8> = []
+    for _ in 0..count {
+        let byte: u32 = 0
+        for i in 0..8u32 {
+            set_lines(mut machine, 4)
+            set_lines(mut machine, 5)
+            byte |= ((machine.load16(0x0800_00c4, HALF) >> 1) & 1) << i
+        }
+        bytes.push(byte.to_u8())
+    }
+    set_lines(mut machine, 1)
+    bytes
+}
+
+fn write_clock(mut machine: Gba, number: u64, bytes: [u8]) {
+    select_clock(mut machine)
+    send_bits(mut machine, 6 | (number << 4), 8)
+    for byte in bytes { send_bits(mut machine, byte.to_u64(), 8) }
+    set_lines(mut machine, 1)
+}
+
+fn wait_seconds(mut machine: Gba, seconds: u64) {
+    let end = machine.now + seconds * SECOND
+    while machine.now < end { machine.run_frame(false) }
+}
+
+test "the clock shows the host's date and time and goes on with the machine" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    assert read_clock(mut machine, 2, 7).eq([0, 1, 1, 6, 0, 0, 0])
+    machine.set_time(NEW_YEARS_EVE)
+    // Year, month, day, day of the week from Sunday, hour with the mark of the afternoon, minute, second
+    assert read_clock(mut machine, 2, 7).eq([0x23, 0x12, 0x31, 0, 0xa3, 0x59, 0x58])
+    assert read_clock(mut machine, 6, 3).eq([0xa3, 0x59, 0x58])
+    wait_seconds(mut machine, 3)
+    assert read_clock(mut machine, 2, 7).eq([0x24, 1, 1, 1, 0, 0, 1])
+    // 24 hours, power was never lost
+    assert read_clock(mut machine, 4, 1).eq([0x40])
+    // Registers that do not exist here
+    assert read_clock(mut machine, 1, 1).eq([0xff]) && read_clock(mut machine, 7, 1).eq([0xff])
+    // Nothing of this has to be saved.
+    let out: Vec<u8> = []
+    machine.save_data(mut out)
+    assert out.len() == 0 && !machine.backup.dirty
+}
+
+test "leap years and the ends of all months are right" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    let weekday: u64 = 6
+    let day: u64 = 0
+    let lengths: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    for year in 0..100u64 {
+        for month in 0..12u64 {
+            let length = lengths[month] + if month == 1 && year % 4 == 0 { 1 } else { 0 }
+            for date in [1u64, length] {
+                machine.set_time(946_684_800 + (day + date - 1) * 86400)
+                let shown = read_clock(mut machine, 2, 4)
+                let expected: [u64; 3] = [year, month + 1, date]
+                for i in 0..3u64 { assert shown[i].to_u64() == expected[i] / 10 * 16 + expected[i] % 10 }
+                assert shown[3].to_u64() == (weekday + date - 1) % 7
+            }
+            day += length
+            weekday = (weekday + length) % 7
+        }
+    }
+}
+
+test "a program sets the clock, and it stays so far ahead of the host" {
+    let machine = cartridge(["SIIRTC_V001", "SRAM_V113"])?
+    machine.set_time(NEW_YEARS_EVE)
+    // 29 February 2028, 12:34:56, a Tuesday that this program counts as 1
+    let date: [u8; 7] = [0x28, 2, 0x29, 1, 0x12, 0x34, 0x56]
+    write_clock(mut machine, 2, date)
+    assert machine.backup.dirty && read_clock(mut machine, 2, 7).eq([0x28, 2, 0x29, 1, 0x92, 0x34, 0x56])
+    wait_seconds(mut machine, 4)
+    let file: Vec<u8> = []
+    machine.save_data(mut file)
+    assert file.len() == 0x8000 + CLOCK_SIZE
+    // A day later in another machine, whichever call comes first
+    for order in [false, true] {
+        let other = cartridge(["SIIRTC_V001", "SRAM_V113"])?
+        if order { other.set_time(NEW_YEARS_EVE + 86400) }
+        assert other.load_data(file)
+        if !order { other.set_time(NEW_YEARS_EVE + 86400) }
+        assert read_clock(mut other, 2, 7).eq([0x28, 3, 1, 2, 0x92, 0x34, 0x56])
+        // The file of the memory alone, as other emulators write it, goes back to the host's time.
+        assert other.load_data(file[..0x8000])
+        assert read_clock(mut other, 2, 3).eq([0x24, 1, 1])
+    }
+    // Only the time
+    write_clock(mut machine, 6, [0x23, 0x59, 0x59])
+    assert read_clock(mut machine, 2, 7).eq([0x28, 2, 0x29, 1, 0xa3, 0x59, 0x59])
+}
+
+test "a loaded state goes on with the time that has passed for the host" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    machine.set_time(NEW_YEARS_EVE)
+    write_clock(mut machine, 6, [0x10, 0, 0])
+    let r = chip.Sync.reader(saved(mut machine))
+    let other = cartridge(["SIIRTC_V001"])?
+    other.sync(mut r)
+    assert read_clock(mut other, 2, 7).eq([0x23, 0x12, 0x31, 0, 0x10, 0, 0])
+    other.set_time(NEW_YEARS_EVE + 3 * 3600)
+    assert read_clock(mut other, 2, 7).eq([0x23, 0x12, 0x31, 0, 0x93, 0, 0])
+}
+
+test "a write to the clock that stops early or holds no date changes nothing" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    machine.set_time(NEW_YEARS_EVE)
+    let wrong: [[u8; 7]; 9] = [
+        [0x23, 0x13, 1, 0, 0, 0, 0], [0x23, 0, 1, 0, 0, 0, 0], [0x23, 2, 0x29, 0, 0, 0, 0], [0x24, 2, 0x30, 0, 0, 0, 0], [0x24, 2, 0, 0, 0, 0, 0]
+        [0xa0, 2, 1, 0, 0, 0, 0], [0x24, 2, 1, 0, 0x24, 0, 0], [0x24, 2, 1, 0, 0, 0x60, 0], [0x24, 2, 1, 0, 0, 0, 0x5a]
+    ]
+    for bytes in wrong { write_clock(mut machine, 2, bytes) }
+    write_clock(mut machine, 2, [0x24, 2, 1, 0, 0, 0])
+    write_clock(mut machine, 6, [0, 0])
+    // A command without the fixed bits, and one that is cut off
+    select_clock(mut machine)
+    send_bits(mut machine, 0x05, 8)
+    send_bits(mut machine, 0x0001_0101_0101_0101, 56)
+    set_lines(mut machine, 1)
+    select_clock(mut machine)
+    send_bits(mut machine, 0x06, 7)
+    set_lines(mut machine, 1)
+    assert !machine.backup.dirty && read_clock(mut machine, 2, 7).eq([0x23, 0x12, 0x31, 0, 0xa3, 0x59, 0x58])
+}
+
+test "the clock counts to 12 or to 24 hours, and a reset starts in the year 2000" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    machine.set_time(NEW_YEARS_EVE)
+    write_clock(mut machine, 4, [0xff])
+    assert read_clock(mut machine, 4, 1).eq([0x6a])
+    write_clock(mut machine, 4, [0])
+    assert read_clock(mut machine, 6, 3).eq([0x91, 0x59, 0x58])
+    write_clock(mut machine, 6, [0x81, 0, 0])
+    write_clock(mut machine, 6, [0x12, 0, 0])
+    write_clock(mut machine, 4, [0x40])
+    assert read_clock(mut machine, 6, 3).eq([0x93, 0, 0])
+    write_clock(mut machine, 0, [])
+    assert read_clock(mut machine, 2, 7).eq([0, 1, 1, 0, 0, 0, 0]) && read_clock(mut machine, 4, 1).eq([0])
+}
+
+test "the port shows its registers only when they can be read, and exists only in an empty place" {
+    let machine = cartridge([""])?
+    machine.store16(0x0800_00c6, 7, HALF)
+    machine.store16(0x0800_00c4, 0xffff, HALF)
+    assert machine.load32(0x0800_00c4, WORD) == 0 && machine.load32(0x0800_00c8, WORD) == 0
+    // A byte does not reach it, a word reaches two registers.
+    machine.store8(0x0800_00c8, 1)
+    assert machine.load16(0x0800_00c8, HALF) == 0
+    machine.store16(0x0800_00c8, 1, HALF)
+    assert machine.load32(0x0800_00c4, WORD) == 0x7_0007 && machine.load16(0x0800_00c8, HALF) == 1
+    machine.store32(0x0800_00c4, 0x000a_000f, WORD)
+    assert machine.load32(0x0800_00c4, WORD) == 0xa_000a
+    // A new machine from the same ROM starts without it.
+    let again = Gba.new(machine.rom.clone())?
+    assert again.load32(0x0800_00c4, WORD) == 0 && again.rom != machine.rom
+    machine.store16(0x0800_00c8, 0, HALF)
+    assert again.rom == machine.rom
+    // Code in its place stays.
+    let busy = boot([0xeaff_fffe, 0xe3a0_0005, 0xe3a0_1007])?
+    for at in [0x0800_00c4u32, 0x0800_00c6, 0x0800_00c8] { busy.store16(at, 1, HALF) }
+    assert busy.load32(0x0800_00c4, WORD) == 0xe3a0_0005 && busy.load32(0x0800_00c8, WORD) == 0xe3a0_1007
+}
+
+test "the size of a file with the time of another emulator is known" {
+    let machine = cartridge(["SIIRTC_V001", "FLASH1M_V103"])?
+    machine.set_time(NEW_YEARS_EVE)
+    let file: Vec<u8> = Vec.filled(0x2_0010, 0x33)
+    assert machine.load_data(file) && machine.backup.data.len() == 0x2_0000
+    assert read_clock(mut machine, 2, 3).eq([0x23, 0x12, 0x31])
+    assert !machine.load_data(file[..0x2_0008]) && !machine.load_data(file[..CLOCK_SIZE])
+    // Without a clock there is no reason for them.
+    let other = boot([0xeaff_fffe, 1, 2])?
+    assert !other.load_data(file[..0x8010]) && !other.load_data(file[..0x8000 + CLOCK_SIZE]) && !other.load_data(file[..CLOCK_SIZE])
+}

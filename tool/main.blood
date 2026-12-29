@@ -2,17 +2,24 @@ namespace tool
 
 const USAGE: str = """
     tool run ROM [--frames N] [--model pocket|color] [--png OUT.png] [--wav OUT.wav] [--keys 120:start,130:-,200:a+right]
+             [--save FILE] [--time SECONDS]
     tool bench ROM [--frames N] [--model pocket|color]
     tool suite gb DIR
     tool suite gba DIR...
 
     KEYS: a b select start right left up down, on the Advance also l r. An Advance ROM ends in .gba and has no
     --model.
+    FILE holds the saved game: it is read before the start if it exists, and written at the end if the game has
+    saved. SECONDS is the local time at the start, counted from 1970, for cartridges with a clock.
 
     """
 
 @derive(Copy)
 struct Usage {}
+
+/// The size of the file does not fit the cartridge.
+@derive(Copy)
+struct ForeignSave {}
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -23,6 +30,10 @@ pub fn main() -> u8 {
             Usage {} => {
                 std.sys.Stdio.eprintln(USAGE)
                 2
+            }
+            ForeignSave {} => {
+                std.sys.Stdio.eprintln("the file with the saved game does not belong to this cartridge")
+                1
             }
             gb.CartridgeError.TooSmall => {
                 std.sys.Stdio.eprintln("not a Game Boy ROM: it is shorter than the cartridge header")
@@ -48,7 +59,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, gb.CartridgeError, gba.BadSize, image.Error, std.sys.IoError } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, ForeignSave, gb.CartridgeError, gba.BadSize, image.Error, std.sys.IoError } {
     if args.len() < 2 { fail Usage {} }
     if args[0] == "suite" {
         if args.len() >= 3 && args[1] == "gba" { return run_advance_suite(args[2..])? }
@@ -62,6 +73,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     let png = ""
     let wav = ""
     let presses: Vec<Press> = []
+    let save = ""
+    let time: u64 = 0
     let i: u64 = 2
     while i < args.len() {
         if i + 1 == args.len() { fail Usage {} }
@@ -74,6 +87,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             }
             "--png" => png = args[i + 1].clone()
             "--wav" => wav = args[i + 1].clone()
+            "--save" if args[0] == "run" => save = args[i + 1].clone()
+            "--time" if args[0] == "run" => time = std.num.parse_u64(args[i + 1]) catch { _ => fail Usage {} }
             "--keys" => presses = parse_presses(args[i + 1])?
             _ => fail Usage {}
         }
@@ -81,17 +96,32 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     }
     match args[0] {
         "run" if advance => {
+            let machine = gba.Gba.new(move rom)?
+            if time != 0 { machine.set_time(time) }
+            if has_file(save)? && !machine.load_data(std.sys.Fs.read(save)?) { fail ForeignSave {} }
             let sound: Vec<u8> = []
-            let pixels = advance_picture(gba.Gba.new(move rom)?, presses, std.num.max(frames, 1), if wav != "" { 48000 } else { 0 }, mut sound)
+            let pixels = advance_picture(mut machine, presses, std.num.max(frames, 1), if wav != "" { 48000 } else { 0 }, mut sound)
             if wav != "" { std.sys.Fs.write(wav, wav_file(sound))? }
+            if save != "" && machine.backup.dirty {
+                let data: Vec<u8> = []
+                machine.save_data(mut data)
+                std.sys.Fs.write(save, data)?
+            }
             if png != "" { write_png(png, gba.WIDTH, gba.HEIGHT, move pixels)? }
         }
         "bench" if advance => bench_advance(move rom, std.num.max(frames, 1))?
         "run" => {
-            let run = Run.new(gb.Gb.new(move rom, model)?, move presses)
+            let machine = gb.Gb.new(move rom, model)?
+            if has_file(save)? && !machine.load_data(std.sys.Fs.read(save)?, time) { fail ForeignSave {} }
+            let run = Run.new(move machine, move presses)
             if wav != "" { std.sys.Fs.write(wav, wav_file(run.record(frames * gb.FRAME)))? }
             let pixels = run.picture_at(frames * gb.FRAME)
             std.sys.Stdio.write_out(run.sent)?
+            if save != "" && run.gb.cartridge.dirty {
+                let data: Vec<u8> = []
+                run.gb.save_data(mut data, time + (run.gb.now / gb.SECOND))
+                std.sys.Fs.write(save, data)?
+            }
             if png != "" { write_png(png, gb.WIDTH, gb.HEIGHT, move pixels)? }
         }
         "bench" => bench(move rom, model, std.num.max(frames, 1))?
@@ -99,6 +129,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     }
     0
 }
+
+priv fn has_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { path != "" && std.sys.Fs.exists(path)? }
 
 priv fn write_png(path: str, width: u64, height: u64, move pixels: Vec<u8>) needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
     std.sys.Fs.write(path, image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels })?)?

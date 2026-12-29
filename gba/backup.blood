@@ -1,0 +1,336 @@
+namespace gba
+
+/// What keeps the saved game. The cartridge does not say it, but Nintendo's libraries leave their names in it.
+@derive(Copy, Eq)
+pub enum Memory {
+    /// Nothing answers. The first use shows whether there is one.
+    Unknown
+    Sram
+    Flash
+    Eeprom
+}
+
+/// Bits of `Backup.named`
+priv const SRAM: u8 = 1
+priv const FLASH: u8 = 2
+priv const EEPROM: u8 = 4
+priv const LARGE_FLASH: u8 = 8
+const CLOCK: u8 = 16
+
+/// What the next write to the Flash means after a command that takes more than one.
+priv const NOTHING: u8 = 0
+priv const ERASE: u8 = 0x80
+priv const PROGRAM: u8 = 0xa0
+priv const SELECT_BANK: u8 = 0xb0
+
+@derive(Eq)
+pub struct Backup {
+    pub memory: Memory
+    /// Its content. Empty while memory or size are unknown.
+    pub data: Vec<u8>
+    /// The content has changed since the host last cleared this.
+    pub dirty: bool
+    /// The memories that the ROM names. Follows from the ROM.
+    named: u8
+    /// Flash: how many of the two writes that open a command have come.
+    unlocked: u8
+    command: u8
+    shows_id: bool
+    bank: u8
+    /// EEPROM: units of the current transfer so far, and how many it has.
+    moved: u32
+    length: u32
+    /// The start bits and the address of a request, then the 64 bits of a block. They keep the last block that
+    /// was asked for.
+    request: u32
+    block: u64
+}
+
+/// The memories and the clock chip that the ROM names, on word boundaries.
+fn names(rom: [u8]) -> u8 {
+    let found: u8 = 0
+    for i in 0..rom.len() / 4 - 3 {
+        let at = i * 4
+        match std.bytes.load_u32_le(rom, at) {
+            0x4d41_5253 => if rom[at..at + 6].eq(b"SRAM_V") || rom[at..at + 8].eq(b"SRAM_F_V") { found |= SRAM }
+            0x5250_4545 => if rom[at..at + 8].eq(b"EEPROM_V") { found |= EEPROM }
+            0x5341_4c46 => if rom[at..at + 7].eq(b"FLASH_V") || rom[at..at + 10].eq(b"FLASH512_V") {
+                found |= FLASH
+            } else if rom[at..at + 9].eq(b"FLASH1M_V") {
+                found |= FLASH | LARGE_FLASH
+            }
+            0x5249_4953 => if rom[at..at + 8].eq(b"SIIRTC_V") { found |= CLOCK }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The name of SRAM or EEPROM alone decides, whatever the program does: some games write to a memory that they do
+/// not have to find out about copies. The name of Flash does not: it also stands in programs that write plain
+/// bytes.
+fn Backup.new(named: u8) -> Backup {
+    let b = Backup {
+        memory: .Unknown, data: [], dirty: false, named, unlocked: 0, command: NOTHING, shows_id: false, bank: 0, moved: 0, length: 0, request: 0, block: 0
+    }
+    match named & (SRAM | FLASH | EEPROM) {
+        SRAM => b.become(.Sram, 0x8000)
+        FLASH => b.named |= SRAM
+        EEPROM => b.memory = .Eeprom
+        // All are possible.
+        0 => b.named |= SRAM | FLASH | EEPROM
+        _ => {}
+    }
+    b
+}
+
+priv fn Backup.flash_size(b: Backup) -> u64 { if b.named & LARGE_FLASH != 0 { 0x2_0000 } else { 0x1_0000 } }
+
+/// Never takes a byte away.
+priv fn Backup.become(mut b: Backup, memory: Memory, size: u64) {
+    b.memory = memory
+    if b.data.len() < size { b.data.resize_u8(size, 0xff) }
+}
+
+fn Backup.sync(mut b: Backup, mut s: chip.Sync) {
+    let kind: u8 = match b.memory {
+        .Unknown => 0
+        .Sram => 1
+        .Flash => if b.data.len() == 0x1_0000 { 2 } else { 3 }
+        .Eeprom => if b.data.len() == 0 { 4 } else if b.data.len() == 0x200 { 5 } else { 6 }
+    }
+    s.u8(mut kind)
+    s.u8(mut b.unlocked)
+    s.u8(mut b.command)
+    s.bool(mut b.shows_id)
+    s.u8(mut b.bank)
+    s.u32(mut b.moved)
+    s.u32(mut b.length)
+    s.u32(mut b.request)
+    s.u64(mut b.block)
+    if !s.saving {
+        let kinds: [(Memory, u64); 8] = [
+            (.Unknown, 0), (.Sram, 0x8000), (.Flash, 0x1_0000), (.Flash, 0x2_0000), (.Eeprom, 0), (.Eeprom, 0x200), (.Eeprom, 0x2000), (.Unknown, 0)
+        ]
+        let (memory, size) = kinds[kind & 7]
+        b.memory = memory
+        b.data.resize_u8(size, 0xff)
+        b.dirty = size != 0
+    }
+    s.bytes(mut b.data)
+}
+
+/// A file that fits. Its size tells the memory when the ROM does not.
+fn Backup.load(mut b: Backup, file: [u8]) -> bool {
+    let (memory, name) = match file.len() {
+        0x8000 => (Memory.Sram, SRAM)
+        0x1_0000 | 0x2_0000 => (Memory.Flash, FLASH)
+        0x200 | 0x2000 => (Memory.Eeprom, EEPROM)
+        _ => return false
+    }
+    if b.memory == .Unknown {
+        if b.named & name == 0 { return false }
+        // Only a ROM that names nothing leaves the size open.
+        let open = b.named & (SRAM | FLASH | EEPROM | LARGE_FLASH) == SRAM | FLASH | EEPROM
+        if memory == .Flash && !open && file.len() != b.flash_size() { return false }
+    } else if b.memory != memory || (b.data.len() != 0 && b.data.len() != file.len()) {
+        return false
+    }
+    b.memory = memory
+    b.data.clear()
+    b.data.push_bytes(file)
+    true
+}
+
+priv fn Backup.put(mut b: Backup, at: u64, value: u8) {
+    if b.data[at] == value { return }
+    b.data[at] = value
+    b.dirty = true
+}
+
+/// A byte at 0E000000 or in one of its mirrors. Reading changes nothing, so waiting loops may be skipped.
+@overflow(wrap)
+fn Backup.read(b: Backup, at: u32) -> u8 {
+    let offset = (at & 0xffff).to_u64()
+    match b.memory {
+        .Sram => b.data[offset & 0x7fff]
+        // Panasonic with 64 KB and Sanyo with 128 KB. For SST, the libraries repeat every erase many times.
+        .Flash => if b.shows_id && offset < 2 {
+            let id: u16 = if b.data.len() == 0x1_0000 { 0x1b32 } else { 0x1362 }
+            (id >> (8 * offset.to_u16())).to_u8()
+        } else {
+            b.data[b.in_bank(offset)]
+        }
+        // Without a memory the lines float high.
+        .Unknown | .Eeprom => 0xff
+    }
+}
+
+fn Backup.write(mut b: Backup, at: u32, value: u8) {
+    let offset = (at & 0xffff).to_u64()
+    match b.memory {
+        .Sram => b.write_sram(offset, value)
+        .Flash => b.write_flash(offset, value)
+        .Eeprom => {}
+        .Unknown => b.write_unknown(offset, value)
+    }
+}
+
+/// The two writes that open a command make it a Flash, anything else battery memory.
+priv fn Backup.write_unknown(mut b: Backup, offset: u64, value: u8) {
+    if b.named & FLASH != 0 {
+        if b.unlocked == 0 && offset == 0x5555 && value == 0xaa {
+            b.unlocked = 1
+            return
+        }
+        if b.unlocked == 1 && offset == 0x2aaa && value == 0x55 {
+            b.become(.Flash, b.flash_size())
+            b.unlocked = 2
+            return
+        }
+    }
+    if b.named & SRAM != 0 {
+        b.become(.Sram, 0x8000)
+        if b.unlocked == 1 { b.put(0x5555, 0xaa) }
+        b.put(offset & 0x7fff, value)
+    }
+    b.unlocked = 0
+}
+
+/// A program that knows only Flash may have begun with a write that means nothing to it. Then the opening of a
+/// command corrects the choice.
+priv fn Backup.write_sram(mut b: Backup, offset: u64, value: u8) {
+    if b.named & (FLASH | EEPROM) == FLASH {
+        if b.unlocked == 1 && offset == 0x2aaa && value == 0x55 {
+            b.become(.Flash, b.flash_size())
+            b.unlocked = 2
+            return
+        }
+        b.unlocked = if offset == 0x5555 && value == 0xaa { 1 } else { 0 }
+    }
+    b.put(offset & 0x7fff, value)
+}
+
+priv fn Backup.in_bank(b: Backup, offset: u64) -> u64 { ((b.bank.to_u64() << 16) | offset) & (b.data.len() - 1) }
+
+/// Commands take effect at once and as a whole. One that does not go on as documented is dropped and changes
+/// nothing.
+priv fn Backup.write_flash(mut b: Backup, offset: u64, value: u8) {
+    let command = b.command
+    if command == PROGRAM || command == SELECT_BANK {
+        b.command = NOTHING
+        if command == PROGRAM {
+            b.put(b.in_bank(offset), value)
+        } else if offset == 0 {
+            b.bank = value & 1
+        }
+        return
+    }
+    // No command has this number, so it always begins a new one.
+    if offset == 0x5555 && value == 0xaa {
+        b.unlocked = 1
+        return
+    }
+    if b.unlocked == 1 && offset == 0x2aaa && value == 0x55 {
+        b.unlocked = 2
+        return
+    }
+    let opened = b.unlocked == 2
+    b.unlocked = 0
+    b.command = NOTHING
+    if opened && command == ERASE && value == 0x30 {
+        b.erase(b.in_bank(offset & 0xf000), 0x1000)
+    } else if opened && command == ERASE && value == 0x10 && offset == 0x5555 {
+        b.erase(0, b.data.len())
+    } else if opened && offset == 0x5555 {
+        match value {
+            0x90 => b.shows_id = true
+            0xf0 => b.shows_id = false
+            ERASE | PROGRAM => b.command = value
+            SELECT_BANK => if b.data.len() == 0x2_0000 { b.command = value }
+            _ => {}
+        }
+    } else if value == 0xf0 {
+        b.shows_id = false
+    }
+}
+
+priv fn Backup.erase(mut b: Backup, start: u64, size: u64) {
+    for i in start..start + size { b.put(i, 0xff) }
+}
+
+/// Whether a transfer of halfwords by DMA 3 at `at` reaches an EEPROM. It shares the upper address line with
+/// the cartridge, or all of them when that has 32 MB. A memory that is still unknown can only show itself by a
+/// request, so by writes.
+fn Gba.has_eeprom_at(gba: Gba, at: u32, writes: bool) -> bool {
+    at >> 24 == 13 && (gba.rom.len() <= 0x100_0000 || at >= READY_AT) && match gba.backup.memory {
+        .Eeprom => true
+        .Unknown => writes && gba.backup.named & EEPROM != 0
+        _ => false
+    }
+}
+
+priv const READY_AT: u32 = 0x0dff_ff00
+
+/// After a request the CPU reads the EEPROM until bit 0 says that it is done, which is always so here. With a
+/// cartridge of 32 MB those reads see its last bytes, which the program cannot use.
+fn show_ready(mut rom: [u8], named: u8) {
+    if rom.len() != 0x200_0000 || named & EEPROM == 0 { return }
+    for i in 0x1ff_ff00..0x200_0000u64 { rom[i] = 0xff }
+}
+
+/// One unit of a transfer between the EEPROM and DMA 3, whose bus holds the bit to write or gets the one that
+/// was read.
+fn Gba.shift_eeprom(mut gba: Gba, writes: bool) {
+    let count = gba.io[DMA + 6 * 3 + 4].to_u32()
+    let left = gba.dma.channels[3].left
+    if left == count { gba.backup.begin(count, writes) }
+    if writes { gba.backup.take_bit(gba.dma.bus & 1, left == 1) } else { gba.dma.bus = gba.backup.give_bit() * 0x10001 }
+}
+
+priv fn Backup.begin(mut b: Backup, length: u32, writes: bool) {
+    b.moved = 0
+    b.length = length
+    if writes { b.request = 0 }
+}
+
+/// 4 bits without a meaning come before the block.
+@overflow(wrap)
+priv fn Backup.give_bit(mut b: Backup) -> u32 {
+    let i = b.moved
+    b.moved += 1
+    if i < 4 { 0 } else if i < 68 { ((b.block >> (67 - i).to_u64()) & 1).to_u32() } else { 1 }
+}
+
+/// A request takes effect with its last bit, so an incomplete one changes nothing. Only its length tells
+/// whether an address has 6 or 14 bits, and with it the size of the memory.
+@overflow(wrap)
+priv fn Backup.take_bit(mut b: Backup, bit: u32, last: bool) {
+    let i = b.moved
+    b.moved += 1
+    let address_bits: u32 = match b.length {
+        9 | 73 => 6
+        17 | 81 => 14
+        _ => return
+    }
+    if i < 2 + address_bits {
+        b.request = (b.request << 1) | bit
+    } else if b.length > 17 && i < 66 + address_bits {
+        b.block = (b.block << 1) | bit.to_u64()
+    }
+    if last && b.moved == b.length { b.finish_request(address_bits) }
+}
+
+@overflow(wrap)
+priv fn Backup.finish_request(mut b: Backup, address_bits: u32) {
+    let reads = b.length <= 17
+    if b.request >> address_bits != (if reads { 3 } else { 2 }) { return }
+    b.become(.Eeprom, if address_bits == 6 { 0x200 } else { 0x2000 })
+    // Of 14 address bits, the upper 4 have no meaning.
+    let at = ((b.request & if address_bits == 6 { 0x3f } else { 0x3ff }) * 8).to_u64()
+    if reads { b.block = 0 }
+    for i in 0..8u64 {
+        let shift = 56 - 8 * i.to_u32()
+        if reads { b.block |= b.data[at + i].to_u64() << shift.to_u64() } else { b.put(at + i, (b.block >> shift.to_u64()).to_u8()) }
+    }
+}

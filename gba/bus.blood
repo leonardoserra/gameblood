@@ -7,8 +7,7 @@ const EWRAM: u64 = 0x20000
 const PALETTE: u64 = 0x60000
 const OAM: u64 = 0x60400
 const BIOS: u64 = 0x60800
-const SRAM: u64 = 0x64800
-const RAM_SIZE: u64 = 0x6c800
+const RAM_SIZE: u64 = 0x64800
 
 /// By the top 8 address bits: offset in `ram` and mirror mask of the memories without special rules.
 /// Mask 0 marks all other areas.
@@ -73,7 +72,7 @@ fn Gba.map_code(mut gba: Gba) {
         let mirror = at & 0x18000 == 0x18000
         code.mask = align & if mirror { 0x7fff } else { 0x1ffff }
         code.start = VRAM.to_u32() + if mirror { 0x10000 } else { 0 }
-    } else if area >= 8 && area < 14 && (at & 0x01ff_ffff).to_u64() < gba.rom.len() {
+    } else if area >= 8 && area < 14 && (gba.repeats || (at & 0x01ff_ffff).to_u64() < gba.rom.len()) {
         code.key = gba.cpu.code_key()
         code.in_rom = true
         code.mask = (gba.rom.len() - 1).to_u32() & align
@@ -224,13 +223,16 @@ priv fn Gba.load_other(mut gba: Gba, at: u32, kind: u64) -> u32 {
         }
         6 => std.bytes.load_u32_le(gba.ram, vram_offset(at) & ~3)
         8 | 9 | 10 | 11 | 12 | 13 => {
-            // The cartridge shares its lines for address and data, so an empty one returns the address.
             gba.break_stream(at, kind)
+            // An EEPROM is ready for the next request.
+            if gba.has_eeprom_at(at, false) { return 0x1_0001 }
+            if gba.repeats { return std.bytes.load_u32_le(gba.rom, (at & 0xf_fffc).to_u64()) }
+            // The cartridge shares its lines for address and data, so an empty one returns the address.
             let half = (at >> 1) & 0xfffe
             half | ((half | 1) << 16)
         }
-        // The bus is 8 bits wide, so all lines get the same byte. Without a memory they float high.
-        14 | 15 => if gba.has_sram { gba.ram[SRAM + (at & 0x7fff).to_u64()].to_u32() * 0x0101_0101 } else { 0xffff_ffff }
+        // The bus is 8 bits wide, so all lines get the same byte.
+        14 | 15 => gba.backup.read(at).to_u32() * 0x0101_0101
         _ => gba.open_bus()
     }
 }
@@ -323,11 +325,15 @@ priv fn Gba.store_other(mut gba: Gba, address: u32, value: u32, size: u32, kind:
                 _ => std.bytes.store_u32_le_slice(mut gba.ram, offset, value)
             }
         }
-        8 | 9 | 10 | 11 | 12 | 13 => gba.break_stream(at, kind)
-        // The byte on the lines that belong to the address.
-        14 | 15 => if gba.has_sram {
-            gba.ram[SRAM + (address & 0x7fff).to_u64()] = (value >> ((address & (size - 1)) << 3)).to_u8()
+        8 | 9 | 10 | 11 | 12 | 13 => {
+            gba.break_stream(at, kind)
+            if at & 0xffff_fff0 == 0x0800_00c0 && size != 1 {
+                gba.write_port(at, value)
+                if size == 4 { gba.write_port(at + 2, value >> 16) }
+            }
         }
+        // The byte on the lines that belong to the address.
+        14 | 15 => gba.backup.write(address, (value >> ((address & (size - 1)) << 3)).to_u8())
         _ => {}
     }
 }

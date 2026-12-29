@@ -9,7 +9,7 @@ fn is_advance(path: str, rom: Vec<u8>) -> bool {
 
 /// Runs `frames` frames with the keys of `presses` and returns the RGBA pixels of the last one. Adds the samples
 /// of a WAV file to `sound` unless `rate` is 0.
-fn advance_picture(move machine: gba.Gba, presses: Vec<Press>, frames: u64, rate: u32, mut sound: Vec<u8>) -> Vec<u8> {
+fn advance_picture(mut machine: gba.Gba, presses: Vec<Press>, frames: u64, rate: u32, mut sound: Vec<u8>) -> Vec<u8> {
     machine.set_rate(rate)
     let samples: Vec<i16> = Vec.filled(4096, 0)
     let pressed: u64 = 0

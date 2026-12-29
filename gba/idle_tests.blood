@@ -58,3 +58,32 @@ test "a skipped waiting loop leaves the machine as if every round had run" {
         assert which != 2 || skipped || machine.io[IE] != 0
     }
 }
+
+test "loops that wait for the saved game or the clock may be skipped, because reads leave them as they are" {
+    // LDRH R0, [R1]; CMP R0, R2; BNE: 16 bits of each device, which never become R2
+    let wait: [u32; 4] = [0xe1d1_00b0, 0xe150_0002, 0x1aff_fffc, 0xeaff_fffe]
+    for case in [("FLASH1M_V103", 0x0e00_0000u32), ("EEPROM_V124", 0x0d00_0000), ("SIIRTC_V001", 0x0800_00c4)] {
+        let machine = cartridge([case.0.clone()])?
+        flash_command(mut machine, 0x90)
+        let _ = read_block(mut machine, 0x0d00_0000, 6, 3)
+        machine.store16(0x0800_00c8, 1, HALF)
+        machine.store16(0x0800_00c6, 5, HALF)
+        machine.store16(0x0800_00c4, 5, HALF)
+        for i in 0..4u32 { machine.store32(0x0300_2000 + 4 * i, wait[i], WORD) }
+        machine.cpu.r[1] = case.1
+        machine.cpu.r[2] = 0x1234
+        go(mut machine, 0x0300_2000, false)
+        let copy = Gba.new(machine.rom.clone())?
+        let r = chip.Sync.reader(saved(mut machine))
+        copy.sync(mut r)
+        let shown = machine.load16(case.1, HALF)
+        assert shown != 0xffff && copy.load16(case.1, HALF) == shown
+        for _ in 0..3u64 {
+            machine.run_frame(false)
+            assert machine.busy_until == 0
+            run_every_step(mut copy)
+            assert saved(mut machine) == saved(mut copy)
+        }
+        assert machine.load16(case.1, HALF) == shown
+    }
+}

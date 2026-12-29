@@ -35,11 +35,14 @@ pub struct Gba {
     pub serial_due: u64
     pub sound: Sound
     pub video: Video
+    /// The program as it is, except that the port of the clock chip shows in it: see `show_port`.
     pub rom: Vec<u8>
     /// All other memories, one after another.
     pub ram: Vec<u8>
-    /// The cartridge has 32 KB of battery memory. Follows from the ROM.
-    pub has_sram: bool
+    /// The ROM fills its area over and over. Follows from the ROM.
+    pub repeats: bool
+    pub backup: Backup
+    pub clock: Clock
     /// The program was busy lately: `skip_waiting` has nothing to do until this time. Only for speed.
     pub busy_until: u64
     /// Cycles by kind of access and top 8 address bits. Follows from WAITCNT and `memory_control`.
@@ -65,7 +68,8 @@ pub fn padded_size(size: u64) -> u64 {
 pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
     if rom.len() < 0xc0 || rom.len() > 0x200_0000 { fail BadSize {} }
     rom.resize_u8(padded_size(rom.len()), 0)
-    let has_sram = names_sram(rom)
+    let named = names(rom)
+    show_ready(mut rom, named)
     // The BIOS hands over in line 126.
     let now = 126 * LINE
     let gba = Gba {
@@ -85,7 +89,10 @@ pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
         serial_due: NEVER
         sound: Sound.silent(now)
         video: Video { line_at: now, due: now + 1006, origin: [0u32; 4], switches: 0, windows_open: 0 }
-        has_sram
+        // The Classic NES series has 1 MB and a game code with F. GBATEK does not mention that it repeats.
+        repeats: rom.len() == 0x10_0000 && rom[0xac] == 'F'
+        backup: Backup.new(named)
+        clock: Clock.new(rom, named, now)
         rom: move rom
         ram: Vec.filled<u8>(RAM_SIZE, 0)
         busy_until: 0
@@ -103,21 +110,11 @@ pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
     for register in [0x020u64, 0x026, 0x030, 0x036] { gba.io[register / 2] = 0x100 }
     gba.io[0x088 / 2] = 0x200
     gba.write_bios()
-    // Battery memory that nobody has written
-    for i in SRAM..RAM_SIZE { gba.ram[i] = 0xff }
+    gba.show_port()
     gba.update_waits()
     gba.jump()
     gba.plan()
     gba
-}
-
-/// Nintendo's library leaves its name in every cartridge, on a word boundary.
-priv fn names_sram(rom: [u8]) -> bool {
-    let name = b"SRAM_V"
-    for at in 0..rom.len() / 4 {
-        if std.bytes.load_u32_le(rom, at * 4) == 0x4d41_5253 && rom[at * 4..at * 4 + 6].eq(name) { return true }
-    }
-    false
 }
 
 /// Runs to the start of the next VBlank. Without `draw` everything happens as usual but `frame` keeps
@@ -155,6 +152,33 @@ pub fn Gba.set_keys(mut gba: Gba, keys: u32) {
     gba.check_keys()
 }
 
+/// Replaces `out` with the saved game: empty when the cartridge has no memory for it, or has not shown yet
+/// which one. If the program has set the clock, `CLOCK_SIZE` bytes about that follow.
+pub fn Gba.save_data(gba: Gba, mut out: Vec<u8>) {
+    out.clear()
+    out.push_bytes(gba.backup.data)
+    gba.clock.push(mut out)
+}
+
+/// Refuses data whose size does not fit the cartridge, and changes nothing then.
+pub fn Gba.load_data(mut gba: Gba, data: [u8]) -> bool {
+    if gba.backup.load(data) {
+        gba.clock.load([])
+        return true
+    }
+    if !gba.clock.exists { return false }
+    // Some emulators append 16 bytes with the time, which the host knows better.
+    for tail in [CLOCK_SIZE, 16] {
+        if data.len() < tail { continue }
+        let size = data.len() - tail
+        if gba.backup.load(data[..size]) || (data.len() == CLOCK_SIZE && gba.backup.data.len() == 0) {
+            gba.clock.load(data[size..])
+            return true
+        }
+    }
+    false
+}
+
 /// The complete state except the ROM: load it into a machine made from the same ROM.
 pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
     gba.cpu.sync(mut s)
@@ -170,7 +194,10 @@ pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
     s.u64(mut gba.serial_due)
     gba.sync_sound(mut s)
     gba.video.sync(mut s)
+    gba.backup.sync(mut s)
+    gba.clock.sync(mut s)
     s.bytes(mut gba.ram)
+    gba.show_port()
     gba.code = Code.unmapped()
     gba.update_waits()
     gba.bound_times()

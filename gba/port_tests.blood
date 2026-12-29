@@ -37,18 +37,3 @@ test "a transfer with the own clock ends and raises an interrupt, one with a for
     machine.run_frame(true)
     assert machine.io[IF] == 0 && machine.load16(0x0400_0128, HALF) & 0x80 != 0
 }
-
-test "battery memory exists when the cartridge names it, answers with one byte on all lines and repeats" {
-    let rom: Vec<u8> = Vec.filled(0x400, 0)
-    for i in 0..6u64 { rom[0x200 + i] = b"SRAM_V"[i] }
-    let machine = Gba.new(move rom)?
-    machine.store8(0x0e00_0011, 0x5a)
-    assert machine.load8(0x0e00_0011) == 0x5a && machine.load8(0x0f00_8011) == 0x5a
-    assert machine.load32(0x0e00_0011, WORD) == 0x5a5a_5a5a
-    // A wider store writes the byte that belongs to the address.
-    machine.store16(0x0e00_0021, 0x1234, HALF)
-    assert machine.load8(0x0e00_0021) == 0x12 && machine.load8(0x0e00_0020) == 0xff
-    let plain = boot([])?
-    plain.store8(0x0e00_0011, 0x5a)
-    assert plain.load8(0x0e00_0011) == 0xff
-}

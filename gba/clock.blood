@@ -1,0 +1,293 @@
+namespace gba
+
+/// The port in the cartridge: three registers of 16 bits at 080000C4 with 4 lines each. Data, direction and
+/// whether they can be read. Lines 0 to 2 go to the clock chip S-3511A.
+const PORT: u64 = 0xc4
+priv const SCK: u8 = 1
+priv const SIO: u8 = 2
+priv const CS: u8 = 4
+
+/// The chip counts the years 2000 to 2099, here in seconds.
+priv const CENTURY: u64 = 36525 * DAY
+priv const DAY: u64 = 86400
+/// 1 January 2000 in Unix time
+priv const YEAR_2000: u64 = 946_684_800
+
+/// Bits of the control register: hours up to 23, and those that can be written.
+priv const FULL_DAY: u8 = 0x40
+priv const CONTROL_BITS: u8 = 0x6a
+
+/// Commands of the chip, with bit 7 for reading. Their bits come in the order of the wire.
+priv const RESET: u8 = 0
+priv const DATE_AND_TIME: u8 = 2
+priv const CONTROL: u8 = 4
+priv const TIME: u8 = 6
+
+/// Bytes behind a saved game when the program has set the clock: how far the chip is ahead of the host's
+/// clock in seconds, the shift of its day of the week, its control register.
+const CLOCK_SIZE: u64 = 10
+
+@derive(Copy, Eq)
+pub struct Clock {
+    /// Follows from the ROM.
+    exists: bool
+    /// What the ROM holds in the place of the port. Follows from the ROM.
+    under: [u8; 6]
+    data: u8
+    direction: u8
+    readable: bool
+    /// Seconds since 2000 on the chip at the machine's time `counted`.
+    seconds: u64
+    counted: u64
+    /// How far the chip is ahead of the host's clock, because the program has set it.
+    ahead: u64
+    /// Added to the day of the week, where the host counts from Sunday. Programs may count from any day.
+    weekday_shift: u8
+    control: u8
+    /// The line SIO while the chip drives it.
+    output: bool
+    /// Bits of the current transfer so far. The first 8 are the command.
+    moved: u8
+    command: u8
+    /// Up to 7 bytes, the first one in the low bits.
+    bytes: u64
+}
+
+/// Some programs use the clock without the name of its library in the ROM. They have to leave the place of the
+/// port empty, so an empty place is enough.
+fn Clock.new(rom: [u8], named: u8, now: u64) -> Clock {
+    let under: [u8; 6] = [0; 6]
+    under.copy_from(rom[PORT..PORT + 6])
+    let free = under[1] | under[3] | under[5] == 0 && (under[0] | under[2]) < 16 && under[4] < 2
+    // A ROM from another machine may still show its port.
+    if free { under = [0; 6] }
+    Clock {
+        exists: free || named & CLOCK != 0
+        under, data: 0, direction: 0, readable: false, seconds: 0, counted: now, ahead: 0, weekday_shift: 0
+        control: FULL_DAY, output: false, moved: 0, command: 0, bytes: 0
+    }
+}
+
+fn Clock.sync(mut c: Clock, mut s: chip.Sync) {
+    s.u8(mut c.data)
+    s.u8(mut c.direction)
+    s.bool(mut c.readable)
+    s.u64(mut c.seconds)
+    s.u64(mut c.counted)
+    s.u64(mut c.ahead)
+    s.u8(mut c.weekday_shift)
+    s.u8(mut c.control)
+    s.bool(mut c.output)
+    s.u8(mut c.moved)
+    s.u8(mut c.command)
+    s.u64(mut c.bytes)
+}
+
+/// Local time of the host as Unix time. Call it before the start, after loading a state and after a pause: the
+/// time in between passes on the cartridge clock too, and what the program has set it to stays. While the
+/// machine runs, its own time carries the clock on.
+@overflow(wrap)
+pub fn Gba.set_time(mut gba: Gba, unix_seconds_local: u64) {
+    gba.clock.seconds = (unix_seconds_local % CENTURY + CENTURY - YEAR_2000 + gba.clock.ahead % CENTURY) % CENTURY
+    gba.clock.counted = gba.now
+}
+
+@overflow(wrap)
+priv fn Clock.catch_up(mut c: Clock, now: u64) {
+    let passed = (now - c.counted) / SECOND
+    c.seconds = (c.seconds % CENTURY + passed) % CENTURY
+    c.counted += passed * SECOND
+}
+
+/// The chip shows `seconds` from now on.
+@overflow(wrap)
+priv fn Clock.set(mut c: Clock, seconds: u64, now: u64) {
+    c.ahead = (c.ahead % CENTURY + seconds + CENTURY - c.seconds) % CENTURY
+    c.seconds = seconds
+    c.counted = now
+}
+
+/// Nothing when the program never touched the clock, so that the file stays as other emulators write it.
+fn Clock.push(c: Clock, mut out: Vec<u8>) {
+    if c.ahead == 0 && c.weekday_shift == 0 && c.control == FULL_DAY { return }
+    for i in 0..8u64 { out.push((c.ahead >> (8 * i)).to_u8()) }
+    out.push(c.weekday_shift)
+    out.push(c.control)
+}
+
+/// `bytes` is what `push` wrote, or empty.
+@overflow(wrap)
+fn Clock.load(mut c: Clock, bytes: [u8]) {
+    let ahead: u64 = 0
+    let shift: u8 = 0
+    let control = FULL_DAY
+    if bytes.len() == CLOCK_SIZE {
+        ahead = std.bytes.load_u64_le(bytes, 0) % CENTURY
+        shift = bytes[8] % 7
+        control = bytes[9] & CONTROL_BITS
+    }
+    c.seconds = (c.seconds % CENTURY + ahead + CENTURY - c.ahead % CENTURY) % CENTURY
+    c.ahead = ahead
+    c.weekday_shift = shift
+    c.control = control
+}
+
+/// A halfword written to the area of the port. The cartridge has only 16-bit writes.
+fn Gba.write_port(mut gba: Gba, at: u32, value: u32) {
+    if !gba.clock.exists { return }
+    let before = gba.clock.lines()
+    match at & 0x01ff_fffe {
+        0xc4 => gba.clock.data = value.to_u8() & 15
+        0xc6 => gba.clock.direction = value.to_u8() & 15
+        0xc8 => gba.clock.readable = value & 1 != 0
+        _ => return
+    }
+    if gba.clock.move_lines(before, gba.now) { gba.backup.dirty = true }
+    gba.show_port()
+}
+
+/// Puts what the port shows into the ROM. Reads of the cartridge then need no exception, and as the lines only
+/// change by writes, waiting loops may be skipped.
+fn Gba.show_port(mut gba: Gba) {
+    let c = gba.clock
+    if !c.exists { return }
+    let shown = if c.readable { [c.lines() | if c.direction & SIO == 0 && c.output { SIO } else { 0 }, 0, c.direction & 15, 0, 1, 0] } else { c.under }
+    for i in 0..6u64 { gba.rom[PORT + i] = shown[i] }
+}
+
+/// What the program puts on the lines.
+priv fn Clock.lines(c: Clock) -> u8 { c.data & c.direction & 15 }
+
+/// The chip takes a bit when SCK rises and gives one when it falls. True when a register has changed.
+@overflow(wrap)
+priv fn Clock.move_lines(mut c: Clock, before: u8, now: u64) -> bool {
+    let lines = c.lines()
+    if lines & CS == 0 || before & CS == 0 {
+        c.moved = 0
+        c.output = false
+        return false
+    }
+    let reads = c.moved >= 8 && c.command & 0x80 != 0
+    if before & SCK != 0 && lines & SCK == 0 {
+        if reads { c.output = (c.bytes >> (c.moved - 8).to_u64()) & 1 != 0 }
+        return false
+    }
+    if before & SCK != 0 || lines & SCK == 0 { return false }
+    // Behind the last byte nothing changes any more.
+    if c.moved >= 64 { return false }
+    let bit = if lines & SIO != 0 { 1u64 } else { 0 }
+    if c.moved < 8 {
+        c.command = (c.command >> 1) | (bit << 7).to_u8()
+    } else if !reads {
+        c.bytes |= bit << (c.moved - 8).to_u64()
+    }
+    c.moved += 1
+    if c.moved == 8 { return c.begin(now) }
+    !reads && c.finish(now)
+}
+
+/// The command is complete. True when a register has changed.
+@overflow(wrap)
+priv fn Clock.begin(mut c: Clock, now: u64) -> bool {
+    c.catch_up(now)
+    c.bytes = 0
+    let number = (c.command >> 4) & 7
+    if c.command & 15 != 6 {
+        c.moved = 64
+    } else if number == RESET {
+        c.control = 0
+        c.set(0, now)
+        // It was a Saturday, which now has the number 0.
+        c.weekday_shift = 1
+        return true
+    } else if c.command & 0x80 != 0 {
+        c.bytes = match number {
+            CONTROL => c.control.to_u64()
+            DATE_AND_TIME => c.date() | (c.time() << 32)
+            TIME => c.time()
+            // Alarms and other registers that this chip does not have
+            _ => std.u64.MAX
+        }
+    }
+    false
+}
+
+/// The next bit of a write has come. A write that stops early or holds no valid date changes nothing.
+@overflow(wrap)
+priv fn Clock.finish(mut c: Clock, now: u64) -> bool {
+    match ((c.command >> 4) & 7, c.moved) {
+        (CONTROL, 16) => c.control = c.bytes.to_u8() & CONTROL_BITS
+        (TIME, 32) => {
+            let time = c.read_time(c.bytes)
+            if time >= DAY { return false }
+            c.set(c.seconds / DAY * DAY + time, now)
+        }
+        (DATE_AND_TIME, 64) => {
+            let time = c.read_time(c.bytes >> 32)
+            let year = decimal(c.bytes & 0xff)
+            let month = decimal((c.bytes >> 8) & 0x1f)
+            let day = decimal((c.bytes >> 16) & 0x3f)
+            if time >= DAY || year > 99 || month < 1 || month > 12 || day < 1 || day > month_days(year, month) { return false }
+            let days = year * 365 + (year + 3) / 4 + day - 1
+            for before in 1..month { days += month_days(year, before) }
+            c.set(days * DAY + time, now)
+            c.weekday_shift = (((c.bytes >> 24) & 7) + 7 - (days + 6) % 7).to_u8() % 7
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Year, month, day and day of the week, the first one in the low bits.
+@overflow(wrap)
+priv fn Clock.date(c: Clock) -> u64 {
+    let days = c.seconds / DAY
+    let year: u64 = 0
+    let month: u64 = 1
+    let rest = days
+    while rest >= 365 + (if year % 4 == 0 { 1 } else { 0 }) {
+        rest -= 365 + if year % 4 == 0 { 1 } else { 0 }
+        year += 1
+    }
+    while rest >= month_days(year, month) {
+        rest -= month_days(year, month)
+        month += 1
+    }
+    let weekday = (days + 6 + c.weekday_shift.to_u64()) % 7
+    digits(year) | (digits(month) << 8) | (digits(rest + 1) << 16) | (weekday << 24)
+}
+
+/// Hour, minute and second. Bit 7 of the hour marks the afternoon, also when the hours count up to 23.
+@overflow(wrap)
+priv fn Clock.time(c: Clock) -> u64 {
+    let hour = c.seconds % DAY / 3600
+    let shown = digits(if c.control & FULL_DAY != 0 { hour } else { hour % 12 }) | if hour >= 12 { 0x80 } else { 0 }
+    shown | (digits(c.seconds / 60 % 60) << 8) | (digits(c.seconds % 60) << 16)
+}
+
+/// Seconds of the day, or a larger number when the digits are no time.
+@overflow(wrap)
+priv fn Clock.read_time(c: Clock, bytes: u64) -> u64 {
+    let hour = decimal(bytes & 0x3f)
+    let minute = decimal((bytes >> 8) & 0x7f)
+    let second = decimal((bytes >> 16) & 0x7f)
+    let half = c.control & FULL_DAY == 0
+    if hour >= (if half { 12 } else { 24 }) || minute > 59 || second > 59 { return DAY }
+    if half && bytes & 0x80 != 0 { hour += 12 }
+    hour * 3600 + minute * 60 + second
+}
+
+/// `year` counts from 2000.
+priv fn month_days(year: u64, month: u64) -> u64 {
+    match month {
+        4 | 6 | 9 | 11 => 30
+        2 => if year % 4 == 0 { 29 } else { 28 }
+        _ => 31
+    }
+}
+
+/// Two decimal digits in 4 bits each
+priv fn digits(x: u64) -> u64 { (x / 10 << 4) | x % 10 }
+
+/// 1000 when a digit is above 9
+priv fn decimal(x: u64) -> u64 { if x & 15 > 9 || x >> 4 > 9 { 1000 } else { (x >> 4) * 10 + x % 16 } }

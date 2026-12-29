@@ -1,0 +1,435 @@
+namespace gba
+
+/// A cartridge with these library names, whose program is a loop.
+fn cartridge(names: [str]) -> Gba fails { BadSize } {
+    let rom: Vec<u8> = Vec.with_capacity(0x400)
+    rom.push_u32_le(0xeaff_fffe)
+    rom.resize_u8(0x400, 0)
+    for i in 0..names.len() {
+        for j in 0..names[i].len() { rom[0x200 + 16 * i + j] = names[i].byte(j) }
+    }
+    Gba.new(move rom)?
+}
+
+const FLASH_64: [str; 1] = ["FLASH512_V131"]
+const FLASH_128: [str; 1] = ["FLASH1M_V103"]
+
+fn flash_command(mut machine: Gba, command: u32) {
+    machine.store8(0x0e00_5555, 0xaa)
+    machine.store8(0x0e00_2aaa, 0x55)
+    machine.store8(0x0e00_5555, command)
+}
+
+fn program(mut machine: Gba, at: u32, value: u32) {
+    flash_command(mut machine, 0xa0)
+    machine.store8(at, value)
+}
+
+/// Starts DMA 3 for `count` halfwords.
+fn start_bits(mut machine: Gba, from: u32, to: u32, count: u64) {
+    machine.store16(0x0400_00de, 0, HALF)
+    machine.store32(0x0400_00d4, from, WORD)
+    machine.store32(0x0400_00d8, to, WORD)
+    machine.store32(0x0400_00dc, 0x8000_0000 | count.to_u32(), WORD)
+}
+
+/// Puts the bits into the work RAM: `head` with `size` bits, then a block if `value` is one, then a 0.
+fn put_bits(mut machine: Gba, head: u32, size: u32, value: Option<u64>) -> u64 {
+    let bits: Vec<u32> = []
+    for i in 0..size { bits.push((head >> (size - 1 - i)) & 1) }
+    match value {
+        .Some(block) => for i in 0..64u64 { bits.push(((block >> (63 - i)) & 1).to_u32()) }
+        .None => {}
+    }
+    bits.push(0)
+    // Only bit 0 counts.
+    for i in 0..bits.len() { machine.store16(0x0200_1000 + 2 * i.to_u32(), bits[i] | 0xfffe, HALF) }
+    bits.len()
+}
+
+fn write_block(mut machine: Gba, eeprom: u32, address_bits: u32, block: u32, value: u64) {
+    let count = put_bits(mut machine, (2 << address_bits) | block, address_bits + 2, .Some(value))
+    start_bits(mut machine, 0x0200_1000, eeprom, count)
+    finish_transfers(mut machine)
+}
+
+fn read_block(mut machine: Gba, eeprom: u32, address_bits: u32, block: u32) -> u64 {
+    let count = put_bits(mut machine, (3 << address_bits) | block, address_bits + 2, .None)
+    start_bits(mut machine, 0x0200_1000, eeprom, count)
+    finish_transfers(mut machine)
+    start_bits(mut machine, eeprom, 0x0200_2000, 68)
+    finish_transfers(mut machine)
+    let value: u64 = 0
+    for i in 4..68u32 { value = (value << 1) | (machine.load16(0x0200_2000 + 2 * i, HALF) & 1).to_u64() }
+    value
+}
+
+test "the name of SRAM or EEPROM alone decides, whatever the program writes" {
+    // Names, memory, size
+    let cases: [([str; 3], Memory, u64); 7] = [
+        (["SRAM_V113", "", ""], .Sram, 0x8000), (["SRAM_F_V103", "", ""], .Sram, 0x8000), (["EEPROM_V124", "", ""], .Eeprom, 0)
+        (["FLASH_V126", "", ""], .Unknown, 0), (["", "", ""], .Unknown, 0)
+        (["SRAM_V113", "EEPROM_V124", ""], .Unknown, 0), (["SRAM", " SRAM_V", "EEPROM"], .Unknown, 0)
+    ]
+    for case in cases {
+        let machine = cartridge(case.0)?
+        assert machine.backup.memory == case.1 && machine.backup.data.len() == case.2
+        assert !machine.backup.dirty && machine.load8(0x0e00_0000) == 0xff
+        if case.1 == .Unknown { continue }
+        machine.store8(0x0e00_1234, 0x12)
+        let _ = read_block(mut machine, 0x0d00_0000, 6, 0)
+        flash_command(mut machine, 0x90)
+        assert machine.backup.memory == case.1
+    }
+}
+
+test "without a single name the first use decides among the memories that are possible" {
+    let nothing: [str; 2] = ["", ""]
+    for names in [nothing.clone(), ["SRAM_V113", "FLASH512_V131"], ["SRAM_V113", "EEPROM_V124"]] {
+        let machine = cartridge(names)?
+        machine.store8(0x0e00_0000, 0x12)
+        assert machine.backup.memory == .Sram && machine.load8(0x0e00_0000) == 0x12 && machine.backup.dirty
+    }
+    for names in [nothing.clone(), ["SRAM_V113", "FLASH512_V131"], ["EEPROM_V124", "FLASH_V126"]] {
+        let machine = cartridge(names)?
+        flash_command(mut machine, 0x90)
+        assert machine.backup.memory == .Flash && machine.load8(0x0e00_0000) == 0x32 && !machine.backup.dirty
+    }
+    for names in [nothing.clone(), ["SRAM_V113", "EEPROM_V124"], ["EEPROM_V124", "FLASH_V126"]] {
+        let machine = cartridge(names)?
+        // Nothing answers yet, as in a cartridge without a memory.
+        assert machine.load16(0x0d00_0020, HALF) == 0x10
+        assert read_block(mut machine, 0x0d00_0000, 14, 3) == std.u64.MAX
+        assert machine.backup.memory == .Eeprom && machine.backup.data.len() == 0x2000 && !machine.backup.dirty
+    }
+    // The first half of a Flash command may have been data.
+    let machine = cartridge(nothing)?
+    machine.store8(0x0e00_5555, 0xaa)
+    machine.store8(0x0e00_5556, 0x55)
+    assert machine.backup.memory == .Sram && machine.load8(0x0e00_5555) == 0xaa && machine.load8(0x0e00_5556) == 0x55
+    // Neither memory that is named takes this.
+    let other = cartridge(["EEPROM_V124", "FLASH_V126"])?
+    other.store8(0x0e00_0000, 0x12)
+    assert other.backup.memory == .Unknown && other.load8(0x0e00_0000) == 0xff
+}
+
+test "a program with the name of Flash may write plain bytes, and still turn to Flash" {
+    let cases: [([str; 2], u64); 3] = [(["FLASH_V126", ""], 0x1_0000), (["FLASH512_V131", ""], 0x1_0000), (["FLASH_V126", "FLASH1M_V103"], 0x2_0000)]
+    for case in cases {
+        let direct = cartridge(case.0)?
+        flash_command(mut direct, 0x90)
+        assert direct.backup.memory == .Flash && direct.backup.data.len() == case.1
+        let machine = cartridge(case.0)?
+        machine.store8(0x0e00_0000, 0xf0)
+        assert machine.backup.memory == .Sram && machine.backup.data.len() == 0x8000 && machine.load8(0x0e00_0000) == 0xf0
+        // The two writes that open a command do not count unless nothing comes in between.
+        machine.store8(0x0e00_5555, 0xaa)
+        machine.store8(0x0e00_0010, 1)
+        machine.store8(0x0e00_2aaa, 0x55)
+        assert machine.backup.memory == .Sram && machine.load8(0x0e00_2aaa) == 0x55 && machine.load8(0x0e00_5555) == 0xaa
+        program(mut machine, 0x0e00_9000, 7)
+        assert machine.backup.memory == .Flash && machine.backup.data.len() == case.1
+        assert machine.load8(0x0e00_9000) == 7 && machine.load8(0x0e00_0010) == 1
+    }
+    // Without the name of Flash, battery memory with a saved game is never given up.
+    for names in [["SRAM_V113"], [""]] {
+        let machine = cartridge(names)?
+        machine.store8(0x0e00_0000, 1)
+        flash_command(mut machine, 0x90)
+        assert machine.backup.memory == .Sram && machine.load8(0x0e00_0000) == 1
+    }
+}
+
+test "battery memory answers with one byte on all lines and repeats" {
+    let machine = cartridge(["SRAM_V113"])?
+    machine.store8(0x0e00_0011, 0x5a)
+    assert machine.load8(0x0e00_0011) == 0x5a && machine.load8(0x0f00_8011) == 0x5a
+    assert machine.load32(0x0e00_0011, WORD) == 0x5a5a_5a5a
+    // A wider store writes the byte that belongs to the address.
+    machine.store16(0x0e00_0021, 0x1234, HALF)
+    assert machine.load8(0x0e00_0021) == 0x12 && machine.load8(0x0e00_0020) == 0xff
+}
+
+test "Flash names its chip, takes bytes and erases sectors or everything" {
+    for names in [FLASH_64, FLASH_128] {
+        let machine = cartridge(names)?
+        flash_command(mut machine, 0x90)
+        let id = (machine.load8(0x0e00_0001) << 8) | machine.load8(0x0e00_0000)
+        assert id == if names == FLASH_64 { 0x1b32 } else { 0x1362 }
+        assert machine.load8(0x0e00_0002) == 0xff
+        flash_command(mut machine, 0xf0)
+        assert machine.load8(0x0e00_0000) == 0xff && !machine.backup.dirty
+        for at in [0x0e00_0fffu32, 0x0e00_1000, 0x0e00_1fff, 0x0e00_2000, 0x0e00_ffff] { program(mut machine, at, at & 0x7f) }
+        assert machine.backup.dirty && machine.load8(0x0e00_0fff) == 0x7f && machine.load8(0x0e00_2000) == 0
+        // A program command is good for one byte.
+        machine.store8(0x0e00_0000, 0x12)
+        assert machine.load8(0x0e00_0000) == 0xff
+        flash_command(mut machine, 0x80)
+        machine.store8(0x0e00_5555, 0xaa)
+        machine.store8(0x0e00_2aaa, 0x55)
+        machine.store8(0x0e00_1000, 0x30)
+        assert machine.load8(0x0e00_0fff) == 0x7f && machine.load8(0x0e00_2000) == 0
+        assert machine.load8(0x0e00_1000) == 0xff && machine.load8(0x0e00_1fff) == 0xff
+        flash_command(mut machine, 0x80)
+        flash_command(mut machine, 0x10)
+        for byte in machine.backup.data { assert byte == 0xff }
+    }
+}
+
+test "the two halves of a 128 KB Flash are apart" {
+    let machine = cartridge(FLASH_128)?
+    program(mut machine, 0x0e00_0123, 0)
+    flash_command(mut machine, 0xb0)
+    machine.store8(0x0e00_0000, 1)
+    assert machine.load8(0x0e00_0123) == 0xff
+    program(mut machine, 0x0e00_0123, 1)
+    assert machine.backup.data[0x123] == 0 && machine.backup.data[0x1_0123] == 1
+    // Only the sector in the selected half
+    flash_command(mut machine, 0x80)
+    machine.store8(0x0e00_5555, 0xaa)
+    machine.store8(0x0e00_2aaa, 0x55)
+    machine.store8(0x0e00_0000, 0x30)
+    assert machine.backup.data[0x123] == 0 && machine.backup.data[0x1_0123] == 0xff
+    // The small chip has no such command.
+    let small = cartridge(FLASH_64)?
+    flash_command(mut small, 0xb0)
+    small.store8(0x0e00_0000, 1)
+    program(mut small, 0x0e00_0123, 7)
+    assert small.backup.data[0x123] == 7
+}
+
+test "a Flash command with a wrong or missing step changes nothing, and the next one works" {
+    let erase_all: [(u32, u32); 6] = [(0x5555, 0xaa), (0x2aaa, 0x55), (0x5555, 0x80), (0x5555, 0xaa), (0x2aaa, 0x55), (0x5555, 0x10)]
+    let erase_sector: [(u32, u32); 6] = [(0x5555, 0xaa), (0x2aaa, 0x55), (0x5555, 0x80), (0x5555, 0xaa), (0x2aaa, 0x55), (0x0000, 0x30)]
+    for steps in [erase_all, erase_sector] {
+        for wrong in 0..6u64 {
+            for way in 0..4u64 {
+                // Any address will do for the sector.
+                if wrong == 5 && way == 1 && steps[5].1 == 0x30 { continue }
+                let machine = cartridge(FLASH_64)?
+                program(mut machine, 0x0e00_0123, 0x42)
+                machine.backup.dirty = false
+                for i in 0..6u64 {
+                    let step = steps[i]
+                    if i != wrong {
+                        machine.store8(0x0e00_0000 + step.0, step.1)
+                    } else if way == 1 {
+                        machine.store8(0x0e00_0000 + step.0 + 1, step.1)
+                    } else if way == 2 {
+                        machine.store8(0x0e00_0000 + step.0, step.1 ^ 1)
+                    } else if way == 3 {
+                        break
+                    }
+                }
+                assert machine.load8(0x0e00_0123) == 0x42 && !machine.backup.dirty
+                program(mut machine, 0x0e00_0124, 0x43)
+                assert machine.load8(0x0e00_0123) == 0x42 && machine.load8(0x0e00_0124) == 0x43
+            }
+        }
+    }
+}
+
+test "an EEPROM gets its size from the length of the first request" {
+    for case in [(6u32, 0x200u64, 63u32), (14, 0x2000, 1023)] {
+        let machine = cartridge(["EEPROM_V124"])?
+        write_block(mut machine, 0x0d00_0000, case.0, case.2, 0x0123_4567_89ab_cdef)
+        write_block(mut machine, 0x0dff_ff00, case.0, 1, 0xfedc_ba98_7654_3210)
+        assert machine.backup.data.len() == case.1 && machine.backup.dirty
+        // The first bit is the highest one of the first byte.
+        assert machine.backup.data[case.1 - 8] == 0x01 && machine.backup.data[case.1 - 1] == 0xef && machine.backup.data[8] == 0xfe
+        assert read_block(mut machine, 0x0d00_0000, case.0, case.2) == 0x0123_4567_89ab_cdef
+        assert read_block(mut machine, 0x0d00_0000, case.0, 1) == 0xfedc_ba98_7654_3210
+        assert read_block(mut machine, 0x0d00_0000, case.0, 0) == std.u64.MAX
+        // Ready
+        assert machine.load16(0x0d00_0000, HALF) & 1 == 1 && machine.load16(0x0dff_ff00, HALF) & 1 == 1
+    }
+    // The upper 4 of 14 bits have no meaning.
+    let machine = cartridge(["EEPROM_V124"])?
+    write_block(mut machine, 0x0d00_0000, 14, 0x3c05, 5)
+    assert read_block(mut machine, 0x0d00_0000, 14, 5) == 5
+}
+
+test "an EEPROM next to 32 MB of program answers in the last 256 bytes only" {
+    let rom: Vec<u8> = Vec.filled(0x200_0000, 0)
+    for i in 0..8u64 { rom[0x200 + i] = b"EEPROM_V"[i] }
+    rom[0x100_0000] = 0x77
+    let machine = Gba.new(move rom)?
+    write_block(mut machine, 0x0dff_ff00, 14, 9, 0x1122_3344_5566_7788)
+    assert machine.load16(0x0dff_ff00, HALF) & 1 == 1
+    assert read_block(mut machine, 0x0dff_ff00, 14, 9) == 0x1122_3344_5566_7788
+    assert machine.load8(0x0d00_0000) == 0x77
+    // Here it is a plain copy.
+    start_bits(mut machine, 0x0d00_0000, 0x0200_0000, 17)
+    finish_transfers(mut machine)
+    assert machine.load16(0x0200_0000, HALF) == 0x77
+}
+
+test "a request to the EEPROM that is wrong or incomplete changes nothing" {
+    let machine = cartridge(["EEPROM_V124"])?
+    write_block(mut machine, 0x0d00_0000, 6, 5, 0x42)
+    machine.backup.dirty = false
+    let before = machine.backup.data.clone()
+    // The start of a read in front of a block, and the reverse
+    let count = put_bits(mut machine, 0xc5, 8, .Some(7))
+    start_bits(mut machine, 0x0200_1000, 0x0d00_0000, count)
+    finish_transfers(mut machine)
+    count = put_bits(mut machine, 0x85, 8, .None)
+    start_bits(mut machine, 0x0200_1000, 0x0d00_0000, count)
+    finish_transfers(mut machine)
+    // Other lengths
+    let _ = put_bits(mut machine, 0x85, 8, .Some(7))
+    for length in [1u64, 8, 10, 65, 72, 74, 80, 82, 200] {
+        start_bits(mut machine, 0x0200_1000, 0x0d00_0000, length)
+        finish_transfers(mut machine)
+    }
+    // Cut off after 40 bits, followed by a request as long as the rest
+    start_bits(mut machine, 0x0200_1000, 0x0d00_0000, 73)
+    machine.now += 2
+    while machine.dma.channels[3].left > 33 { assert machine.run_dma() }
+    machine.store16(0x0400_00de, 0, HALF)
+    start_bits(mut machine, 0x0200_1000, 0x0d00_0000, 33)
+    finish_transfers(mut machine)
+    // Words, and stores of the CPU
+    machine.store32(0x0400_00dc, 0x8400_0049, WORD)
+    finish_transfers(mut machine)
+    for i in 0..73u32 {
+        let bit = machine.load16(0x0200_1000 + 2 * i, HALF)
+        machine.store16(0x0d00_0000 + 2 * i, bit, HALF)
+    }
+    assert machine.backup.data == before && !machine.backup.dirty
+    assert read_block(mut machine, 0x0d00_0000, 6, 5) == 0x42
+}
+
+test "a transfer to the EEPROM survives another channel in between" {
+    let machine = cartridge(["EEPROM_V124"])?
+    let count = put_bits(mut machine, 0x85, 8, .Some(0x1234_5678_9abc_def0))
+    // DMA 0 waits for the HBlank, in the middle of the request.
+    machine.store32(0x0400_00b0, 0x0200_3000, WORD)
+    machine.store32(0x0400_00b4, 0x0200_3100, WORD)
+    machine.store32(0x0400_00b8, 0xa200_0004, WORD)
+    while machine.io[VCOUNT] != 20 || machine.video.due - machine.video.line_at != HBLANK || machine.now + 300 < machine.video.due { machine.step() }
+    start_bits(mut machine, 0x0200_1000, 0x0d00_0000, count)
+    let broken = false
+    while machine.dma.waiting & 8 != 0 {
+        machine.settle()
+        if !machine.run_dma() { machine.now += 1 }
+        let left = machine.dma.channels[3].left.to_u64()
+        if machine.dma.running == 0 && left > 0 && left < count { broken = true }
+    }
+    assert broken && read_block(mut machine, 0x0d00_0000, 6, 5) == 0x1234_5678_9abc_def0
+}
+
+test "a saved game comes back from its file, and a file of another size is refused without harm" {
+    // Names and the sizes that fit
+    let cases: [([str; 2], [bool; 5]); 7] = [
+        (["SRAM_V113", ""], [false, false, true, false, false]), (["FLASH_V126", ""], [false, false, true, true, false])
+        (["FLASH1M_V103", ""], [false, false, true, false, true]), (["EEPROM_V124", ""], [true, true, false, false, false])
+        (["", ""], [true, true, true, true, true]), (["SRAM_V113", "EEPROM_V124"], [true, true, true, false, false])
+        (["SRAM_V113", "FLASH1M_V103"], [false, false, true, false, true])
+    ]
+    for case in cases {
+        for i in 0..5u64 {
+            let size = [0x200u64, 0x2000, 0x8000, 0x1_0000, 0x2_0000][i]
+            let file: Vec<u8> = Vec.filled(size, 0)
+            for j in 0..size { file[j] = (j * 31 + (j >> 8)).to_u8() }
+            let machine = cartridge(case.0)?
+            let before = machine.backup.data.clone()
+            assert machine.load_data(file) == case.1[i]
+            let out: Vec<u8> = [1]
+            machine.save_data(mut out)
+            assert out.eq(if case.1[i] { file } else { before })
+            assert !machine.backup.dirty
+        }
+        let machine = cartridge(case.0)?
+        for size in [0u64, 1, 0x1ff, 0x201, 0x7fff, 0x8001, 0x1_0001, 0x4_0000] {
+            let file: Vec<u8> = Vec.filled(size, 0)
+            assert !machine.load_data(file)
+        }
+    }
+}
+
+test "the size of an EEPROM file does not hinder a program with other requests" {
+    // Some emulators always write 8 KB.
+    let machine = cartridge(["EEPROM_V124"])?
+    let file: Vec<u8> = Vec.filled(0x2000, 0)
+    for i in 0..0x200u64 { file[i] = i.to_u8() }
+    assert machine.load_data(file)
+    assert read_block(mut machine, 0x0d00_0000, 6, 1) == 0x0809_0a0b_0c0d_0e0f
+    let out: Vec<u8> = []
+    machine.save_data(mut out)
+    assert out.eq(file)
+    // The small file stays at the start of a larger memory.
+    let other = cartridge(["EEPROM_V124"])?
+    assert other.load_data(file[..0x200])
+    write_block(mut other, 0x0d00_0000, 14, 100, 5)
+    assert read_block(mut other, 0x0d00_0000, 14, 1) == 0x0809_0a0b_0c0d_0e0f && other.backup.data.len() == 0x2000
+    // The program has shown its size now.
+    assert !other.load_data(file[..0x200]) && other.load_data(file)
+}
+
+test "only a change of the memory makes the save dirty" {
+    let machine = cartridge(["SRAM_V113"])?
+    machine.store8(0x0e00_0000, 0xff)
+    assert !machine.backup.dirty
+    machine.store8(0x0e00_0000, 1)
+    assert machine.backup.dirty
+    machine.backup.dirty = false
+    machine.store8(0x0e00_0000, 1)
+    assert !machine.backup.dirty
+}
+
+test "a state from the middle of a command goes on in another machine and brings its memory along" {
+    let machine = cartridge(FLASH_128)?
+    program(mut machine, 0x0e00_0010, 1)
+    machine.store8(0x0e00_5555, 0xaa)
+    machine.store8(0x0e00_2aaa, 0x55)
+    let middle = saved(mut machine)
+    machine.store8(0x0e00_5555, 0xa0)
+    let end = saved(mut machine)
+    machine.store8(0x0e00_0020, 2)
+    let other = cartridge(FLASH_128)?
+    other.store8(0x0e00_5555, 0xaa)
+    let r = chip.Sync.reader(move end)
+    other.sync(mut r)
+    other.store8(0x0e00_0020, 3)
+    assert other.backup.data[0x10] == 1 && other.backup.data[0x20] == 3
+    // What was saved in the game after the state is gone, and the file has to follow.
+    machine.backup.dirty = false
+    let back = chip.Sync.reader(move middle)
+    machine.sync(mut back)
+    assert machine.backup.dirty && machine.backup.data[0x10] == 1 && machine.backup.data[0x20] == 0xff
+    // A state without a memory asks for no file, so an existing one is not replaced by an empty one.
+    let blank = cartridge([""])?
+    let start = saved(mut blank)
+    blank.store8(0x0e00_0000, 1)
+    let first = chip.Sync.reader(move start)
+    blank.sync(mut first)
+    assert !blank.backup.dirty && blank.backup.memory == .Unknown && blank.load8(0x0e00_0000) == 0xff
+}
+
+test "a Classic NES cartridge repeats through its whole area, others do not" {
+    for case in [(0x46u8, 0x10_0000u64, true), (0x41, 0x10_0000, false), (0x46, 0x20_0000, false)] {
+        let rom: Vec<u8> = Vec.filled(case.1, 0)
+        rom[0xac] = case.0
+        for i in 0..8u64 { rom[0x200 + i] = b"EEPROM_V"[i] }
+        // MOV R0, 5 and a loop
+        std.bytes.store_u32_le_slice(mut rom, 0x8_0000, 0xe3a0_0005)
+        std.bytes.store_u32_le_slice(mut rom, 0x8_0004, 0xeaff_fffe)
+        let machine = Gba.new(move rom)?
+        for at in [0x0828_0000u32, 0x0a38_0000, 0x0cf8_0000] {
+            assert (machine.load32(at, WORD) == 0xe3a0_0005) == case.2
+            assert (machine.load16(at + 2, HALF) == 0xe3a0) == case.2
+            start_bits(mut machine, at, 0x0200_0000, 4)
+            finish_transfers(mut machine)
+            assert (machine.load32(0x0200_0000, WORD) == 0xe3a0_0005) == case.2
+        }
+        if case.2 {
+            go(mut machine, 0x0978_0000, false)
+            finish(mut machine)
+            assert machine.cpu.r[0] == 5
+        }
+        // The EEPROM has its own area, and writes to the other one show that there is nothing.
+        machine.store8(0x0e00_0000, 0)
+        assert machine.load16(0x0d08_0000, HALF) == 1 && machine.load8(0x0e00_0000) == 0xff
+    }
+}

@@ -150,16 +150,18 @@ fn Gba.run_dma(mut gba: Gba) -> bool {
     let to_step = if sound { 0 } else { address_step(control >> 5, size) }
     let first = gba.dma.running.to_u64() != channel
     gba.dma.running = channel.to_u8()
+    // Only DMA 3 can talk to an EEPROM, bit by bit.
+    let serial = channel == 3 && !wide && (gba.has_eeprom_at(from, false) || gba.has_eeprom_at(to, true))
     let units: u32 = 0
     let limit = std.num.min(gba.due, gba.dma.due(channel))
     if first {
         gba.idle(1)
         if sound && gba.fill_queue(channel, from, from_step, limit) { units = 4 }
-    } else {
+    } else if !serial {
         units = gba.copy_plain(from, to, from_step, to_step, gba.dma.channels[channel].left, wide, limit)
     }
     if units == 0 {
-        gba.move_unit(from, to, wide, first)
+        gba.move_unit(from, to, wide, first, serial)
         units = 1
     }
     // What was written may have been the register that stops this channel.
@@ -174,13 +176,14 @@ fn Gba.run_dma(mut gba: Gba) -> bool {
 }
 
 @overflow(wrap)
-priv fn Gba.move_unit(mut gba: Gba, from: u32, to: u32, wide: bool, first: bool) {
+priv fn Gba.move_unit(mut gba: Gba, from: u32, to: u32, wide: bool, first: bool, serial: bool) {
     let width = if wide { WORD } else { HALF }
     let kind = width | HALF_NEXT
     // DMA cannot read the BIOS.
     if from >= 0x0200_0000 {
         let load = if first || starts_block(from) { width } else { kind }
         gba.dma.bus = if wide { gba.load32(from, load) } else { gba.load16(from, load) * 0x10001 }
+        if serial { gba.shift_eeprom(gba.has_eeprom_at(to, true)) }
     } else {
         gba.idle(1)
     }

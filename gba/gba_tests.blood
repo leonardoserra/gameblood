@@ -46,13 +46,58 @@ fn random_rom(size: u64, mut state: u64) -> Vec<u8> {
     rom
 }
 
+/// `random_rom` with the names of memories and an empty place for the port, in changing combinations.
+fn random_cartridge(seed: u64, mut state: u64) -> Vec<u8> {
+    let rom = random_rom(0x1000, mut state)
+    let names: [str; 6] = ["", "SRAM_V", "EEPROM_V", "FLASH_V", "FLASH1M_V", "EEPROM_V"]
+    let name = names[seed % 6].clone()
+    for i in 0..name.len() { rom[0x800 + i] = name.byte(i) }
+    if seed % 4 != 0 { for i in 0..6u64 { rom[PORT + i] = 0 } }
+    rom
+}
+
+/// Talks to what the cartridge may hold besides the ROM, mostly in the right order.
+fn poke_cartridge(mut machine: Gba, mut state: u64) {
+    let pick = random(mut state)
+    let value = (pick >> 32).to_u32()
+    match pick % 4 {
+        0 => {
+            flash_command(mut machine, [0x90u32, 0xf0, 0x80, 0xa0, 0xb0, 0x10, value][(pick >> 8) % 7])
+            if pick >> 16 & 1 != 0 { machine.store8(0x0e00_0000 | (value & 0xffff), [value >> 16, 1, 0x30][(pick >> 17) % 3]) }
+            if pick >> 20 & 3 == 0 { machine.store8(0x0e00_0000, 1) }
+            if pick >> 22 & 1 == 0 { machine.store8(0x0e00_5555, 0xaa) }
+            if pick >> 23 & 1 == 0 { machine.store8(0x0e00_2aaa, 0x55) }
+        }
+        1 => {
+            let lengths: [u32; 6] = [9, 17, 73, 81, 68, value & 0xff]
+            let bits: u32 = if value & 0x100 == 0 { 0x0001_0001 } else { 1 }
+            machine.store32(0x0200_0000, bits, WORD)
+            machine.store16(0x0400_00de, 0, HALF)
+            machine.store32(0x0400_00d4, if value & 0x200 == 0 { 0x0200_0000 } else { 0x0d00_0000 }, WORD)
+            machine.store32(0x0400_00d8, if value & 0x400 == 0 { 0x0d00_0000 } else { 0x0200_0000 }, WORD)
+            machine.store32(0x0400_00dc, 0x8000_0000 | lengths[(pick >> 8) % 6], WORD)
+        }
+        _ => {
+            machine.store16(0x0800_00c8, 1, HALF)
+            machine.store16(0x0800_00c6, if value & 1 != 0 { 5 } else { 7 }, HALF)
+            // Reset, or date, control or time, reading or writing
+            let command = [0x06u64, 0x26, 0x46, 0x66, 0xa6, 0xc6, 0xe6, 0x26][(pick >> 8) % 8]
+            machine.store16(0x0800_00c4, 1, HALF)
+            machine.store16(0x0800_00c4, 5, HALF)
+            send_bits(mut machine, command | (random(mut state) << 8 & 0x0f0f_0f0f_0f0f_0f00), (value >> 8).to_u64() % 65)
+            if value & 2 != 0 { machine.store16(0x0800_00c4, value >> 24, HALF) }
+            if value & 4 != 0 { machine.store16(0x0800_00c8, 0, HALF) }
+        }
+    }
+}
+
 /// Writes random values to random registers and memories while the program runs, and sends it to random
 /// places, so that everything that exists gets a value of its own.
 fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
     for _ in 0..rounds {
         let pick = random(mut state)
         let value = random_value(mut state)
-        match (pick >> 8) % 16 {
+        match (pick >> 8) % 18 {
             0 | 1 | 2 | 3 | 4 | 5 => {
                 let at = match (pick >> 6) & 3 {
                     0 => 0x0400_0000 | ((pick >> 16) & 0x3ff).to_u32()
@@ -76,6 +121,7 @@ fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
             11 | 12 => go(mut machine, random_address(mut state), pick >> 40 & 1 == 0)
             13 => machine.set_keys(value)
             14 => machine.cpu.r[(pick >> 32) & 15] = value & ~3
+            15 | 16 => poke_cartridge(mut machine, mut state)
             _ => for i in 0..15u64 { machine.cpu.r[i] = random_value(mut state) }
         }
         for _ in 0..(pick >> 48) % 12 { machine.step() }
@@ -87,7 +133,7 @@ test "a loaded state equals the original in every field and stays equal" {
     let copying: u64 = 0
     for seed in 1..300u64 {
         let state = seed * 0x9e37_79b9
-        let rom = random_rom(0x1000, mut state)
+        let rom = random_cartridge(seed, mut state)
         let machine = Gba.new(rom.clone())?
         let copy = Gba.new(move rom)?
         // The copy has a different past, so a field the state leaves out keeps its own value.
@@ -99,6 +145,10 @@ test "a loaded state equals the original in every field and stays equal" {
         machine.sound.psg.sweep_due = machine.sound.psg.now + 9 * seed
         if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
         if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
+        if seed % 4 == 3 {
+            machine.store16(0x0400_0128, 0x1000, HALF)
+            machine.store16(0x0400_0128, 0x1081, HALF)
+        }
         if machine.cpu.halted { asleep += 1 }
         if machine.dma.waiting != 0 { copying += 1 }
         assert machine != copy
@@ -113,6 +163,8 @@ test "a loaded state equals the original in every field and stays equal" {
         copy.frame = machine.frame.clone()
         copy.objects = machine.objects.clone()
         copy.sound.speaker = machine.sound.speaker.clone()
+        // Whatever the state brings has to be saved.
+        machine.backup.dirty = machine.backup.data.len() != 0
         assert machine == copy
         let same = state
         stir(mut machine, mut state, 60)
@@ -137,7 +189,7 @@ test "a truncated state is refused wherever it is cut" {
 test "a damaged state neither traps nor holds up the emulator" {
     for seed in 1..1200u64 {
         let state = seed * 0x9e37_79b9
-        let machine = Gba.new(random_rom(0x1000, mut state))?
+        let machine = Gba.new(random_cartridge(seed, mut state))?
         stir(mut machine, mut state, 60)
         let data = saved(mut machine)
         // Everything before the memories is registers and times.
@@ -158,7 +210,7 @@ test "random programs never trap, in both states, at any address, with random re
     let busy: u64 = 0
     for seed in 1..300u64 {
         let state = seed * 0x9e37_79b9
-        let machine = Gba.new(random_rom([0xc0u64, 0x1000, 0x4_0000][seed % 3], mut state))?
+        let machine = Gba.new(if seed % 4 == 0 { random_cartridge(seed / 4, mut state) } else { random_rom([0xc0u64, 0x1000, 0x4_0000][seed % 3], mut state) })?
         for i in 0..RAM_SIZE / 8 { std.bytes.store_u64_le_slice(mut machine.ram, i * 8, random(mut state)) }
         machine.write_bios()
         for _ in 0..4u64 {
@@ -198,6 +250,8 @@ test "a frame allocates nothing" {
     let state: u64 = 5
     let machine = Gba.new(random_rom(0x1000, mut state))?
     machine.run_frame(true)
+    // The first use of the saved game takes its memory.
+    machine.store8(0x0e00_0000, 0)
     for mode in 0..6u32 {
         let before = std.perf.heap_allocs()
         for _ in 0..10u64 {
@@ -581,4 +635,63 @@ test "keys are low while pressed" {
     let machine = boot([])?
     machine.set_keys(0xffff_fe01)
     assert machine.load16(0x0400_0130, HALF) == 0x01fe
+}
+
+test "HardReset starts the cartridge again and leaves the saved game and the clock alone" {
+    let machine = cartridge(["SRAM_V113", "SIIRTC_V001"])?
+    machine.set_time(1_704_067_198)
+    machine.store8(0x0e00_0000, 5)
+    for at in [0x0200_0000u32, 0x0300_7ffa, 0x0600_0000, 0x0500_0000, 0x0400_0200, 0x0400_0208, 0x0400_0100] { machine.store16(at, 0x1f, HALF) }
+    machine.request(1, machine.now)
+    machine.cpu.r[3] = 7
+    machine.call_bios(0xef26_0000, 0x26)
+    assert machine.cpu.decoded == 0xeaff_fffe && machine.cpu.r[3] == 0 && machine.cpu.r[13] == 0x0300_7f00
+    for at in [0x0200_0000u32, 0x0300_7ffa, 0x0600_0000, 0x0500_0000, 0x0400_0200, 0x0400_0202, 0x0400_0208, 0x0400_0100] { assert machine.load16(at, HALF) == 0 }
+    assert machine.load8(0x0e00_0000) == 5 && read_clock(mut machine, 2, 1).eq([0x23])
+}
+
+test "CustomHalt sleeps like Halt, or like Stop with bit 7 of R2" {
+    for case in [(0u32, false), (0x80, true)] {
+        let machine = boot([0xef27_0000, 0xe3a0_0005, 0xeaff_fffe])?
+        machine.store16(0x0400_0200, 0x1001, HALF)
+        machine.cpu.r[2] = case.0
+        for _ in 0..200u64 { machine.step() }
+        assert machine.cpu.halted && machine.cpu.stopped == case.1 && machine.cpu.r[0] != 5
+        machine.request(0x1000, machine.now)
+        finish(mut machine)
+        assert machine.cpu.r[0] == 5 && machine.cpu.r[2] == case.0
+    }
+}
+
+test "the calls for sound and for other consoles return what is documented" {
+    let machine = boot([])?
+    machine.store16(0x0400_0088, 0xc200, HALF)
+    for case in [(0u32, 0xc000u32), (1, 0xc200), (0x200, 0xc200)] {
+        machine.cpu.r[0] = case.0
+        machine.call_bios(0, 0x19)
+        assert machine.load16(0x0400_0088, HALF) == case.1
+    }
+    // A frequency, key, fine step and the result: half at one octave below, the whole at the key itself
+    machine.store32(0x0200_0004, 0x0100_0000, WORD)
+    for case in [(168u32, 0u32, 0x80_0000u32), (180, 0, 0x100_0000), (156, 0, 0x40_0000), (169, 0, 0x87_9c7c), (168, 128, 0x83_ce3e), (192, 0, 0x200_0000), (0, 0, 512)] {
+        for x in [(0u64, 0x0200_0000u32), (1, case.0), (2, case.1)] { machine.cpu.r[x.0] = x.1 }
+        machine.call_bios(0, 0x1f)
+        assert machine.cpu.r[0] == case.2
+    }
+    machine.call_bios(0, 0x25)
+    assert machine.cpu.r[0] == 1
+    // Every function of the list can be called.
+    let caller = boot([0xef2a_0000, 0xe590_f08c, 0xeaff_fffe])?
+    caller.cpu.r[0] = 0x0200_0000
+    caller.cpu.r[14] = 0x0800_00c8
+    finish(mut caller)
+    for i in 0..36u32 { assert caller.load32(0x0200_0000 + 4 * i, WORD) == 0x1b4 }
+    assert caller.load32(0x0200_0090, WORD) == 0
+    // The driver is not there and leaves everything as it is.
+    for number in [0x1au32, 0x1b, 0x1c, 0x1d, 0x1e, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28, 0x29] {
+        let before = machine.cpu.r
+        let memory = machine.ram.clone()
+        machine.call_bios(0, number)
+        assert machine.cpu.r[..15].eq(before[..15]) && machine.ram == memory
+    }
 }

@@ -89,6 +89,14 @@ fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
         0x0e => gba.set_background_affine()
         0x0f => gba.set_object_affine()
         0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x18 => if !gba.unpack(number) { return gba.repeat_call(op) }
+        0x19 => gba.move_sound_bias()
+        0x1f => gba.key_to_frequency()
+        // MultiBoot fails without a partner.
+        0x25 => gba.cpu.r[0] = 1
+        0x26 => return gba.hard_reset()
+        0x27 => return gba.sleep(gba.cpu.r[2] & 0x80 != 0)
+        0x2a => gba.list_sound_functions()
+        // The sound driver is not there. Its calls return nothing.
         _ => {}
     }
     // The BIOS reads the number of the call from the caller's opcode.
@@ -407,4 +415,45 @@ priv fn Gba.soft_reset(mut gba: Gba) {
     gba.io[IME] = 0
     gba.jump()
     gba.schedule()
+}
+
+/// Clears everything that belongs to the program and starts the cartridge again, without the logo.
+priv fn Gba.hard_reset(mut gba: Gba) {
+    gba.reset_ram(0xff)
+    gba.write_io(0x0400_0202, 0xffff, 0xffff)
+    gba.ram[IWRAM + 0x7ffa] = 0
+    gba.soft_reset()
+}
+
+/// The BIOS moves the level by 2 at a time to avoid a click. The time of a step is an estimate.
+@overflow(wrap)
+priv fn Gba.move_sound_bias(mut gba: Gba) {
+    let old = gba.io[0x088 / 2].to_u32()
+    let level: u32 = if gba.cpu.r[0] == 0 { 0 } else { 0x200 }
+    gba.write_io(0x0400_0088, (old & 0xfc00) | level, 0xffff)
+    gba.idle(magnitude((level - (old & 0x3fe)).to_i32()).to_u64() / 2 * 48)
+}
+
+/// 2 to the power of 31 + i / 12
+priv const HALF_TONES: [u64; 12] = [
+    2147483648, 2275179671, 2410468894, 2553802834, 2705659852, 2866546760,
+    3037000500, 3217589947, 3408917802, 3611622603, 3826380858, 4053909305
+]
+
+/// The frequency of a sound at R0 on the key R1 and R2 / 256 of the way to the next key. Its own frequency
+/// belongs to key 180.
+@overflow(wrap)
+priv fn Gba.key_to_frequency(mut gba: Gba) {
+    let key = (gba.cpu.r[1] & 0xff).to_u64()
+    let low = HALF_TONES[key % 12] << (key / 12) >> 14
+    let high = HALF_TONES[(key + 1) % 12] << ((key + 1) / 12) >> 14
+    let factor = low + (((high - low) * (gba.cpu.r[2] & 0xff).to_u64()) >> 8)
+    gba.cpu.r[0] = ((gba.load32(gba.cpu.r[0] + 4, WORD).to_u64() * factor) >> 32).to_u32()
+    gba.idle(80)
+}
+
+/// 36 pointers to functions of the sound driver. All of them return at once here.
+@overflow(wrap)
+priv fn Gba.list_sound_functions(mut gba: Gba) {
+    for i in 0..36u32 { gba.store32(gba.cpu.r[0] + 4 * i, 0x1b4, WORD) }
 }

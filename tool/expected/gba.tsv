@@ -2,8 +2,8 @@ arm/arm.gba	pass
 bios/bios.gba	pass
 memory/memory.gba	pass
 nes/nes.gba	pass
-save/flash128.gba	fail
-save/flash64.gba	fail
+save/flash128.gba	pass
+save/flash64.gba	pass
 save/none.gba	pass
 save/sram.gba	pass
 thumb/thumb.gba	pass
