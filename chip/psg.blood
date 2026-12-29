@@ -27,7 +27,7 @@ priv const UNREADABLE: [u8; 23] = [
 priv const DUTY: [u8; 4] = [0x80, 0x81, 0xe1, 0x7e]
 /// Sample value of one unit at the mixer. Four channels swing over 4 * 30 * 8 units. That could fill the
 /// range of a sample, but behind the capacitors a sudden change of the average comes on top.
-priv const GAIN: i32 = 48
+const GAIN: i32 = 36
 /// NR32: silent, whole, half, a quarter.
 priv const WAVE_SHIFT: [u8; 4] = [4, 0, 1, 2]
 
@@ -60,8 +60,7 @@ pub struct Channel {
     /// The volume was at its limit when `fading` began. It stays there until the next trigger.
     pub limit: bool
     pub settled: bool
-    /// Loudness at the two outputs, 0 to 8. A converter that is switched off keeps its level, which the
-    /// speaker lets fade, so nothing moves its outputs before it is switched on again.
+    /// Loudness at the two outputs, 0 to 8.
     pub left: u8
     pub right: u8
 }
@@ -101,12 +100,17 @@ pub struct Psg {
     pub sweep_due: u64
 }
 
+priv fn Channel.silent(length: u16) -> Channel {
+    Channel {
+        due: 0, stepped_at: NEVER, triggered_at: 0, frequency: 0, length, step: 0, output: 0
+        volume: 0, fade_left: 0, fading: false, limit: false, settled: false, left: 0, right: 0
+    }
+}
+
 pub fn Psg.new(wiring: Wiring, now: u64) -> Psg {
     Psg {
         wiring, now, registers: [0u8; 23], on: 0
-        channels: [Channel {
-            due: 0, stepped_at: NEVER, triggered_at: 0, frequency: 0, length: 0, step: 0, output: 0, volume: 0, fade_left: 0, fading: false, limit: false, settled: false, left: 0, right: 0
-        }; 4]
+        channels: [Channel.silent(0); 4]
         wave: [0u8; 16], noise: 0, noise_divider: 0, divided_at: NEVER, divide_late: 0, powered_at: now
         clock_high: false, sequence: 0, uncounted: 0
         sweep_frequency: 0, sweep_left: 0, sweep_on: false, sweep_down: false, sweep_due: NEVER
@@ -197,10 +201,12 @@ priv fn Psg.play(mut p: Psg, until: u64, mut speaker: Speaker) {
     p.now = until
 }
 
-/// The converters turn 0 into their highest level and 15 into their lowest.
+/// The converters turn 0 into their highest level and 15 into their lowest. One that is switched off
+/// keeps its level, which the speaker lets fade.
 @inline
 @overflow(wrap)
 priv fn Psg.tell(p: Psg, i: u64, at: u64, mut speaker: Speaker) {
+    if !p.converter_on(i) { return }
     let level = (15 - 2 * p.digital(i).to_i32()) * GAIN
     speaker.set_level(i, at, level * p.channels[i].left.to_i32(), level * p.channels[i].right.to_i32())
 }
@@ -225,7 +231,7 @@ pub fn Psg.digital(p: Psg, i: u64) -> u8 {
 @inline
 @overflow(wrap)
 priv fn Channel.period(c: Channel, i: u64) -> u64 {
-    let period: u64 = 2048 - c.frequency.to_u64()
+    let period: u64 = 2048 - (c.frequency & 0x7ff).to_u64()
     if i == WAVE { period } else { period * 2 }
 }
 
@@ -475,7 +481,6 @@ priv fn Psg.switch_converter(mut p: Psg, i: u64) {
 /// NR51 picks the outputs, NR50 their loudness.
 @overflow(wrap)
 priv fn Psg.connect(mut p: Psg, i: u64) {
-    if !p.converter_on(i) { return }
     let sides = p.registers[NR51] >> i.to_u8()
     let loudness = p.registers[NR50]
     p.channels[i].left = if sides & 0x10 != 0 { ((loudness >> 4) & 7) + 1 } else { 0 }
@@ -503,12 +508,12 @@ priv fn Psg.switch_power(mut p: Psg, old: u8, value: u8) {
     p.sweep_due = NEVER
     p.noise_divider = 0
     for register in 0..NR52 { p.registers[register] = 0 }
-    for i in 0..4u64 {
-        p.channels[i].frequency = 0
-        p.channels[i].step = 0
-        p.channels[i].output = 0
-        if p.wiring == .Color { p.channels[i].length = 0 }
-    }
+    p.sweep_frequency = 0
+    p.sweep_left = 0
+    p.sweep_on = false
+    p.sweep_down = false
+    // The Pocket keeps the length counters.
+    for i in 0..4u64 { p.channels[i] = Channel.silent(if p.wiring == .Pocket { p.channels[i].length } else { 0 }) }
 }
 
 /// The next step comes when it was due, except when the last one is so fresh that it takes the new

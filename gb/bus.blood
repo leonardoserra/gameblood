@@ -58,7 +58,7 @@ fn Gb.store(mut gb: Gb, at: u16, value: u8) {
     if gb.dma.active && gb.on_dma_bus(at) { return gb.write_dma_byte(value) }
     match at >> 13 {
         0 | 1 | 2 | 3 => gb.cartridge.write_register(at, value, gb.now)
-        4 => if !gb.drawing() {
+        4 => if !gb.vram_closed() {
             gb.finish_line()
             gb.vram[(gb.vram_bank.to_u64() << 13) | (at & 0x1fff).to_u64()] = value
         }

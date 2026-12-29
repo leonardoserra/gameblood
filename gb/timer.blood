@@ -4,8 +4,6 @@ namespace gb
 pub struct Timer {
     /// Master time at which the system counter was 0. DIV is bits 8-15 of that counter.
     pub zero_at: u64
-    /// log2 of the master clock units in one tick of the system counter.
-    pub shift: u64
     pub tima: u8
     pub tma: u8
     pub tac: u8
@@ -19,12 +17,11 @@ pub struct Timer {
 }
 
 fn Timer.booted(counter: u64) -> Timer {
-    Timer { zero_at: 0, shift: 1, tima: 0, tma: 0, tac: 0, counted: counter, reloading: false, reloaded_at: 0, due: NEVER }
+    Timer { zero_at: 0, tima: 0, tma: 0, tac: 0, counted: counter, reloading: false, reloaded_at: 0, due: NEVER }
 }
 
 fn Timer.sync(mut t: Timer, mut s: chip.Sync) {
     s.u64(mut t.zero_at)
-    s.u64(mut t.shift)
     s.u8(mut t.tima)
     s.u8(mut t.tma)
     s.u8(mut t.tac)
@@ -53,13 +50,13 @@ fn Timer.signal(t: Timer, counter: u64) -> bool {
 /// Ticks of the 4 MHz CPU clock (8 MHz at double speed) since DIV was last reset.
 @overflow(wrap)
 fn Gb.counter(gb: Gb) -> u64 {
-    (gb.now - gb.timer.zero_at) >> gb.timer.shift
+    (gb.now - gb.timer.zero_at) >> (gb.step >> 3)
 }
 
 /// Master time at which `counter()` will reach `count`.
 @overflow(wrap)
 fn Gb.counter_time(gb: Gb, count: u64) -> u64 {
-    gb.timer.zero_at + (count << gb.timer.shift)
+    gb.timer.zero_at + (count << (gb.step >> 3))
 }
 
 @overflow(wrap)
@@ -69,7 +66,7 @@ fn Gb.tima(gb: Gb) -> u8 {
     gb.timer.tima + ((gb.counter() >> period) - (gb.timer.counted >> period)).to_u8()
 }
 
-fn Gb.count_tima(mut gb: Gb) {
+priv fn Gb.count_tima(mut gb: Gb) {
     gb.timer.tima = gb.tima()
     gb.timer.counted = gb.counter()
 }

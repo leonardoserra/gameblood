@@ -2,9 +2,6 @@ namespace gb
 
 /// log2 of the master clock units in one tick of the sound chip.
 priv const TICK: u64 = 2
-/// Ticks in which the capacitors behind the outputs take on all but 1/e of a new level.
-priv const POCKET_INERTIA: u64 = 11905
-priv const COLOR_INERTIA: u64 = 473
 
 @derive(Eq)
 pub struct Sound {
@@ -32,8 +29,7 @@ fn Sound.booted(now: u64, model: Model) -> Sound {
     if model == .Color {
         for i in 0..8u64 { psg.wave[i * 2 + 1] = 0xff }
     }
-    let speaker = chip.Speaker.new(if model == .Pocket { POCKET_INERTIA } else { COLOR_INERTIA })
-    speaker.now = psg.now
+    let speaker = chip.Speaker.new()
     Sound { psg: move psg, speaker: move speaker, due: NEVER, slept: 0 }
 }
 
@@ -41,20 +37,23 @@ fn Sound.sync(mut sound: Sound, mut s: chip.Sync) {
     sound.psg.sync(mut s)
     s.u64(mut sound.due)
     s.u64(mut sound.slept)
-    if !s.saving { sound.speaker.now = sound.psg.now }
+    if !s.saving { sound.start_speaker() }
+}
+
+/// Tells the speaker the present levels.
+fn Sound.start_speaker(mut sound: Sound) {
+    let now = sound.psg.now
+    sound.psg.run(now, mut sound.speaker)
+    sound.speaker.settle(now)
 }
 
 /// Samples per second and output, or 0 to emulate without sound, which is faster. Small changes of
-/// the rate while it plays keep the sound in step with the audio device.
+/// the rate while it plays keep the sound in step with the audio device. The highest rate is 192000.
 pub fn Gb.set_rate(mut gb: Gb, rate: u32) {
     gb.run_sound()
     let start = gb.sound.speaker.off()
     gb.sound.speaker.set_rate(rate)
-    if start {
-        // The speaker learns the present levels.
-        gb.run_sound()
-        gb.sound.speaker.settle()
-    }
+    if start { gb.sound.start_speaker() }
 }
 
 /// Fills `out` with the sound made since the last call, left and right in turn, and returns the number

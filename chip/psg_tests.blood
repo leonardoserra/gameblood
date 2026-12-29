@@ -42,29 +42,34 @@ test "a square tone crosses zero twice per period and swings over the full range
     for rate in [48000u32, 44100] {
         // 131072 / (2048 - 1920) = 1024 Hz.
         let psg = tone(1920)
-        let speaker = Speaker.new(1_000_000_000)
+        let speaker = Speaker.new()
         speaker.set_rate(rate)
-        // The capacitor has not moved yet, so all levels are exact.
+        second(mut psg, mut speaker)
         let samples = second(mut psg, mut speaker)
         assert samples.len() == rate.to_u64() * 2
         let crossings: u64 = 0
+        let step: i32 = 0
         let low: i16 = 0
         let high: i16 = 0
-        for i in 1..rate.to_u64() {
+        for i in 2..rate.to_u64() {
             if (samples[2 * i] < 0) != (samples[2 * i - 2] < 0) { crossings += 1 }
+            // An edge falls into one sample or two.
+            step = std.num.max(step, samples[2 * i].to_i32() - samples[2 * i - 4].to_i32())
             low = std.num.min(low, samples[2 * i])
             high = std.num.max(high, samples[2 * i])
             assert samples[2 * i] == samples[2 * i + 1]
         }
         assert crossings >= 2047 && crossings <= 2049
-        assert high == 15 * 8 * 48 && low >= -15 * 8 * 48 - 1 && low < -15 * 8 * 48 + 20
+        // The capacitor moves the level by less than 50 in that time.
+        assert step < 30 * 8 * GAIN + 50 && step > 30 * 8 * GAIN - 50
+        assert high.to_i32() + low.to_i32() < 50 && high.to_i32() + low.to_i32() > -50
     }
 }
 
 test "a tone above the range of the samples averages out" {
     // 131072 Hz.
     let psg = tone(2047)
-    let speaker = Speaker.new(11905)
+    let speaker = Speaker.new()
     speaker.set_rate(48000)
     second(mut psg, mut speaker)
     for sample in second(mut psg, mut speaker) { assert sample > -3000 && sample < 3000 }
@@ -74,10 +79,10 @@ test "a constant level fades to silence" {
     let psg = powered(.Pocket)
     // The converter is on, but the channel does not play.
     psg.write(NR12, 0xf0)
-    let speaker = Speaker.new(11905)
+    let speaker = Speaker.new()
     speaker.set_rate(48000)
     let samples = second(mut psg, mut speaker)
-    assert samples[4] > 5700
+    assert samples[4] > 4250
     let last = samples[4]
     for i in 3..samples.len() / 2 {
         assert samples[2 * i] <= last && samples[2 * i] >= 0
@@ -89,24 +94,40 @@ test "a constant level fades to silence" {
 test "switching a converter off moves nothing" {
     let psg = powered(.Pocket)
     psg.write(NR12, 0xf0)
-    let speaker = Speaker.new(1_000_000_000)
+    let speaker = Speaker.new()
     speaker.set_rate(48000)
     second(mut psg, mut speaker)
     psg.write(NR12, 0)
     let first = speaker.levels[0][0]
-    for sample in second(mut psg, mut speaker) { assert sample > 5700 }
+    for sample in second(mut psg, mut speaker) { assert sample == 0 }
     assert speaker.levels[0][0] == first
+}
+
+test "a wave channel that is switched off to load its memory does not move its outputs" {
+    let psg = powered(.Color)
+    let speaker = Speaker.new()
+    speaker.set_rate(48000)
+    psg.write(10, 0x80)
+    psg.write(12, 0x20)
+    for i in 0..16u64 { psg.write_wave(i, 0x77) }
+    psg.write(14, 0x87)
+    second(mut psg, mut speaker)
+    let level = speaker.levels[2]
+    psg.write(10, 0)
+    for i in 0..16u64 { psg.write_wave(i, 0x88) }
+    for sample in second(mut psg, mut speaker) { assert sample < 200 && sample > -200 }
+    assert speaker.levels[2] == level && level[0] == GAIN * 8
 }
 
 test "NR51 sends a channel to one side only" {
     let psg = tone(1920)
     psg.write(NR51, 0x10)
-    let speaker = Speaker.new(11905)
+    let speaker = Speaker.new()
     speaker.set_rate(48000)
     let samples = second(mut psg, mut speaker)
     let loud = false
     for i in 0..samples.len() / 2 {
-        loud = loud || samples[2 * i] > 3500
+        loud = loud || samples[2 * i] > 2600
         assert samples[2 * i + 1] == 0
     }
     assert loud
@@ -114,7 +135,7 @@ test "NR51 sends a channel to one side only" {
 
 test "a rate half a percent higher makes half a percent more samples" {
     let psg = tone(1920)
-    let speaker = Speaker.new(11905)
+    let speaker = Speaker.new()
     speaker.set_rate(48000)
     assert second(mut psg, mut speaker).len() == 96000
     speaker.set_rate(48240)
@@ -123,10 +144,10 @@ test "a rate half a percent higher makes half a percent more samples" {
 
 test "sound that nobody takes is dropped, the oldest first" {
     let psg = tone(1920)
-    let speaker = Speaker.new(11905)
+    let speaker = Speaker.new()
     speaker.set_rate(48000)
     let kept = tone(1920)
-    let other = Speaker.new(11905)
+    let other = Speaker.new()
     other.set_rate(48000)
     let all = second(mut kept, mut other)
     for _ in 0..512u64 {
@@ -156,7 +177,7 @@ test "all channels skip as far as they play" {
     for wiring in [Wiring.Pocket, Wiring.Color] {
         let state: u64 = 99
         let psg = powered(wiring)
-        let speaker = Speaker.new(11905)
+        let speaker = Speaker.new()
         speaker.set_rate(48000)
         let high = false
         for step in 0..30000u64 {
@@ -179,4 +200,140 @@ test "all channels skip as far as they play" {
             }
         }
     }
+}
+
+/// The same sound worked out tick by tick from the registers and `digital`.
+struct Reference {
+    levels: [[f64; 2]; 4]
+    average: [f64; 2]
+    charge: [f64; 2]
+    place: u64
+    samples: Vec<f64>
+}
+
+fn Reference.look(mut r: Reference, p: Psg) {
+    for i in 0..4u64 {
+        let on = if i == 2 { p.registers[10] & 0x80 != 0 } else { p.registers[i * 5 + 2] & 0xf8 != 0 }
+        // A converter that is off keeps its level.
+        if !on { continue }
+        for side in 0..2u64 {
+            let shift = (4 - side * 4).to_u8()
+            let loudness = if (p.registers[NR51] >> (shift + i.to_u8())) & 1 != 0 { ((p.registers[NR50] >> shift) & 7).to_i32() + 1 } else { 0 }
+            r.levels[i][side] = ((15 - 2 * p.digital(i).to_i32()) * GAIN * loudness).to_f64()
+        }
+    }
+}
+
+fn Reference.run(mut r: Reference, mut p: Psg, until: u64, speaker: Speaker) {
+    r.look(p)
+    while p.now < until {
+        let next = r.place + speaker.pace
+        let before = if next >> 32 == 0 { speaker.pace } else { (1u64 << 32) - r.place }
+        for side in 0..2u64 {
+            let level = r.levels[0][side] + r.levels[1][side] + r.levels[2][side] + r.levels[3][side]
+            r.average[side] += level * before.to_f64() / 4294967296.0
+            if next >> 32 != 0 {
+                let sample = r.average[side] - r.charge[side]
+                r.charge[side] += sample * speaker.leak.to_f64() / 65536.0
+                r.samples.push(sample)
+                r.average[side] = level * (next & 0xffff_ffff).to_f64() / 4294967296.0
+            }
+        }
+        r.place = next & 0xffff_ffff
+        p.skip(p.now + 1)
+        r.look(p)
+    }
+}
+
+test "every sample is the average of what the channels give in its time" {
+    for seed in 1..9u64 {
+        let state = seed * 0x9e37_79b9
+        let psg = powered(if seed % 2 == 0 { .Pocket } else { .Color })
+        let slow = psg.clone()
+        let speaker = Speaker.new()
+        speaker.set_rate(if seed % 3 == 0 { 44100 } else { 48000 })
+        let reference = Reference { levels: [[0.0, 0.0]; 4], average: [0.0, 0.0], charge: [0.0, 0.0], place: 0, samples: [] }
+        let samples: Vec<i16> = []
+        let part: Vec<i16> = Vec.filled(2048, 0)
+        let high = false
+        for step in 0..400u64 {
+            // Mostly channels that play, at any pitch.
+            let register = random(mut state) % 22
+            let value = random(mut state).to_u8()
+            if register < 20 && register % 5 == 4 { value |= 0x80 }
+            if register < 20 && register % 5 == 2 && step % 8 != 0 { value |= 0xa0 }
+            if register == 10 { value = if step % 3 == 0 { 0 } else { 0x80 } }
+            if step % 2 == 0 { high = !high }
+            psg.write(register, value)
+            slow.write(register, value)
+            psg.write_wave(step & 15, value)
+            slow.write_wave(step & 15, value)
+            if step % 2 == 0 {
+                psg.clock(high)
+                slow.clock(high)
+            }
+            let until = psg.now + random(mut state) % 1000
+            psg.run(until, mut speaker)
+            speaker.finish(until)
+            let count = speaker.take(mut part) * 2
+            for sample in part[..count] { samples.push(sample) }
+            reference.run(mut slow, until, speaker)
+            assert psg == slow
+        }
+        assert samples.len() == reference.samples.len() && samples.len() > 8000
+        for i in 0..samples.len() {
+            let error = samples[i].to_f64() - std.num.clamp(reference.samples[i], -32768.0, 32767.0)
+            assert error < 2.0 && error > -2.0
+        }
+    }
+}
+
+test "the noise stands still when NR43 picks a bit that the divider does not have" {
+    for clock in [0xe0u8, 0xf0] {
+        let psg = powered(.Color)
+        let speaker = Speaker.new()
+        speaker.set_rate(48000)
+        psg.write(17, 0xf0)
+        psg.write(18, clock)
+        psg.write(19, 0x80)
+        psg.skip(psg.now + TICKS)
+        second(mut psg, mut speaker)
+        assert psg.on == 8 && psg.noise == 0
+    }
+}
+
+test "power off resets all but the wave memory and the length counters of the Pocket" {
+    for wiring in [Wiring.Pocket, Wiring.Color] {
+        let psg = powered(wiring)
+        psg.write(0, 0x11)
+        psg.write(NR12, 0xf0)
+        psg.write(NR11, 0x3e)
+        psg.write(NR14, 0x82)
+        psg.write(6, 0x3d)
+        psg.write(11, 0xfc)
+        psg.write(16, 0x3b)
+        psg.write_wave(3, 0x5a)
+        psg.skip(100)
+        psg.write(NR52, 0)
+        let fresh = Psg.new(wiring, 0)
+        fresh.now = 100
+        fresh.wave[3] = 0x5a
+        if wiring == .Pocket {
+            let lengths: [u16; 4] = [2, 3, 4, 5]
+            for i in 0..4u64 { fresh.channels[i].length = lengths[i] }
+        }
+        assert psg == fresh
+    }
+}
+
+test "a damaged state with a frequency beyond 11 bits still plays" {
+    let psg = tone(1920)
+    psg.write(10, 0x80)
+    psg.write(14, 0x87)
+    for i in 0..3u64 { psg.channels[i].frequency = 2048 }
+    let speaker = Speaker.new()
+    speaker.set_rate(48000)
+    second(mut psg, mut speaker)
+    psg.skip(psg.now + TICKS)
+    assert psg.channels[0].due > psg.now && psg.channels[2].due > psg.now
 }

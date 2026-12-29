@@ -1,10 +1,11 @@
 namespace chip
 
-/// Sources that can be heard at the same time.
-priv const SOURCES: u64 = 4
 /// Samples that can wait to be taken, and the room for the piece of sound that is being made.
 priv const WAITING: u64 = 3500
 priv const ROOM: u64 = 4096
+/// Ticks in which the capacitors behind the outputs take on all but 1/e of a new level: bass passes from
+/// 28 Hz up, as on the first Game Boy. Pocket and Color cut more of it, which is left out on purpose.
+priv const INERTIA: u64 = 11905
 /// Fraction bits of a level in `changes`.
 priv const FRACTION: i64 = 12
 
@@ -22,21 +23,20 @@ pub struct Speaker {
     pub taken: u64
     /// Left and right in turn.
     pub changes: Vec<i32>
+    /// Of the sources that can be heard at the same time.
     pub levels: [[i32; 2]; 4]
     pub sum: [i64; 2]
     /// Charge of the capacitors behind the outputs, in 2^16 parts of a sample value.
     pub charge: [i64; 2]
-    /// Ticks in which a capacitor takes on all but 1/e of a new level.
-    pub inertia: u64
     /// The part of the difference that it takes on per sample, in 2^16 parts.
     pub leak: i64
 }
 
 /// The sound is off until `set_rate`. Nothing is allocated later.
-pub fn Speaker.new(inertia: u64) -> Speaker {
+pub fn Speaker.new() -> Speaker {
     Speaker {
         pace: 0, now: 0, place: 0, taken: 0, changes: Vec.filled<i32>(2 * ROOM, 0)
-        levels: [[0, 0]; 4], sum: [0, 0], charge: [0, 0], inertia, leak: 0
+        levels: [[0, 0]; 4], sum: [0, 0], charge: [0, 0], leak: 0
     }
 }
 
@@ -47,17 +47,21 @@ pub fn Speaker.off(s: Speaker) -> bool { s.pace == 0 }
 @overflow(wrap)
 pub fn Speaker.set_rate(mut s: Speaker, rate: u32) {
     s.pace = (rate.to_u64() << 32) / TICKS
-    // Close to 1 - exp(-1 / (inertia in samples)).
-    s.leak = ((TICKS << 17) / (2 * s.inertia * rate.to_u64() + TICKS)).to_i64()
+    // Close to 1 - exp(-1 / (INERTIA in samples)).
+    s.leak = ((TICKS << 17) / (2 * INERTIA * rate.to_u64() + TICKS)).to_i64()
 }
 
-/// Lets the capacitors take on the present levels at once, for a start without a click.
+/// Starts anew at time `now` as if the present levels had been there for long, so without a click.
 @overflow(wrap)
-pub fn Speaker.settle(mut s: Speaker) {
-    s.charge = [0, 0]
-    for level in s.levels {
-        s.charge[0] += level[0].to_i64() << 16
-        s.charge[1] += level[1].to_i64() << 16
+pub fn Speaker.settle(mut s: Speaker, now: u64) {
+    s.now = now
+    s.taken = s.place >> 32
+    for i in 0..2 * ROOM { s.changes[i] = 0 }
+    for side in 0..2u64 {
+        let level: i64 = 0
+        for levels in s.levels { level += levels[side].to_i64() }
+        s.sum[side] = level << FRACTION
+        s.charge[side] = level << 16
     }
 }
 

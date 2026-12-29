@@ -43,13 +43,13 @@ fn Gb.write_hdma(mut gb: Gb, register: u8, value: u8) {
     }
 }
 
+@overflow(wrap)
 priv fn Gb.start_hdma(mut gb: Gb, value: u8) {
     let running = gb.hdma.active
     gb.hdma.left = value & 0x7f
     gb.hdma.active = value & 0x80 != 0
     if gb.hdma.active {
-        let blank = gb.video.phase == .HBlank || gb.video.phase == .Off
-        if !running && blank { gb.request_block() }
+        if !running && gb.blank_lasts() { gb.request_block() }
     } else if !running {
         let blocks: u8 = gb.hdma.left + 1
         gb.now += gb.step
@@ -59,6 +59,12 @@ priv fn Gb.start_hdma(mut gb: Gb, value: u8) {
             if gb.hdma.target == 0 { break }
         }
     }
+}
+
+/// A block begins one M-cycle after the CPU lets it, which must still be in the same HBlank.
+@overflow(wrap)
+fn Gb.blank_lasts(gb: Gb) -> bool {
+    gb.video.phase == .Off || (gb.video.phase == .HBlank && gb.now + gb.step <= gb.video.due)
 }
 
 /// The block moves before the CPU's next M-cycle.
@@ -83,7 +89,7 @@ fn Gb.hdma_event(mut gb: Gb) {
 /// the target's address space.
 @overflow(wrap)
 priv fn Gb.move_block(mut gb: Gb) {
-    let open = !gb.drawing()
+    let open = !gb.vram_closed()
     if open { gb.finish_line() }
     let to = (gb.vram_bank.to_u64() << 13) | (gb.hdma.target & 0x1ff0).to_u64()
     for i in 0..16u16 {

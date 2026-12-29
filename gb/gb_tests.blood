@@ -138,6 +138,17 @@ test "a loaded state equals the original in every field and stays equal" {
             for write in [(0x26u8, 0x80u8), (0x10, 0x17), (0x12, 0xf0), (0x13, 0xff), (0x14, 0x87)] { machine.store_sound(write.0, write.1) }
             assert machine.sound.psg.sweep_due != NEVER
         }
+        // Others right after the noise begins, in one of the two phases that delay its second step.
+        if seed % 5 == 2 && machine.cpu.mode != .Stopped {
+            for write in [(0x26u8, 0u8), (0x26, 0x80), (0x21, 0xf0), (0x22, 1)] { machine.store_sound(write.0, write.1) }
+            for _ in 0..4u64 {
+                if machine.sound.psg.divide_late == 0 {
+                    machine.now += 4
+                    machine.store_sound(0x23, 0x80)
+                }
+            }
+            assert machine.sound.psg.divide_late != 0
+        }
         assert machine != copy
         let r = chip.Sync.reader(saved(mut machine))
         copy.sync(mut r)

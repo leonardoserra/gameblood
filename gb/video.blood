@@ -2,15 +2,17 @@ namespace gb
 
 /// Master clock units in one line of 456 dots.
 priv const LINE: u64 = 912
-priv const DOT: u64 = 2
+const DOT: u64 = 2
 
 // Positions in a line, in dots. LY changes at dot 0.
-/// The PPU reports its new mode and compares the new LY one dot after LY changes.
-priv const SETTLED: u64 = 1
+/// The PPU reports its new mode and compares the new LY two dots after LY changes.
+priv const SETTLED: u64 = 2
 /// The OAM scan leaves OAM alone here on Pocket, but closes video RAM for reading.
 priv const SCANNED: u64 = 77
 /// Drawing starts.
 priv const DRAW: u64 = 81
+/// The CPU loses video RAM, and one dot later the palettes. At normal speed both come one dot later.
+priv const CLOSED: u64 = 82
 /// In line 153, LY reads 0, stops being compared as 153, and is compared as 0.
 priv const WRAP: u64 = 3
 priv const UNMATCHED: u64 = 5
@@ -210,7 +212,7 @@ fn Gb.read_stat(gb: Gb) -> u8 {
     0x80 | v.stat | same | mode
 }
 
-/// For one dot after LY changes nothing is compared, except in line 0, where LY has been 0 for long.
+/// For two dots after LY changes nothing is compared, except in line 0, where LY has been 0 for long.
 priv fn Video.compares(v: Video) -> bool {
     match v.phase {
         .LineStart => v.line == 0
@@ -231,8 +233,18 @@ fn Gb.finish_line(mut gb: Gb) {
     if gb.video.phase == .Draw && !gb.drawing() { gb.draw_to(WIDTH) }
 }
 
+/// Video RAM is out of the CPU's reach.
+fn Gb.vram_closed(gb: Gb) -> bool { gb.drawing() && gb.closed_for(0) }
+
+priv fn Gb.palettes_closed(gb: Gb) -> bool { gb.video.phase == .Draw && gb.closed_for(1) }
+
+@overflow(wrap)
+priv fn Gb.closed_for(gb: Gb, dots: u64) -> bool {
+    gb.video.past(gb.now, CLOSED + dots + (gb.step >> 3))
+}
+
 fn Gb.vram_readable(gb: Gb) -> bool {
-    !gb.drawing() && !(gb.video.phase == .Scan && gb.model == .Pocket && gb.video.past(gb.now, SCANNED))
+    !gb.vram_closed() && !(gb.video.phase == .Scan && gb.model == .Pocket && gb.video.past(gb.now, SCANNED))
 }
 
 fn Gb.oam_readable(gb: Gb) -> bool {
@@ -439,7 +451,7 @@ priv fn Gb.write_lcdc(mut gb: Gb, value: u8) {
 
 /// `bank` is 0 for the background and 1 for the objects.
 fn Gb.read_color(gb: Gb, bank: u64) -> u8 {
-    if gb.video.phase == .Draw { return 0xff }
+    if gb.palettes_closed() { return 0xff }
     let index = gb.video.palette_index[bank]
     let color = gb.video.colors[bank * 32 + ((index >> 1) & 31).to_u64()]
     if index & 1 != 0 { (color >> 8).to_u8() } else { color.to_u8() }
@@ -449,7 +461,7 @@ fn Gb.read_color(gb: Gb, bank: u64) -> u8 {
 @overflow(wrap)
 fn Gb.write_color(mut gb: Gb, bank: u64, value: u8) {
     let index = gb.video.palette_index[bank]
-    if gb.video.phase != .Draw {
+    if !gb.palettes_closed() {
         let at = bank * 32 + ((index >> 1) & 31).to_u64()
         let color = gb.video.colors[at]
         gb.video.colors[at] = if index & 1 != 0 {

@@ -61,7 +61,7 @@ test "a frame with sound allocates nothing" {
             for sample in samples[..pairs * 2] { peak = std.num.max(peak, sample.to_i32()) }
         }
         assert std.perf.heap_allocs() == before
-        assert peak > 3500
+        assert peak > 2600
     }
 }
 
@@ -145,4 +145,72 @@ test "a loaded state goes on sounding like the original" {
         difference += (first[i].to_i64().abs() - second[i].to_i64().abs())
     }
     assert sum > 100_000 && difference.abs() * 20 < sum
+}
+
+/// Everything on at full loudness, but no channel plays: the outputs rest at their highest level.
+fn idle(rate: u32) -> Gb fails { CartridgeError } {
+    let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), .Pocket)?
+    machine.set_rate(rate)
+    for write in [(0x26u8, 0u8), (0x26, 0x80), (0x24, 0x77), (0x25, 0xff), (0x12, 0xf0), (0x17, 0xf0), (0x1a, 0x80), (0x21, 0xf0)] { machine.store_sound(write.0, write.1) }
+    machine
+}
+
+test "levels that change while the sound is off make no click when it comes back" {
+    let machine = idle(48000)?
+    listen(mut machine, 60)
+    machine.set_rate(0)
+    machine.store_sound(0x25, 0)
+    machine.run_frame(true)
+    machine.set_rate(48000)
+    let samples: Vec<i16> = Vec.filled(2048, 0)
+    machine.run_frame(true)
+    let count = machine.take_sound(mut samples)
+    assert count > 700
+    for sample in samples[..count * 2] { assert sample == 0 }
+}
+
+test "loading a state makes no click" {
+    let other = idle(0)?
+    let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), .Pocket)?
+    machine.set_rate(48000)
+    listen(mut machine, 3)
+    let r = chip.Sync.reader(saved(mut other))
+    machine.sync(mut r)
+    let samples: Vec<i16> = Vec.filled(2048, 0)
+    machine.run_frame(true)
+    let count = machine.take_sound(mut samples)
+    assert count > 700
+    for sample in samples[..count * 2] { assert sample == 0 }
+}
+
+test "the sound stands still in STOP and goes on from there" {
+    let machine = Gb.new(test_rom(0, 0, NOTES), .Pocket)?
+    machine.run_frame(true)
+    for _ in 0..50u64 { machine.step() }
+    machine.now += 4000
+    let before = machine.sound_time()
+    machine.stop()
+    assert machine.sound.psg.now == before
+    machine.now += FRAME
+    machine.set_keys(1)
+    machine.store(0xff00, 0x10)
+    assert machine.cpu.mode == .Running
+    assert machine.sound_time() == before
+}
+
+test "STOP after many speed changes" {
+    // 200 changes to double speed and back, then STOP until A is pressed.
+    let rom = test_rom(0, 0, [
+        0x3e, 0x10, 0xe0, 0x00, 0x06, 200
+        0x3e, 0x01, 0xe0, 0x4d, 0x10, 0x00, 0x3e, 0x01, 0xe0, 0x4d, 0x10, 0x00, 0x05, 0x20, 0xf1
+        0x10, 0x00, 0x18, 0xfe
+    ])
+    rom[0x143] = 0x80
+    let machine = Gb.new(move rom, .Color)?
+    while machine.cpu.mode != .Stopped { machine.step() }
+    assert machine.step == 8
+    let before = machine.sound_time()
+    machine.set_keys(1)
+    assert machine.cpu.mode == .Running && machine.sound_time() == before
+    machine.run_frame(true)
 }
