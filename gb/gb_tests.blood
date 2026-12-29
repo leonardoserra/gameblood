@@ -615,18 +615,24 @@ test "each time the window begins it moves on by one row, also within a line" {
     assert machine.video.window_line == row + 3
 }
 
-test "a disabled window inserts one pixel on Pocket where it would begin with a background tile" {
+test "a window switched off within a line inserts one pixel on Pocket where a background tile begins" {
     for model in [Model.Pocket, Model.Color] { for wx in [83u8, 84, 85] {
         let machine = window_scene(model, wx)?
-        // LY has been WY with the window enabled. Now the background shows the columns, at 8n - 3.
-        run_to(mut machine, 12, .HBlank)
+        // The background shows the columns too, at 8n - 3.
+        machine.store(0xff40, 0xf9)
+        run_to(mut machine, 20, .Scan)
+        run_to(mut machine, 20, .Draw)
+        while machine.video.drawing_for(machine.now) < 40 { machine.step() }
         machine.store(0xff40, 0xd9)
-        run_to(mut machine, 20, .HBlank)
-        let moved: u64 = if model == .Pocket && wx == 84 { 1 } else { 0 }
-        for x in 0..WIDTH {
-            let column = if x < 77 { x + 3 } else { x + 3 - moved }
-            let black = column % 8 == 0 && !(x == 77 && moved == 1)
-            assert black == (machine.frame[20 * WIDTH + x] != machine.frame[1])
+        run_to(mut machine, 22, .HBlank)
+        for line in 20..23u64 {
+            // The window was off before the later lines began.
+            let moved: u64 = if model == .Pocket && wx == 84 && line == 20 { 1 } else { 0 }
+            for x in 0..WIDTH {
+                let column = if x < 77 { x + 3 } else { x + 3 - moved }
+                let black = column % 8 == 0 && !(x == 77 && moved == 1)
+                assert black == (machine.frame[line * WIDTH + x] != machine.frame[1])
+            }
         }
     } }
 }

@@ -66,7 +66,9 @@ priv fn Gb.next_match(gb: Gb) -> u64 {
     let at = std.num.max(wx, 7) - 7
     // A match that has had its effect leaves its place in `settled`.
     if at < gb.video.drawn || gb.video.settled == at + 8 { return 255 }
-    if gb.startable() || (gb.model == .Pocket && (wx + 1 + gb.video.shift) & 7 == 0) { at.to_u64() } else { 255 }
+    if gb.startable() { return at.to_u64() }
+    let inserts = gb.model == .Pocket && (gb.video.window_open || gb.video.window_enabled)
+    if inserts && (wx + 1 + gb.video.shift) & 7 == 0 { at.to_u64() } else { 255 }
 }
 
 fn Gb.startable(gb: Gb) -> bool { gb.video.lcdc & 0x20 != 0 && !gb.video.window_open }
@@ -85,8 +87,8 @@ priv fn Video.window_shift(v: Video, at: u64) -> u8 {
     column - at.to_u8()
 }
 
-/// The match at pixel `at`. The window begins, or on the Pocket, if it is off or running already and
-/// a tile would begin here, a pixel of colour 0 comes in between.
+/// The match at pixel `at`. The window begins, or on the Pocket, if it is running already or was
+/// switched off in this line, and a tile would begin here, a pixel of colour 0 comes in between.
 @overflow(wrap)
 priv fn Gb.meet_window(mut gb: Gb, at: u64) {
     let dots = gb.dots_until(at)
@@ -177,7 +179,7 @@ priv fn Gb.fetch_step(gb: Gb, register: u8, value: u8) -> u64 {
 @overflow(wrap)
 priv fn Gb.fetched_after(gb: Gb, count: u64, passed: u64, step: u64) -> u64 {
     let shift = gb.video.shift.to_u64()
-    if count == 0 && gb.video.settled == 0 && passed + 8 + (shift & 7) < gb.dots_until(0) + step { return 0 }
+    if count == 0 && passed + 8 + (shift & 7) < gb.dots_until(0) + step { return 0 }
     let end = count + ((0 - count - shift) & 7)
     if end == 0 { end = 8 }
     let before = std.num.max(end, 8) - 8

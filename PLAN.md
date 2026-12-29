@@ -89,7 +89,7 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 | # | Step | Accepted when | State |
 |---|---|---|---|
 | 1 | Workspace, `chip.Sync`, `gb` CPU, bus, timer, interrupts, cartridges, LCD timing, `tool run` and `tool suite` | blargg `cpu_instrs`, `instr_timing`, `mem_timing`, `mem_timing-2`; mooneye `bits`, `instr`, `interrupts`, `timer`, `oam_dma`, CPU timing and `mbc1`, `mbc2`, `mbc5` | done: 23 tests; every listed ROM passes on both models, except the two combined blargg ROMs on Pocket, which stop there because of their own model check |
-| 2 | `gb` PPU for Pocket and Color, HDMA, double speed, joypad, start-up state | `dmg-acid2`, `cgb-acid2`; mooneye `ppu`; blargg `halt_bug`, `interrupt_time`; `mbc3-tester`, `rtc3test`; random ROMs | |
+| 2 | `gb` PPU for Pocket and Color, HDMA, double speed, joypad, start-up state | `dmg-acid2`, `cgb-acid2`; mooneye `ppu`; blargg `halt_bug`, `interrupt_time`; `mbc3-tester`, `rtc3test`; random ROMs | done: 39 tests; every listed ROM passes except two on Color: `interrupt_time` needs the sound registers of step 3, `mbc3-tester` differs from its picture only in one shade of green; 1,343 homebrew files run without a crash |
 | 3 | PSG sound and resampler | blargg `dmg_sound`, `cgb_sound`; sound cost inside the frame budget | |
 | 4 | `gba` CPU, bus, wait states, scheduler, bitmap modes, core BIOS calls | jsmolka `arm`, `thumb`, `memory`, `bios`, `nes` | |
 | 5 | `gba` full PPU, DMA, timers, interrupts, keypad | jsmolka `ppu`; mGBA suite DMA, timer, memory and I/O parts | |
@@ -102,4 +102,6 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 
 - Link cable, infrared, printer, camera, Super Game Boy features, cheats, netplay.
 - Cartridge chips MBC6, MBC7, MMM01, HuC1, HuC3, TAMA5, and Advance tilt, gyro and solar sensors. The app names the unsupported chip instead of failing silently.
+- Register writes that land between the two or three reads of one tile fetch act on whole tiles. Finer steps need a renderer that works dot by dot, which costs time and energy on every line of every game.
+- On the Pocket, a disabled window inserts one stray pixel only in the line where it is switched off. Pan Docs describes it for later lines too, but a test ROM checked on that console contradicts this.
 - Original BIOS and boot ROM files. Their documented behaviour is written in Blood; no copyrighted file is needed or shipped.

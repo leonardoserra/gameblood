@@ -83,6 +83,8 @@ pub struct Video {
     pub settled_dots: u16
     /// LY was equal to WY earlier in this frame.
     pub window_armed: bool
+    /// LCDC enabled the window when drawing of this line began.
+    pub window_enabled: bool
     /// The window is running.
     pub window_open: bool
     /// On the Pocket, WX 166 matches only after the last pixel of a line, and that match holds until the
@@ -121,7 +123,7 @@ fn Video.booted(now: u64, ahead: u64, model: Model, color: bool) -> Video {
         phase: if last { .LastLine } else { .VBlank }, line: (154 - lines).to_u8(), line_at
         matched: last, stat_line: false, due: line_at + LINE
         hidden: false, drawn: 0, shift: 0, settled: 0, settled_dots: 0
-        window_armed: false, window_open: false, window_late: false, window_line: 255
+        window_armed: false, window_enabled: false, window_open: false, window_late: false, window_line: 255
         objects: [0u8; 40], object_count: 0
     }
 }
@@ -179,6 +181,7 @@ fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u8(mut v.settled)
     s.u16(mut v.settled_dots)
     s.bool(mut v.window_armed)
+    s.bool(mut v.window_enabled)
     s.bool(mut v.window_open)
     s.bool(mut v.window_late)
     s.u8(mut v.window_line)
@@ -311,6 +314,7 @@ priv fn Gb.announce_scan(mut gb: Gb) {
 @overflow(wrap)
 priv fn Gb.begin_drawing(mut gb: Gb) {
     gb.video.drawn = 0
+    gb.video.window_enabled = gb.video.lcdc & 0x20 != 0
     gb.begin_pixels()
     gb.select_objects()
     gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
