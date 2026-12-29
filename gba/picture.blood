@@ -1,6 +1,62 @@
 namespace gba
 
-priv const WHITE: u16 = 0x7fff
+// A line is put together 8 pixels at a time, one byte per pixel: the number of its colour, 0 where a layer
+// is transparent, and in a second buffer the kind of the pixel, one bit each as in BLDCNT and WININ.
+
+/// One bit in each of 8 bytes.
+const EACH: u64 = 0x0101_0101_0101_0101
+/// Room to the left of the first pixel in a line buffer, for tiles and objects that begin outside.
+const MARGIN: u64 = 8
+
+const OBJECT: u8 = 0x10
+priv const BACKDROP: u8 = 0x20
+/// An object that is semi-transparent.
+const SEE_THROUGH: u8 = 0x40
+
+/// 0xff in each byte whose lowest bit is set.
+@inline(always)
+@overflow(wrap)
+fn mask(bits: u64) -> u64 { (bits & EACH) * 0xff }
+
+/// 0xff in each byte that is not 0.
+@inline(always)
+@overflow(wrap)
+fn filled(x: u64) -> u64 { mask((((x & (0x7f * EACH)) + 0x7f * EACH) | x) >> 7) }
+
+/// Puts `pixels` into the 8 bytes at `at` where `mask` is set.
+@inline(always)
+fn replace(mut line: [u8; 256], at: u64, mask: u64, pixels: u64) {
+    let old = std.bytes.load_u64_le(line, at)
+    std.bytes.store_u64_le_slice(mut line, at, (pixels & mask) | (old & ~mask))
+}
+
+/// The two topmost pixels in each place. Those below are kept only if the line blends.
+priv struct Line {
+    pixels: [u8; 256]
+    kinds: [u8; 256]
+    lower_pixels: [u8; 256]
+    lower_kinds: [u8; 256]
+    blends: bool
+}
+
+// A background that is switched on takes two more lines to appear. This and the next function follow the
+// pictures of a test that was checked on the console.
+
+/// At the start of every line, also without a picture.
+@overflow(wrap)
+fn Gba.begin_line(mut gba: Gba) {
+    gba.video.switches = (gba.video.switches << 8) | (gba.io[DISPCNT] >> 8).to_u8().to_u32()
+    gba.move_windows()
+}
+
+/// After a write to DISPCNT. The start of a line still sees what is written in its first cycles: 13 are
+/// early enough, 51 are too late, and nothing is known about those between.
+@overflow(wrap)
+fn Gba.switch_late(mut gba: Gba) {
+    if gba.now - gba.video.line_at < 32 {
+        gba.video.switches = (gba.video.switches & ~0xff) | (gba.io[DISPCNT] >> 8).to_u8().to_u32()
+    }
+}
 
 /// Draws the current line into the frame.
 @overflow(wrap)
@@ -8,33 +64,164 @@ fn Gba.draw_line(mut gba: Gba) {
     let row = gba.io[VCOUNT].to_u64() * WIDTH
     let control = gba.io[DISPCNT]
     if control & 0x80 != 0 {
-        for x in 0..WIDTH { gba.frame[row + x] = WHITE }
+        for x in 0..WIDTH { gba.frame[row + x] = 0x7fff }
         return
     }
-    let backdrop = gba.color(0)
-    for x in 0..WIDTH { gba.frame[row + x] = backdrop }
-    if control & 0x400 == 0 { return }
-    let second: u64 = if control & 0x10 != 0 { 0xa000 } else { 0 }
-    match control & 7 {
-        3 => gba.draw_colors(row, VRAM + row * 2, WIDTH)
-        4 => for x in 0..WIDTH {
-            let index = gba.ram[VRAM + second + row + x]
-            if index != 0 { gba.frame[row + x] = gba.color(index.to_u64()) }
+    let windows = Windows { enabled: [0u8; 256], some: 0x3f, all: 0x3f }
+    if control & 0xe000 != 0 { gba.draw_windows(mut windows) }
+
+    // First targets that change somewhere in this line.
+    let effects = gba.io[BLDCNT]
+    let targets: u8 = if windows.some & 0x20 == 0 { 0 } else { (effects & 0x3f).to_u8() }
+    let effect = (effects >> 6) & 3
+    // All of the first pixel and nothing of the second one changes nothing.
+    let mixes = effects & 0x3f00 != 0 && (sixteenths(gba.io[BLDALPHA]) != 16 || sixteenths(gba.io[BLDALPHA] >> 8) != 0)
+    if effect == 0 || (effect == 1 && !mixes) || (effect >= 2 && gba.io[BLDY] == 0) { targets = 0 }
+    let line = Line {
+        pixels: [0u8; 256], kinds: [BACKDROP; 256], lower_pixels: [0u8; 256], lower_kinds: [0u8; 256]
+        // Mixing also keeps an object from getting brighter or darker.
+        blends: (effect == 1 && targets != 0) || (gba.objects.see_through && (mixes || targets != 0))
+    }
+
+    let layers = LAYERS[control & 7] & gba.video.switches & (gba.video.switches >> 8) & (gba.video.switches >> 16)
+    let shown = (control >> 8).to_u8() & (layers.to_u8() | OBJECT) & windows.some
+    let colors: [u16; 240] = [0u16; 240]
+    let rank: u64 = 4
+    while rank > 0 {
+        rank -= 1
+        let layer: u64 = 4
+        while layer > 0 {
+            layer -= 1
+            let kind: u8 = 1 << layer.to_u8()
+            if shown & kind == 0 || (gba.io[BG0CNT + layer] & 3).to_u64() != rank { continue }
+            let pixels: [u8; 256] = [0u8; 256]
+            gba.draw_background(layer, mut pixels, mut colors)
+            for i in 1..31u64 {
+                let found = std.bytes.load_u64_le(pixels, i * 8)
+                if found != 0 { line.cover(i * 8, found, kind.to_u64() * EACH, filled(found) & windows.mask(i * 8, kind)) }
+            }
         }
-        5 => if gba.io[VCOUNT] < 128 { gba.draw_colors(row, VRAM + second + gba.io[VCOUNT].to_u64() * 320, 160) }
-        _ => {}
+        if shown & OBJECT != 0 && gba.objects.found & (1 << rank.to_u8()) != 0 {
+            for i in 1..31u64 {
+                let found = std.bytes.load_u64_le(gba.objects.pixels, i * 8)
+                if found == 0 { continue }
+                let here = ~filled(std.bytes.load_u64_le(gba.objects.ranks, i * 8) ^ (rank * EACH)) & filled(found)
+                line.cover(i * 8, found, std.bytes.load_u64_le(gba.objects.kinds, i * 8), here & windows.mask(i * 8, OBJECT))
+            }
+        }
+    }
+
+    let palette: [u8] = gba.ram[PALETTE..PALETTE + 0x400]
+    let bitmap = control & 7 == 3 || control & 7 == 5
+    let out = gba.frame.slice_mut(row, row + WIDTH)
+    for x in 0..WIDTH { out[x] = color(palette, colors, bitmap, line.pixels[MARGIN + x], line.kinds[MARGIN + x], x) }
+    if targets != 0 || line.blends { gba.blend(row, line, colors, targets, windows) }
+    // Pairs of pixels exchange their green parts. The register is not documented by the maker.
+    if gba.io[GREEN_SWAP] & 1 != 0 {
+        for x in 0..WIDTH / 2 {
+            let left = gba.frame[row + x * 2]
+            let right = gba.frame[row + x * 2 + 1]
+            gba.frame[row + x * 2] = (left & 0x7c1f) | (right & 0x3e0)
+            gba.frame[row + x * 2 + 1] = (right & 0x7c1f) | (left & 0x3e0)
+        }
     }
 }
 
+/// Mixes the two topmost pixels, or makes the first one brighter or darker. `targets` are the first
+/// targets of the effect in BLDCNT.
 @overflow(wrap)
-priv fn Gba.draw_colors(mut gba: Gba, row: u64, from: u64, count: u64) {
-    for x in 0..count { gba.frame[row + x] = std.bytes.load_u16_le(gba.ram, from + x * 2) & 0x7fff }
+priv fn Gba.blend(mut gba: Gba, row: u64, line: Line, colors: [u16; 240], targets: u8, windows: Windows) {
+    let palette: [u8] = gba.ram[PALETTE..PALETTE + 0x400]
+    let bitmap = gba.io[DISPCNT] & 7 == 3 || gba.io[DISPCNT] & 7 == 5
+    let effect = (gba.io[BLDCNT] >> 6) & 3
+    let below = if line.blends { ((gba.io[BLDCNT] >> 8) & 0x3f).to_u64() * EACH } else { 0 }
+    let first = sixteenths(gba.io[BLDALPHA])
+    let second = sixteenths(gba.io[BLDALPHA] >> 8)
+    let bright = sixteenths(gba.io[BLDY])
+    let out = gba.frame.slice_mut(row, row + WIDTH)
+    for i in 1..31u64 {
+        let kinds = std.bytes.load_u64_le(line.kinds, i * 8)
+        let target = filled(kinds & (targets.to_u64() * EACH)) & windows.mask(i * 8, BACKDROP)
+        // Semi-transparent objects mix whatever BLDCNT and the windows say. Not in the documents for the
+        // windows, but known from other emulators.
+        let mixed = (mask(kinds >> 6) | if effect == 1 { target } else { 0 }) & filled(std.bytes.load_u64_le(line.lower_kinds, i * 8) & below)
+        if mixed | target == 0 { continue }
+        for j in 0..2u64 {
+            let at = i * 8 + j * 4
+            let x = at - MARGIN
+            let before = four(out[x], out[x + 1], out[x + 2], out[x + 3])
+            let after = before
+            if effect >= 2 {
+                // To darken takes a share away that is rounded down, which is the same as what is left rounded up.
+                let changed = if effect == 2 { mix(before, 16 - bright, 0x7fff * LANES, bright) } else { mix(before, 16 - bright, 0x3def * LANES, 1) }
+                let here = widen(target >> (j * 32))
+                after = (changed & here) | (before & ~here)
+            }
+            let here = widen(mixed >> (j * 32))
+            if here != 0 {
+                let under = four(
+                    color(palette, colors, bitmap, line.lower_pixels[at], line.lower_kinds[at], x)
+                    color(palette, colors, bitmap, line.lower_pixels[at + 1], line.lower_kinds[at + 1], x + 1)
+                    color(palette, colors, bitmap, line.lower_pixels[at + 2], line.lower_kinds[at + 2], x + 2)
+                    color(palette, colors, bitmap, line.lower_pixels[at + 3], line.lower_kinds[at + 3], x + 3)
+                )
+                after = (mix(before, first, under, second) & here) | (after & ~here)
+            }
+            for k in 0..4u64 { out[x + k] = (after >> (k * 16)).to_u16() }
+        }
+    }
 }
 
+/// Puts 8 pixels of a layer on top.
 @inline(always)
 @overflow(wrap)
-priv fn Gba.color(gba: Gba, index: u64) -> u16 {
-    std.bytes.load_u16_le(gba.ram, PALETTE + index * 2) & 0x7fff
+priv fn Line.cover(mut line: Line, at: u64, pixels: u64, kinds: u64, mask: u64) {
+    if line.blends {
+        let pixels_before = std.bytes.load_u64_le(line.pixels, at)
+        let kinds_before = std.bytes.load_u64_le(line.kinds, at)
+        replace(mut line.lower_pixels, at, mask, pixels_before)
+        replace(mut line.lower_kinds, at, mask, kinds_before)
+    }
+    replace(mut line.pixels, at, mask, pixels)
+    replace(mut line.kinds, at, mask, kinds)
+}
+
+/// The colour of a pixel. Objects have the second half of the palette.
+@inline(always)
+@overflow(wrap)
+priv fn color(palette: [u8], colors: [u16; 240], bitmap: bool, pixel: u8, kind: u8, x: u64) -> u16 {
+    if bitmap && kind == 4 { return colors[x] & 0x7fff }
+    std.bytes.load_u16_le(palette, pixel.to_u64() * 2 + ((kind & OBJECT).to_u64() << 5)) & 0x7fff
+}
+
+/// One in each of four colours.
+priv const LANES: u64 = 0x0001_0001_0001_0001
+
+@inline(always)
+priv fn four(a: u16, b: u16, c: u16, d: u16) -> u64 { a.to_u64() | (b.to_u64() << 16) | (c.to_u64() << 32) | (d.to_u64() << 48) }
+
+/// Doubles the lower 4 bytes of a mask.
+@inline(always)
+@overflow(wrap)
+priv fn widen(mask: u64) -> u64 {
+    let x = mask & 0xffff_ffff
+    x = (x | (x << 16)) & 0x0000_ffff_0000_ffff
+    ((x | (x << 8)) & 0x00ff_00ff_00ff_00ff) * 0x101
+}
+
+/// 17 to 31 sixteenths count as 16.
+priv fn sixteenths(value: u16) -> u64 { std.num.min(value & 31, 16).to_u64() }
+
+/// `first` and `second` sixteenths of two colours, each component at most 31, for four pixels at once.
+@inline(always)
+@overflow(wrap)
+priv fn mix(a: u64, first: u64, b: u64, second: u64) -> u64 {
+    let result: u64 = 0
+    for part in 0..3u64 {
+        let sum = ((((a >> (part * 5)) & (31 * LANES)) * first + ((b >> (part * 5)) & (31 * LANES)) * second) >> 4) & (63 * LANES)
+        result |= ((sum | (((sum >> 5) & LANES) * 31)) & (31 * LANES)) << (part * 5)
+    }
+    result
 }
 
 /// Writes the frame as 240x160 RGBA pixels.

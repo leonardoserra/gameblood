@@ -22,11 +22,20 @@ pub struct Video {
     pub line_at: u64
     /// The next change between the drawing and the blank part of a line.
     pub due: u64
+    /// The reference points of the backgrounds 2 and 3, X and Y each, for the current line.
+    pub origin: [u32; 4]
+    /// The switches of the backgrounds at the start of this line and of the two before it, a byte each.
+    pub switches: u32
+    /// Bits 0 and 1: the current line is inside the top and bottom edge of the window.
+    pub windows_open: u8
 }
 
 fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u64(mut v.line_at)
     s.u64(mut v.due)
+    for i in 0..4u64 { s.u32(mut v.origin[i]) }
+    s.u32(mut v.switches)
+    s.u8(mut v.windows_open)
 }
 
 @overflow(wrap)
@@ -34,7 +43,11 @@ fn Gba.video_event(mut gba: Gba) {
     if gba.io[DISPSTAT] & IN_HBLANK == 0 {
         gba.io[DISPSTAT] |= IN_HBLANK
         gba.video.due = gba.video.line_at + LINE
-        if gba.draw && gba.io[VCOUNT] < 160 { gba.draw_line() }
+        if gba.io[VCOUNT] < 160 {
+            if gba.draw { gba.draw_line() }
+            gba.move_origins()
+        }
+        if gba.draw { gba.draw_objects() }
         if gba.io[DISPSTAT] & 0x10 != 0 { gba.request(HBLANK_IRQ, gba.video.line_at + HBLANK) }
         gba.hblank_dma()
     } else {
@@ -43,9 +56,11 @@ fn Gba.video_event(mut gba: Gba) {
         gba.video.due = gba.video.line_at + HBLANK
         gba.io[VCOUNT] = if gba.io[VCOUNT] >= 227 { 0 } else { gba.io[VCOUNT] + 1 }
         gba.compare_line()
+        gba.begin_line()
         if gba.io[VCOUNT] == 160 {
             gba.io[DISPSTAT] |= IN_VBLANK
             gba.frame_done = true
+            for i in 0..4u64 { gba.set_origin(i) }
             if gba.io[DISPSTAT] & 8 != 0 { gba.request(VBLANK_IRQ, gba.video.line_at) }
             for channel in 0..4u64 { gba.start_dma(channel, AT_VBLANK, gba.video.line_at) }
         } else if gba.io[VCOUNT] == 227 {

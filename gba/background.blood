@@ -1,0 +1,171 @@
+namespace gba
+
+/// Backgrounds that exist in each mode.
+const LAYERS: [u32; 8] = [0xf, 7, 0xc, 4, 4, 4, 0, 0]
+
+/// Draws background `layer` in the current line. `colors` takes the pixels of the modes without a palette.
+fn Gba.draw_background(mut gba: Gba, layer: u64, mut pixels: [u8; 256], mut colors: [u16; 240]) {
+    let mode = gba.io[DISPCNT] & 7
+    if mode == 0 || (mode == 1 && layer < 2) {
+        gba.draw_text(layer, mut pixels)
+    } else {
+        gba.draw_rotated(layer, mode, mut pixels, mut colors)
+    }
+    let size = (gba.io[MOSAIC] & 15).to_u64() + 1
+    if gba.io[BG0CNT + layer] & 0x40 != 0 && size > 1 {
+        spread_blocks(mut pixels, MARGIN, WIDTH, 0, size)
+        if mode == 3 || mode == 5 {
+            for x in 0..WIDTH { colors[x] = colors[x - x % size] }
+        }
+    }
+}
+
+/// The line whose pixels a background shows in the current line.
+@overflow(wrap)
+priv fn Gba.background_line(gba: Gba, layer: u64) -> u32 {
+    let line = gba.io[VCOUNT].to_u32()
+    if gba.io[BG0CNT + layer] & 0x40 == 0 { return line }
+    line - line % (((gba.io[MOSAIC] >> 4) & 15).to_u32() + 1)
+}
+
+/// Mosaic: each pixel from `from` on takes the colour at the left edge of its block. The blocks count from
+/// the edge of the screen, `x` pixels before `from`; where that is outside, there is no colour.
+@overflow(wrap)
+fn spread_blocks(mut pixels: [u8; 256], from: u64, count: u64, x: u64, size: u64) {
+    for i in 0..count {
+        let back = ((x + i) & 511) % size
+        pixels[(from + i) & 255] = if back <= i { pixels[(from + i - back) & 255] } else { 0 }
+    }
+}
+
+/// The 8 pixels of a row of a tile with 16 colours, leftmost in the lowest byte.
+@inline(always)
+@overflow(wrap)
+fn unpack(row: u32) -> u64 {
+    let x = row.to_u64()
+    x = (x | (x << 16)) & 0x0000_ffff_0000_ffff
+    x = (x | (x << 8)) & 0x00ff_00ff_00ff_00ff
+    (x | (x << 4)) & 0x0f0f_0f0f_0f0f_0f0f
+}
+
+/// Adds the palette to pixels with 16 colours. Colour 0 stays transparent.
+@inline(always)
+@overflow(wrap)
+fn add_palette(pixels: u64, palette: u64) -> u64 {
+    pixels | (((pixels + 0x0f0f_0f0f_0f0f_0f0f) >> 4) & EACH) * (palette << 4)
+}
+
+@overflow(wrap)
+priv fn Gba.draw_text(gba: Gba, layer: u64, mut pixels: [u8; 256]) {
+    let vram: [u8] = gba.ram[VRAM..VRAM + 0x10000]
+    let control = gba.io[BG0CNT + layer].to_u64()
+    let column = gba.io[BG0HOFS + layer * 2].to_u64()
+    let line = (gba.background_line(layer) + gba.io[BG0HOFS + layer * 2 + 1].to_u32()).to_u64()
+    let map = ((control >> 8) & 31) * 0x800 + (line & 0xf8) * 8
+    // Maps of 256 pixels lie one after another, the right one before the lower one.
+    if control & 0x8000 != 0 && line & 256 != 0 { map += if control & 0x4000 != 0 { 0x1000 } else { 0x800 } }
+    let right: u64 = if control & 0x4000 != 0 { 0x800 } else { 0 }
+    let tiles = ((control >> 2) & 3) * 0x4000
+    let wide = control & 0x80 != 0
+    let to = MARGIN - (column & 7)
+    let cell = column >> 3
+    while to < MARGIN + WIDTH {
+        let at = map + (cell & 31) * 2 + if cell & 32 != 0 { right } else { 0 }
+        cell += 1
+        // Backgrounds see nothing past the first 64 KB. Not in the documents, but known from other emulators.
+        let entry = if at < 0x10000 { std.bytes.load_u16_le(vram, at).to_u64() } else { 0 }
+        let row = if entry & 0x800 != 0 { 7 - (line & 7) } else { line & 7 }
+        let data = tiles + (entry & 0x3ff) * (if wide { 64 } else { 32 }) + row * if wide { 8 } else { 4 }
+        if data < 0x10000 {
+            let found = if wide { std.bytes.load_u64_le(vram, data) } else { unpack(std.bytes.load_u32_le(vram, data)) }
+            if found != 0 {
+                if entry & 0x400 != 0 { found = found.swap_bytes() }
+                if !wide { found = add_palette(found, entry >> 12) }
+                std.bytes.store_u64_le_slice(mut pixels, to, found)
+            }
+        }
+        to += 8
+    }
+}
+
+/// Backgrounds with rotation and scaling: tiles in the modes 1 and 2, bitmaps in the others.
+@overflow(wrap)
+priv fn Gba.draw_rotated(gba: Gba, layer: u64, mode: u16, mut pixels: [u8; 256], mut colors: [u16; 240]) {
+    let vram: [u8] = gba.ram[VRAM..VRAM + 0x18000]
+    let control = gba.io[BG0CNT + layer]
+    let at = parameters(layer)
+    let step_x = signed(gba.io[at])
+    let step_y = signed(gba.io[at + 2])
+    // The reference point has moved with every line, but a block of the mosaic shows its first one.
+    let back = gba.io[VCOUNT].to_i32() - gba.background_line(layer).to_i32()
+    let x = gba.video.origin[(layer & 1) * 2].to_i32() - back * signed(gba.io[at + 1])
+    let y = gba.video.origin[(layer & 1) * 2 + 1].to_i32() - back * signed(gba.io[at + 3])
+    let frame: u64 = if gba.io[DISPCNT] & 0x10 != 0 { 0xa000 } else { 0 }
+    match mode {
+        1 | 2 => {
+            let map = ((control >> 8) & 31).to_u64() * 0x800
+            let tiles = ((control >> 2) & 3).to_u64() * 0x4000
+            let shift = (control >> 14).to_u64() + 4
+            let size: u32 = 128 << (control >> 14).to_u32()
+            let wraps = control & 0x2000 != 0
+            for i in 0..WIDTH {
+                let column = (x >> 8).to_u32()
+                let line = (y >> 8).to_u32()
+                x += step_x
+                y += step_y
+                if wraps || (column | line) < size {
+                    column &= size - 1
+                    line &= size - 1
+                    let cell = map + ((line >> 3).to_u64() << shift) + (column >> 3).to_u64()
+                    let tile: u64 = if cell < 0x10000 { vram[cell].to_u64() } else { 0 }
+                    pixels[MARGIN + i] = vram[tiles + tile * 64 + ((line & 7) * 8 + (column & 7)).to_u64()]
+                }
+            }
+        }
+        4 => for i in 0..WIDTH {
+            let column = (x >> 8).to_u32()
+            let line = (y >> 8).to_u32()
+            x += step_x
+            y += step_y
+            if column < 240 && line < 160 { pixels[MARGIN + i] = vram[frame + (line * 240 + column).to_u64()] }
+        }
+        _ => {
+            let width: u32 = if mode == 3 { 240 } else { 160 }
+            let height: u32 = if mode == 3 { 160 } else { 128 }
+            if mode == 3 { frame = 0 }
+            for i in 0..WIDTH {
+                let column = (x >> 8).to_u32()
+                let line = (y >> 8).to_u32()
+                x += step_x
+                y += step_y
+                if column < width && line < height {
+                    pixels[MARGIN + i] = 1
+                    colors[i] = std.bytes.load_u16_le(vram, frame + ((line * width + column) * 2).to_u64())
+                }
+            }
+        }
+    }
+}
+
+/// First of the registers PA, PB, PC, PD and of the two halves of X and Y of background 2 or 3.
+@inline(always)
+@overflow(wrap)
+priv fn parameters(layer: u64) -> u64 { BG2PA + (layer & 1) * 8 }
+
+@inline(always)
+fn signed(value: u16) -> i32 { value.to_i16().to_i32() }
+
+/// After a write to a reference point. It counts from the current line on.
+@overflow(wrap)
+fn Gba.set_origin(mut gba: Gba, coordinate: u64) {
+    let at = parameters(coordinate >> 1) + 4 + (coordinate & 1) * 2
+    let value = (gba.io[at + 1].to_u32() << 16) | gba.io[at].to_u32()
+    // 28 bits with a sign.
+    gba.video.origin[coordinate & 3] = ((value << 4).to_i32() >> 4).to_u32()
+}
+
+/// At the end of each line of the picture.
+@overflow(wrap)
+fn Gba.move_origins(mut gba: Gba) {
+    for i in 0..4u64 { gba.video.origin[i] += signed(gba.io[parameters(i >> 1) + 1 + (i & 1) * 2]).to_u32() }
+}

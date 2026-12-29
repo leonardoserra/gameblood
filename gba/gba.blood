@@ -43,6 +43,8 @@ pub struct Gba {
     pub busy_until: u64
     /// Cycles by kind of access and top 8 address bits. Follows from WAITCNT and `memory_control`.
     pub waits: [u8; 1024]
+    /// The objects of the next line. Not part of a saved state.
+    objects: Objects
     /// 240x160 pixels in the hardware's 15-bit colours. Not part of a saved state.
     pub frame: Vec<u16>
     /// This frame will be seen, so its pixels are computed.
@@ -80,12 +82,13 @@ pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
         dma: Dma.idle()
         timers: [Timer { count: 0, at: 0 }; 4]
         serial_due: NEVER
-        video: Video { line_at: now, due: now + 1006 }
+        video: Video { line_at: now, due: now + 1006, origin: [0u32; 4], switches: 0, windows_open: 0 }
         has_sram
         rom: move rom
         ram: Vec.filled<u8>(RAM_SIZE, 0)
         busy_until: 0
         waits: [1u8; 1024]
+        objects: Objects.none()
         frame: Vec.filled<u16>(WIDTH * HEIGHT, 0)
         draw: true
         frame_done: false

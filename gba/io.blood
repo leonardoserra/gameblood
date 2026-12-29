@@ -2,8 +2,20 @@ namespace gba
 
 /// Registers by halfword.
 const DISPCNT: u64 = 0
+const GREEN_SWAP: u64 = 0x002 / 2
 const DISPSTAT: u64 = 0x004 / 2
 const VCOUNT: u64 = 0x006 / 2
+const BG0CNT: u64 = 0x008 / 2
+const BG0HOFS: u64 = 0x010 / 2
+const BG2PA: u64 = 0x020 / 2
+const WIN0H: u64 = 0x040 / 2
+const WIN0V: u64 = 0x044 / 2
+const WININ: u64 = 0x048 / 2
+const WINOUT: u64 = 0x04a / 2
+const MOSAIC: u64 = 0x04c / 2
+const BLDCNT: u64 = 0x050 / 2
+const BLDALPHA: u64 = 0x052 / 2
+const BLDY: u64 = 0x054 / 2
 const KEYINPUT: u64 = 0x130 / 2
 const KEYCNT: u64 = 0x132 / 2
 const RCNT: u64 = 0x134 / 2
@@ -138,7 +150,12 @@ fn Gba.write_io(mut gba: Gba, at: u32, value: u32, mask: u32) {
     let old = gba.io[i]
     gba.io[i] = (old & ~bits) | (value.to_u16() & bits)
     match at & 0x3fe {
+        0x000 => gba.switch_late()
         0x004 => gba.compare_line()
+        0x028 | 0x02a => gba.set_origin(0)
+        0x02c | 0x02e => gba.set_origin(1)
+        0x038 | 0x03a => gba.set_origin(2)
+        0x03c | 0x03e => gba.set_origin(3)
         0x0ba => gba.write_dma(0, old)
         0x0c6 => gba.write_dma(1, old)
         0x0d2 => gba.write_dma(2, old)

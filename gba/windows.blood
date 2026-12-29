@@ -1,0 +1,60 @@
+namespace gba
+
+/// What the windows let through in the current line.
+struct Windows {
+    /// By pixel: the backgrounds, the objects and the effects as in WININ.
+    enabled: [u8; 256]
+    /// What is let through in some places, and in all of them.
+    some: u8
+    all: u8
+}
+
+/// An edge acts only in the line whose number it holds. A window whose lower edge is never reached stays
+/// open over the end of the frame.
+@overflow(wrap)
+fn Gba.move_windows(mut gba: Gba) {
+    for window in 0..2u64 {
+        let edges = gba.io[WIN0V + window]
+        if gba.io[VCOUNT] == edges >> 8 { gba.video.windows_open |= 1 << window.to_u8() }
+        if gba.io[VCOUNT] == edges & 0xff { gba.video.windows_open &= ~(1 << window.to_u8()) }
+    }
+}
+
+/// 0xff in each of the 8 bytes where `kind` is let through.
+@inline(always)
+@overflow(wrap)
+fn Windows.mask(w: Windows, at: u64, kind: u8) -> u64 {
+    if w.all & kind != 0 { return ~0 }
+    filled(std.bytes.load_u64_le(w.enabled, at) & (kind.to_u64() * EACH))
+}
+
+@overflow(wrap)
+fn Gba.draw_windows(gba: Gba, mut w: Windows) {
+    let control = gba.io[DISPCNT]
+    let outside = gba.io[WINOUT].to_u8() & 0x3f
+    w.some = outside
+    w.all = outside
+    w.enabled = [outside; 256]
+    if control & 0x9000 == 0x9000 {
+        let inside = (gba.io[WINOUT] >> 8).to_u8() & 0x3f
+        w.some |= inside
+        w.all &= inside
+        for i in 1..31u64 {
+            replace(mut w.enabled, i * 8, std.bytes.load_u64_le(gba.objects.window, i * 8), inside.to_u64() * EACH)
+        }
+    }
+    for window in [1u64, 0] {
+        if control & (0x2000 << window.to_u16()) == 0 || gba.video.windows_open & (1 << window.to_u8()) == 0 { continue }
+        let layers = (gba.io[WININ] >> (window * 8).to_u16()).to_u8() & 0x3f
+        let from = (gba.io[WIN0H + window] >> 8).to_u64()
+        let to = (gba.io[WIN0H + window] & 0xff).to_u64()
+        // With the edges the wrong way round the window wraps, for the same reason as above.
+        if from > to {
+            for x in 0..std.num.min(to, WIDTH) { w.enabled[MARGIN + x] = layers }
+            to = WIDTH
+        }
+        for x in from..std.num.min(to, WIDTH) { w.enabled[MARGIN + x] = layers }
+        w.some |= layers
+        w.all &= layers
+    }
+}

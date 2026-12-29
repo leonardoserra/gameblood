@@ -103,6 +103,7 @@ test "a loaded state equals the original in every field and stays equal" {
         // The picture is not part of the state.
         assert copy.frame == blank
         copy.frame = machine.frame.clone()
+        copy.objects = machine.objects.clone()
         assert machine == copy
         let same = state
         stir(mut machine, mut state, 60)

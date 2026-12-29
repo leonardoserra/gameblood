@@ -1,0 +1,195 @@
+namespace gba
+
+/// Width and height of an object by its shape and size.
+priv const WIDTHS: [u8; 12] = [8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32]
+priv const HEIGHTS: [u8; 12] = [8, 16, 32, 64, 8, 8, 16, 32, 16, 32, 32, 64]
+
+/// The objects of one line, merged with each other. Pixel 0 is at `MARGIN`.
+@derive(Eq)
+struct Objects {
+    pixels: [u8; 256]
+    /// `OBJECT`, with `SEE_THROUGH` for semi-transparent ones.
+    kinds: [u8; 256]
+    /// Priority of each pixel, `NO_RANK` where there is no object.
+    ranks: [u8; 256]
+    /// 0xff in the object window.
+    window: [u8; 256]
+    /// Priorities that occur, one bit each.
+    found: u8
+    see_through: bool
+    empty: bool
+}
+
+priv const NO_RANK: u8 = 4
+
+fn Objects.none() -> Objects {
+    Objects { pixels: [0u8; 256], kinds: [0u8; 256], ranks: [NO_RANK; 256], window: [0u8; 256], found: 0, see_through: false, empty: true }
+}
+
+/// Draws the objects of the next line: the hardware does that one line ahead.
+@overflow(wrap)
+fn Gba.draw_objects(mut gba: Gba) {
+    if !gba.objects.empty { gba.objects = Objects.none() }
+    let line = if gba.io[VCOUNT] == 227 { 0 } else { gba.io[VCOUNT].to_i32() + 1 }
+    if gba.io[DISPCNT] & 0x1000 == 0 || line >= 160 { return }
+    let oam: [u8] = gba.ram[OAM..OAM + 0x400]
+    let sizes = gba.io[MOSAIC] >> 8
+    let blocks_high = (sizes >> 4).to_i32() + 1
+    let blocks_wide = (sizes & 15).to_u64() + 1
+    // The time for objects in a line, in pixels of plain ones.
+    let time: i64 = if gba.io[DISPCNT] & 0x20 != 0 { 954 } else { 1210 }
+    let row: [u8; 256] = [0u8; 256]
+    for entry in 0..128u64 {
+        let first = std.bytes.load_u16_le(oam, entry * 8)
+        let rotated = first & 0x100 != 0
+        let kind = (first >> 10) & 3
+        let shape = (first >> 14).to_u64()
+        // Switched off, or a mode or shape that does not exist.
+        if first & 0x300 == 0x200 || kind == 3 || shape == 3 { continue }
+        let second = std.bytes.load_u16_le(oam, entry * 8 + 2)
+        let size = shape * 4 + (second >> 14).to_u64()
+        let width = WIDTHS[size].to_u64()
+        let height = HEIGHTS[size].to_i32()
+        let double: u64 = if first & 0x200 != 0 { 1 } else { 0 }
+        let box_height = height << double.to_i32()
+        let top = (first & 0xff).to_i32()
+        if top + box_height > 256 { top -= 256 }
+        if line < top || line >= top + box_height { continue }
+
+        let box_width = width << double
+        let reach = time
+        time -= box_width.to_i64()
+        if rotated {
+            reach = (reach - 10) >> 1
+            time -= 10 + box_width.to_i64()
+        }
+        if reach <= 0 { return }
+
+        let wide = first & 0x2000 != 0
+        let mosaic = first & 0x1000 != 0
+        let inside = line - top - if mosaic { line % blocks_high } else { 0 }
+        let third = std.bytes.load_u16_le(oam, entry * 8 + 4)
+        for i in 0..box_width / 8 { std.bytes.store_u64_le_slice(mut row, i * 8, 0) }
+        if inside >= 0 {
+            let table = gba.io[DISPCNT] & 0x40 == 0
+            let look = Look {
+                width
+                height
+                // In the table of 32x32 tiles, one with 256 colours begins at an even number.
+                tile: (third & if table && wide { 0x3fe } else { 0x3ff }).to_u64()
+                wide
+                stride: if table { 32 } else if wide { width / 4 } else { width / 8 }
+                hidden: if gba.io[DISPCNT] & 7 >= 3 { 0x4000 } else { 0 }
+            }
+            if rotated {
+                gba.rotated_row(look, ((second >> 9) & 31).to_u64(), box_width, inside - box_height / 2, mut row)
+            } else {
+                gba.plain_row(look, second, inside.to_u64(), mut row)
+            }
+        }
+        let x = (second & 511).to_u64()
+        if mosaic && blocks_wide > 1 { spread_blocks(mut row, 0, box_width, x, blocks_wide) }
+        let palette: u64 = if wide { 0 } else { (third >> 12).to_u64() }
+        let rank = (third >> 10) & 3
+        gba.objects.lay_down(row, x, std.num.min(box_width, reach.to_u64()), palette, rank.to_u64(), kind)
+    }
+}
+
+/// Where the pixels of an object come from.
+@derive(Copy)
+priv struct Look {
+    width: u64
+    height: i32
+    tile: u64
+    /// 256 colours.
+    wide: bool
+    /// From one row of tiles to the next.
+    stride: u64
+    /// Tiles below this offset belong to the bitmaps and are not displayed.
+    hidden: u64
+}
+
+@overflow(wrap)
+priv fn Gba.plain_row(gba: Gba, look: Look, second: u16, inside: u64, mut row: [u8; 256]) {
+    let vram: [u8] = gba.ram[VRAM + 0x10000..VRAM + 0x18000]
+    let mirrored = second & 0x1000 != 0
+    let line = if second & 0x2000 != 0 { look.height.to_u64() - 1 - inside } else { inside }
+    let tile = look.tile + (line >> 3) * look.stride
+    for i in 0..look.width / 8 {
+        let column = if mirrored { look.width / 8 - 1 - i } else { i }
+        let pixels = if look.wide {
+            let at = ((tile + column * 2) * 32 + (line & 7) * 8) & 0x7fff
+            if at < look.hidden { 0 } else { std.bytes.load_u64_le(vram, at & 0x7ff8) }
+        } else {
+            let at = ((tile + column) * 32 + (line & 7) * 4) & 0x7fff
+            if at < look.hidden { 0 } else { unpack(std.bytes.load_u32_le(vram, at & 0x7ffc)) }
+        }
+        std.bytes.store_u64_le_slice(mut row, i * 8, if mirrored { pixels.swap_bytes() } else { pixels })
+    }
+}
+
+/// `below` is the distance of the line from the middle of the object.
+@overflow(wrap)
+priv fn Gba.rotated_row(gba: Gba, look: Look, group: u64, count: u64, below: i32, mut row: [u8; 256]) {
+    let vram: [u8] = gba.ram[VRAM + 0x10000..VRAM + 0x18000]
+    let at = OAM + group * 32 + 6
+    let step_x = signed(std.bytes.load_u16_le(gba.ram, at))
+    let step_y = signed(std.bytes.load_u16_le(gba.ram, at + 16))
+    let half = (count / 2).to_i32()
+    let x = signed(std.bytes.load_u16_le(gba.ram, at + 8)) * below - step_x * half + (look.width.to_i32() << 7)
+    let y = signed(std.bytes.load_u16_le(gba.ram, at + 24)) * below - step_y * half + (look.height << 7)
+    for i in 0..count {
+        let column = (x >> 8).to_u32().to_u64()
+        let line = (y >> 8).to_u32().to_u64()
+        x += step_x
+        y += step_y
+        if column < look.width && line < look.height.to_u64() {
+            let tile = look.tile + (line >> 3) * look.stride
+            row[i & 255] = if look.wide {
+                let from = ((tile + (column >> 3) * 2) * 32 + (line & 7) * 8 + (column & 7)) & 0x7fff
+                if from < look.hidden { 0 } else { vram[from] }
+            } else {
+                let from = ((tile + (column >> 3)) * 32 + (line & 7) * 4 + ((column & 7) >> 1)) & 0x7fff
+                if from < look.hidden { 0 } else { (vram[from] >> ((column & 1) * 4).to_u8()) & 15 }
+            }
+        }
+    }
+}
+
+/// Puts a row of `count` pixels on top of the objects before it.
+///
+/// The hardware keeps a pixel unless the new object has a smaller priority number. Then it takes over the
+/// number even where the new object is transparent, and the colour only where it is not. Not in the
+/// documents, but known from other emulators.
+@overflow(wrap)
+priv fn Objects.lay_down(mut o: Objects, row: [u8; 256], x: u64, count: u64, palette: u64, rank: u64, kind: u16) {
+    o.empty = false
+    let common = (if kind == 1 { OBJECT | SEE_THROUGH } else { OBJECT }).to_u64() * EACH
+    let i: u64 = 0
+    while i < count {
+        let at = (x + i + MARGIN) & 511
+        // The time can end in the middle of the 8 pixels.
+        let reached: u64 = if count - i < 8 { (1 << ((count - i) * 8)) - 1 } else { ~0 }
+        let pixels = std.bytes.load_u64_le(row, i & 0xf8) & reached
+        i += 8
+        if at >= MARGIN + WIDTH { continue }
+        let opaque = filled(pixels)
+        if kind == 2 {
+            replace(mut o.window, at, opaque, opaque)
+            continue
+        }
+        let ranks = std.bytes.load_u64_le(o.ranks, at)
+        let ahead = mask((ranks + (127 - rank) * EACH) >> 7) & reached
+        let put = ahead & opaque
+        if put != 0 {
+            replace(mut o.pixels, at, put, add_palette(pixels, palette))
+            replace(mut o.kinds, at, put, common)
+            o.see_through = o.see_through || kind == 1
+        }
+        let there = ahead & filled(std.bytes.load_u64_le(o.pixels, at))
+        if there != 0 {
+            replace(mut o.ranks, at, there, rank * EACH)
+            o.found |= 1 << rank.to_u8()
+        }
+    }
+}
