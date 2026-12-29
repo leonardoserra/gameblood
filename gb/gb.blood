@@ -48,6 +48,7 @@ pub struct Gb {
     pub dma: Dma
     pub video: Video
     pub hdma: Hdma
+    pub sound: Sound
     pub cartridge: Cartridge
     pub vram: Vec<u8>
     pub vram_bank: u8
@@ -56,8 +57,6 @@ pub struct Gb {
     pub wram_select: u8
     pub oam: [u8; 160]
     pub hram: [u8; 128]
-    /// FF10-FF3F.
-    pub sound: [u8; 48]
     /// FF72-FF75, Color registers without a known purpose.
     pub scratch: [u8; 4]
     /// RP: LED (bit 0) and receiver (bits 6-7).
@@ -96,6 +95,7 @@ pub fn Gb.new(move rom: Vec<u8>, model: Model) -> Gb fails { CartridgeError } {
         dma: Dma.booted(model)
         video: Video.booted(now, first_line - counter, model, color)
         hdma: Hdma.booted()
+        sound: Sound.booted(now, model)
         cartridge: move cartridge
         vram: Vec.filled<u8>(0x4000, 0)
         vram_bank: 0
@@ -103,13 +103,13 @@ pub fn Gb.new(move rom: Vec<u8>, model: Model) -> Gb fails { CartridgeError } {
         wram_select: 0
         oam: [0u8; 160]
         hram: [0u8; 128]
-        sound: SOUND_BOOT
         scratch: [0u8; 4]
         infrared: 0
         frame: Vec.filled<u16>(WIDTH * HEIGHT, 0)
         draw: true
     }
     gb.clear_frame()
+    gb.clock_sound()
     gb.schedule()
     gb
 }
@@ -181,6 +181,7 @@ pub fn Gb.sync(mut gb: Gb, mut s: chip.Sync) {
     gb.dma.sync(mut s)
     gb.video.sync(mut s)
     gb.hdma.sync(mut s)
+    gb.sound.sync(mut s)
     gb.cartridge.sync(mut s)
     s.bytes(mut gb.vram)
     s.u8(mut gb.vram_bank)
@@ -188,7 +189,6 @@ pub fn Gb.sync(mut gb: Gb, mut s: chip.Sync) {
     s.u8(mut gb.wram_select)
     s.bytes(mut gb.oam)
     s.bytes(mut gb.hram)
-    s.bytes(mut gb.sound)
     s.bytes(mut gb.scratch)
     s.u8(mut gb.infrared)
     if !s.saving { gb.clear_frame() }
@@ -203,6 +203,7 @@ fn Gb.run_events(mut gb: Gb) {
         if gb.now >= gb.serial.due { gb.serial_edge() }
         if gb.now >= gb.dma.due() { gb.dma_event() }
         if gb.now >= gb.hdma.due { gb.hdma_event() }
+        if gb.now >= gb.sound.due { gb.clock_sound() }
         if gb.now >= gb.wake {
             gb.wake = NEVER
             if gb.cpu.mode == .Halted { gb.wake_up() }
@@ -221,6 +222,7 @@ fn Gb.schedule(mut gb: Gb) {
     next = std.num.min(next, gb.serial.due)
     next = std.num.min(next, gb.dma.due())
     next = std.num.min(next, gb.hdma.due)
+    next = std.num.min(next, gb.sound.due)
     next = std.num.min(next, gb.wake)
     gb.next = std.num.min(next, gb.frame_end)
 }

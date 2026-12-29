@@ -1,0 +1,138 @@
+namespace gb
+
+/// log2 of the master clock units in one tick of the sound chip.
+priv const TICK: u64 = 2
+/// Ticks in which the capacitors behind the outputs take on all but 1/e of a new level.
+priv const POCKET_INERTIA: u64 = 11905
+priv const COLOR_INERTIA: u64 = 473
+
+@derive(Eq)
+pub struct Sound {
+    pub psg: chip.Psg
+    /// Not part of a saved state.
+    pub speaker: chip.Speaker
+    /// Next edge of the sequencer clock, a bit of the system counter.
+    pub due: u64
+    /// Master time that the sound chip slept through in STOP.
+    pub slept: u64
+}
+
+/// The last note of the boot ROM has faded, but its channel is still on.
+fn Sound.booted(now: u64, model: Model) -> Sound {
+    let psg = chip.Psg.new(if model == .Pocket { .Pocket } else { .Color }, now >> TICK)
+    for write in [(0x26u8, 0x80u8), (0x25, 0xf3), (0x24, 0x77), (0x11, 0x80), (0x12, 0xf3), (0x13, 0xc1), (0x14, 0x87)] {
+        psg.write((write.0 - 0x10).to_u64(), write.1)
+    }
+    psg.channels[0].volume = 0
+    psg.channels[0].settled = true
+    psg.channels[0].step = if model == .Pocket { 3 } else { 6 }
+    psg.channels[0].output = if model == .Pocket { 0 } else { 1 }
+    psg.channels[0].due = psg.now + if model == .Pocket { 140 } else { 76 }
+    if model == .Pocket { psg.sequence = 1 }
+    if model == .Color {
+        for i in 0..8u64 { psg.wave[i * 2 + 1] = 0xff }
+    }
+    let speaker = chip.Speaker.new(if model == .Pocket { POCKET_INERTIA } else { COLOR_INERTIA })
+    speaker.now = psg.now
+    Sound { psg: move psg, speaker: move speaker, due: NEVER, slept: 0 }
+}
+
+fn Sound.sync(mut sound: Sound, mut s: chip.Sync) {
+    sound.psg.sync(mut s)
+    s.u64(mut sound.due)
+    s.u64(mut sound.slept)
+    if !s.saving { sound.speaker.now = sound.psg.now }
+}
+
+/// Samples per second and output, or 0 to emulate without sound, which is faster. Small changes of
+/// the rate while it plays keep the sound in step with the audio device.
+pub fn Gb.set_rate(mut gb: Gb, rate: u32) {
+    gb.run_sound()
+    let start = gb.sound.speaker.off()
+    gb.sound.speaker.set_rate(rate)
+    if start {
+        // The speaker learns the present levels.
+        gb.run_sound()
+        gb.sound.speaker.settle()
+    }
+}
+
+/// Fills `out` with the sound made since the last call, left and right in turn, and returns the number
+/// of pairs. When nobody takes them, the oldest are dropped after 3500.
+pub fn Gb.take_sound(mut gb: Gb, mut out: [i16]) -> u64 {
+    gb.run_sound()
+    gb.sound.speaker.take(mut out)
+}
+
+@overflow(wrap)
+fn Gb.sound_time(gb: Gb) -> u64 { (gb.now - gb.sound.slept) >> TICK }
+
+fn Gb.run_sound(mut gb: Gb) {
+    if gb.cpu.mode == .Stopped { return }
+    let now = gb.sound_time()
+    gb.sound.psg.run(now, mut gb.sound.speaker)
+    gb.sound.speaker.finish(now)
+}
+
+/// The bit of the system counter that toggles 1024 times a second: bit 4 of DIV, 5 at double speed.
+priv fn Gb.sequencer_bit(gb: Gb) -> u64 { if gb.step == 4 { 13 } else { 12 } }
+
+@overflow(wrap)
+fn Gb.schedule_sound(mut gb: Gb) {
+    let bit = gb.sequencer_bit()
+    gb.sound.due = if gb.sound.psg.powered() { gb.counter_time(((gb.counter() >> bit) + 1) << bit) } else { NEVER }
+}
+
+/// Call after any change to the system counter.
+@overflow(wrap)
+fn Gb.clock_sound(mut gb: Gb) {
+    gb.run_sound()
+    let high = (gb.counter() >> gb.sequencer_bit()) & 1 != 0
+    if high != gb.sound.psg.clock_high { gb.sound.psg.clock(high) }
+    gb.schedule_sound()
+}
+
+/// The sound chip as it is now, for registers that change by themselves.
+priv fn Gb.current_psg(gb: Gb) -> chip.Psg {
+    let psg = gb.sound.psg.clone()
+    psg.skip(gb.sound_time())
+    psg
+}
+
+/// FF10-FF3F.
+@overflow(wrap)
+fn Gb.load_sound(gb: Gb, low: u8) -> u8 {
+    if low >= 0x30 {
+        gb.current_psg().read_wave((low - 0x30).to_u64())
+    } else if low == 0x26 {
+        gb.current_psg().read(chip.NR52)
+    } else if low < 0x26 {
+        gb.sound.psg.read((low - 0x10).to_u64())
+    } else {
+        0xff
+    }
+}
+
+/// PCM12 and PCM34: what two channels give their converters.
+@overflow(wrap)
+fn Gb.load_pcm(gb: Gb, low: u8) -> u8 {
+    let psg = gb.current_psg()
+    let first = ((low - 0x76) * 2).to_u64()
+    psg.digital(first) | (psg.digital(first + 1) << 4)
+}
+
+@overflow(wrap)
+fn Gb.store_sound(mut gb: Gb, low: u8, value: u8) {
+    gb.run_sound()
+    if low >= 0x30 {
+        gb.sound.psg.write_wave((low - 0x30).to_u64(), value)
+    } else if low <= 0x26 {
+        // Nothing follows the clock without power, which comes on one M-cycle after the write.
+        if !gb.sound.psg.powered() { gb.sound.psg.clock(((gb.counter() + 4) >> gb.sequencer_bit()) & 1 != 0) }
+        gb.sound.psg.write((low - 0x10).to_u64(), value)
+        if low == 0x26 {
+            gb.schedule_sound()
+            gb.schedule()
+        }
+    }
+}

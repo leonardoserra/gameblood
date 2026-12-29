@@ -62,9 +62,12 @@ fn run_suite(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
         Suite { folder: "blargg/instr_timing", protocol: .Blargg }
         Suite { folder: "blargg/mem_timing", protocol: .Blargg }
         Suite { folder: "blargg/mem_timing-2", protocol: .Blargg }
+        Suite { folder: "blargg/dmg_sound/rom_singles", protocol: .Blargg }
+        Suite { folder: "blargg/cgb_sound/rom_singles", protocol: .Blargg }
         Suite { folder: "mooneye-test-suite/acceptance", protocol: .Mooneye }
         Suite { folder: "mooneye-test-suite/emulator-only", protocol: .Mooneye }
         Suite { folder: "mooneye-test-suite/misc", protocol: .Mooneye }
+        Suite { folder: "same-suite/apu", protocol: .Mooneye }
         Suite { folder: "same-suite/dma", protocol: .Mooneye }
         Suite { folder: "same-suite/interrupt", protocol: .Mooneye }
         Suite { folder: "same-suite/ppu", protocol: .Mooneye }
@@ -182,14 +185,22 @@ priv fn find_roms(root: str, path: str) -> Vec<str> needs { std.sys.Fs } fails {
 /// that Same Suite tests registers there that only the Color has.
 priv fn targets(protocol: Protocol, path: str) -> Vec<gb.Model> {
     if protocol == .Micro { return [gb.Model.Pocket] }
+    if path.starts_with("blargg/dmg_sound") { return [gb.Model.Pocket] }
+    if path.starts_with("blargg/cgb_sound") { return [gb.Model.Color] }
     if protocol == .Blargg { return [gb.Model.Pocket, gb.Model.Color] }
-    if path.starts_with("same-suite/dma") || path.starts_with("same-suite/ppu") { return [gb.Model.Color] }
+    // The others in its folder read registers that only the Color has.
+    if path.contains("div_write_trigger") && !path.contains("volume") { return [gb.Model.Pocket, gb.Model.Color] }
     let stem = path[path_name_start(path)..path.len() - 3]
-    let dash = stem.find("-") catch { NotFound {} => return [gb.Model.Pocket, gb.Model.Color] }
+    let dash = stem.find("-") catch {
+        NotFound {} => {
+            if path.starts_with("same-suite/apu") || path.starts_with("same-suite/dma") || path.starts_with("same-suite/ppu") { return [gb.Model.Color] }
+            return [gb.Model.Pocket, gb.Model.Color]
+        }
+    }
     let hardware = stem[dash + 1..]
     let models: Vec<gb.Model> = []
     if hardware.contains("G") || hardware.contains("mgb") { models.push(.Pocket) }
-    if hardware == "C" || hardware == "cgb" || hardware == "cgbABCDE" { models.push(.Color) }
+    if hardware == "C" || hardware == "cgb" || hardware == "cgbABCDE" || hardware == "cgbDE" { models.push(.Color) }
     models
 }
 
@@ -242,7 +253,8 @@ priv fn micro(move machine: gb.Gb) -> bool {
 }
 
 /// Gambatte names hold the hexadecimal result for each console, as in `x_dmg08_out3_cgb04c_out0`.
-/// It stands in the top left corner of the screen after 15 frames.
+/// It stands in the top left corner of the screen after 15 frames. `_outaudio0` and `_outaudio1` say
+/// whether the frame after that is silent.
 priv fn gambatte(root: str, folder: str, mut results: Results) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gb.CartridgeError } {
     let entries = std.sys.Fs.list("$root/$folder")?
     for model in [gb.Model.Pocket, gb.Model.Color] {
@@ -252,12 +264,16 @@ priv fn gambatte(root: str, folder: str, mut results: Results) needs { std.sys.F
             let expected = gambatte_result(entry.name, model)
             if expected == "" || !(entry.name.ends_with(".gb") || entry.name.ends_with(".gbc")) { continue }
             let machine = gb.Gb.new(std.sys.Fs.read("$root/$folder/${entry.name}")?, model)?
-            let end = machine.now + 16 * gb.FRAME
-            while machine.now < end { machine.step() }
             let pass = true
-            for i in 0..expected.len() {
-                let digit = "0123456789ABCDEF".byte((machine.vram[0x1800 + i] & 15).to_u64())
-                if digit != expected.byte(i) { pass = false }
+            if expected.starts_with("audio") {
+                pass = (expected == "audio1") == audible(move machine)
+            } else {
+                let end = machine.now + 16 * gb.FRAME
+                while machine.now < end { machine.step() }
+                for i in 0..expected.len() {
+                    let digit = "0123456789ABCDEF".byte((machine.vram[0x1800 + i] & 15).to_u64())
+                    if digit != expected.byte(i) { pass = false }
+                }
             }
             tried += 1
             if pass { passed += 1 }
@@ -273,12 +289,32 @@ priv fn gambatte(root: str, folder: str, mut results: Results) needs { std.sys.F
     }
 }
 
-/// Empty when the name holds no such result for `model`.
+/// A constant level only decays. Any other movement in the 16th frame can be heard.
+priv fn audible(move machine: gb.Gb) -> bool {
+    machine.set_rate(48000)
+    let sound: Vec<i16> = Vec.filled(2000, 0)
+    let end = machine.now + 15 * gb.FRAME
+    while machine.now < end { machine.step() }
+    while machine.take_sound(mut sound) == 1000 {}
+    while machine.now < end + gb.FRAME { machine.step() }
+    let count = machine.take_sound(mut sound)
+    for i in 2..count * 2 {
+        let before = sound[i - 2].to_i32()
+        let now = sound[i].to_i32()
+        if (now - before) * before > 0 || now * before < 0 || (before == 0 && now != 0) { return true }
+    }
+    false
+}
+
+/// Empty when the name holds no such result for `model`. `_xout` marks one that is not certain.
 priv fn gambatte_result(name: str, model: gb.Model) -> str {
     let console = name.find(if model == .Pocket { "dmg08" } else { "cgb04c" }) catch { NotFound {} => return "" }
     let after = name[console..]
-    let out = after.find("_out") catch { NotFound {} => return "" }
-    let end = out + 4
+    let out = after.find("out") catch { NotFound {} => return "" }
+    if after.byte(out - 1) == 'x' { return "" }
+    out += 3
+    if after[out..].starts_with("audio") { return after[out..out + 6].clone() }
+    let end = out
     while end < after.len() && "0123456789ABCDEF".contains(after[end..end + 1]) { end += 1 }
-    after[out + 4..end].clone()
+    after[out..end].clone()
 }

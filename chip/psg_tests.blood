@@ -1,0 +1,182 @@
+namespace chip
+
+const NR11: u64 = 1
+const NR12: u64 = 2
+const NR13: u64 = 3
+const NR14: u64 = 4
+
+/// Everything on, all channels at full loudness on both sides.
+fn powered(wiring: Wiring) -> Psg {
+    let psg = Psg.new(wiring, 0)
+    psg.write(NR52, 0x80)
+    psg.write(NR50, 0x77)
+    psg.write(NR51, 0xff)
+    psg
+}
+
+/// The first square channel at half duty and full volume.
+fn tone(frequency: u16) -> Psg {
+    let psg = powered(.Pocket)
+    psg.write(NR11, 0x80)
+    psg.write(NR12, 0xf0)
+    psg.write(NR13, frequency.to_u8())
+    psg.write(NR14, 0x80 | (frequency >> 8).to_u8())
+    psg
+}
+
+/// The next second of sound.
+fn second(mut psg: Psg, mut speaker: Speaker) -> Vec<i16> {
+    let samples: Vec<i16> = []
+    let part: Vec<i16> = Vec.filled(2048, 0)
+    for _ in 0..64u64 {
+        let until = psg.now + TICKS / 64
+        psg.run(until, mut speaker)
+        speaker.finish(until)
+        let count = speaker.take(mut part) * 2
+        for sample in part[..count] { samples.push(sample) }
+    }
+    samples
+}
+
+test "a square tone crosses zero twice per period and swings over the full range of a channel" {
+    for rate in [48000u32, 44100] {
+        // 131072 / (2048 - 1920) = 1024 Hz.
+        let psg = tone(1920)
+        let speaker = Speaker.new(1_000_000_000)
+        speaker.set_rate(rate)
+        // The capacitor has not moved yet, so all levels are exact.
+        let samples = second(mut psg, mut speaker)
+        assert samples.len() == rate.to_u64() * 2
+        let crossings: u64 = 0
+        let low: i16 = 0
+        let high: i16 = 0
+        for i in 1..rate.to_u64() {
+            if (samples[2 * i] < 0) != (samples[2 * i - 2] < 0) { crossings += 1 }
+            low = std.num.min(low, samples[2 * i])
+            high = std.num.max(high, samples[2 * i])
+            assert samples[2 * i] == samples[2 * i + 1]
+        }
+        assert crossings >= 2047 && crossings <= 2049
+        assert high == 15 * 8 * 48 && low >= -15 * 8 * 48 - 1 && low < -15 * 8 * 48 + 20
+    }
+}
+
+test "a tone above the range of the samples averages out" {
+    // 131072 Hz.
+    let psg = tone(2047)
+    let speaker = Speaker.new(11905)
+    speaker.set_rate(48000)
+    second(mut psg, mut speaker)
+    for sample in second(mut psg, mut speaker) { assert sample > -3000 && sample < 3000 }
+}
+
+test "a constant level fades to silence" {
+    let psg = powered(.Pocket)
+    // The converter is on, but the channel does not play.
+    psg.write(NR12, 0xf0)
+    let speaker = Speaker.new(11905)
+    speaker.set_rate(48000)
+    let samples = second(mut psg, mut speaker)
+    assert samples[4] > 5700
+    let last = samples[4]
+    for i in 3..samples.len() / 2 {
+        assert samples[2 * i] <= last && samples[2 * i] >= 0
+        last = samples[2 * i]
+    }
+    assert last == 0
+}
+
+test "switching a converter off moves nothing" {
+    let psg = powered(.Pocket)
+    psg.write(NR12, 0xf0)
+    let speaker = Speaker.new(1_000_000_000)
+    speaker.set_rate(48000)
+    second(mut psg, mut speaker)
+    psg.write(NR12, 0)
+    let first = speaker.levels[0][0]
+    for sample in second(mut psg, mut speaker) { assert sample > 5700 }
+    assert speaker.levels[0][0] == first
+}
+
+test "NR51 sends a channel to one side only" {
+    let psg = tone(1920)
+    psg.write(NR51, 0x10)
+    let speaker = Speaker.new(11905)
+    speaker.set_rate(48000)
+    let samples = second(mut psg, mut speaker)
+    let loud = false
+    for i in 0..samples.len() / 2 {
+        loud = loud || samples[2 * i] > 3500
+        assert samples[2 * i + 1] == 0
+    }
+    assert loud
+}
+
+test "a rate half a percent higher makes half a percent more samples" {
+    let psg = tone(1920)
+    let speaker = Speaker.new(11905)
+    speaker.set_rate(48000)
+    assert second(mut psg, mut speaker).len() == 96000
+    speaker.set_rate(48240)
+    assert second(mut psg, mut speaker).len() == 96480
+}
+
+test "sound that nobody takes is dropped, the oldest first" {
+    let psg = tone(1920)
+    let speaker = Speaker.new(11905)
+    speaker.set_rate(48000)
+    let kept = tone(1920)
+    let other = Speaker.new(11905)
+    other.set_rate(48000)
+    let all = second(mut kept, mut other)
+    for _ in 0..512u64 {
+        let until = psg.now + TICKS / 512
+        psg.run(until, mut speaker)
+        speaker.finish(until)
+    }
+    let rest: Vec<i16> = Vec.filled(9000, 0)
+    assert speaker.ready() == 3500 && speaker.take(mut rest) == 3500
+    // The capacitor missed a part, but the steps are where they were.
+    for i in 1..3500u64 {
+        let there = all.len() - 7000 + 2 * i
+        let change = rest[2 * i].to_i32() - rest[2 * i - 2].to_i32()
+        let expected = all[there].to_i32() - all[there - 2].to_i32()
+        assert change - expected < 100 && expected - change < 100
+    }
+}
+
+fn random(mut state: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state
+}
+
+test "all channels skip as far as they play" {
+    for wiring in [Wiring.Pocket, Wiring.Color] {
+        let state: u64 = 99
+        let psg = powered(wiring)
+        let speaker = Speaker.new(11905)
+        speaker.set_rate(48000)
+        let high = false
+        for step in 0..30000u64 {
+            let register = random(mut state) % 23
+            let value = random(mut state).to_u8()
+            // Triggers with sound must come up often.
+            if register == NR52 { value |= if step % 50 == 0 { 0 } else { 0x80 } }
+            if register < 20 && register % 5 == 2 { value |= 0x80 }
+            let until = psg.now + random(mut state) % 3000
+            let silent = psg.clone()
+            psg.run(until, mut speaker)
+            speaker.finish(until)
+            silent.skip(until)
+            assert psg == silent
+            psg.write(register, value)
+            if step % 3 == 0 { psg.write_wave(random(mut state) & 15, value) }
+            if step % 2 == 0 {
+                high = !high
+                psg.clock(high)
+            }
+        }
+    }
+}

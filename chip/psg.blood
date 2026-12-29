@@ -1,0 +1,726 @@
+namespace chip
+
+/// Ticks in one second. Every divider in the PSG counts at this rate or slower.
+pub const TICKS: u64 = 2_097_152
+/// Due time of an event that is not scheduled.
+priv const NEVER: u64 = std.u64.MAX
+
+// Register numbers: NR10 is 0, NR52 is 22, in the order of the Game Boy's addresses. The five
+// registers of channel c begin at 5 * c.
+pub const NR52: u64 = 22
+priv const NR10: u64 = 0
+priv const NR30: u64 = 10
+priv const NR32: u64 = 12
+priv const NR43: u64 = 18
+priv const NR50: u64 = 20
+priv const NR51: u64 = 21
+
+priv const WAVE: u64 = 2
+priv const NOISE: u64 = 3
+
+/// Bits that read as 1.
+priv const UNREADABLE: [u8; 23] = [
+    0x80, 0x3f, 0x00, 0xff, 0xbf, 0xff, 0x3f, 0x00, 0xff, 0xbf, 0x7f, 0xff
+    0x9f, 0xff, 0xbf, 0xff, 0xff, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x70
+]
+/// The 8 steps of each duty, step 0 in the lowest bit.
+priv const DUTY: [u8; 4] = [0x80, 0x81, 0xe1, 0x7e]
+/// Sample value of one unit at the mixer. Four channels swing over 4 * 30 * 8 units. That could fill the
+/// range of a sample, but behind the capacitors a sudden change of the average comes on top.
+priv const GAIN: i32 = 48
+/// NR32: silent, whole, half, a quarter.
+priv const WAVE_SHIFT: [u8; 4] = [4, 0, 1, 2]
+
+@derive(Copy, Eq)
+pub enum Wiring {
+    Pocket
+    Color
+}
+
+@derive(Copy, Eq)
+pub struct Channel {
+    /// Time of the next step through the wave form. Stands still while the channel is off.
+    pub due: u64
+    /// Time of the last step. Not used by the noise.
+    pub stepped_at: u64
+    pub triggered_at: u64
+    /// The 11 bits from NRx3 and NRx4. Not used by the noise.
+    pub frequency: u16
+    /// Steps of 1/256 s until the channel stops.
+    pub length: u16
+    /// Place in the wave form.
+    pub step: u8
+    /// What the wave form gives since the last step: 0 or 1, or a sample of the wave memory.
+    pub output: u8
+    pub volume: u8
+    /// Steps of 1/64 s until the volume changes.
+    pub fade_left: u8
+    /// The volume changes when the sequencer clock falls.
+    pub fading: bool
+    /// The volume was at its limit when `fading` began. It stays there until the next trigger.
+    pub limit: bool
+    pub settled: bool
+    /// Loudness at the two outputs, 0 to 8. A converter that is switched off keeps its level, which the
+    /// speaker lets fade, so nothing moves its outputs before it is switched on again.
+    pub left: u8
+    pub right: u8
+}
+
+/// The two square channels, the wave channel and the noise channel. Times count ticks.
+@derive(Eq)
+pub struct Psg {
+    pub wiring: Wiring
+    /// Everything is exact up to here.
+    pub now: u64
+    pub registers: [u8; 23]
+    /// The channels that are on, as in the low bits of NR52.
+    pub on: u8
+    pub channels: [Channel; 4]
+    pub wave: [u8; 16]
+    pub noise: u16
+    /// Divides the clock of the noise. The shift in NR43 picks the bit whose rise moves the noise.
+    pub noise_divider: u16
+    /// Time of its last step, and ticks by which the one after the next comes late.
+    pub divided_at: u64
+    pub divide_late: u8
+    /// Time at which the power came on. The square channels count pairs of ticks from there, the noise
+    /// channel groups of four.
+    pub powered_at: u64
+    /// Level of the 512 Hz sequencer clock.
+    pub clock_high: bool
+    /// Falls of the sequencer clock.
+    pub sequence: u8
+    /// Falls still to come that `sequence` does not count.
+    pub uncounted: u8
+    pub sweep_frequency: u16
+    pub sweep_left: u8
+    pub sweep_on: bool
+    /// The sweep has counted downwards since the last trigger.
+    pub sweep_down: bool
+    /// Time at which the sweep finds its next frequency out of range.
+    pub sweep_due: u64
+}
+
+pub fn Psg.new(wiring: Wiring, now: u64) -> Psg {
+    Psg {
+        wiring, now, registers: [0u8; 23], on: 0
+        channels: [Channel {
+            due: 0, stepped_at: NEVER, triggered_at: 0, frequency: 0, length: 0, step: 0, output: 0, volume: 0, fade_left: 0, fading: false, limit: false, settled: false, left: 0, right: 0
+        }; 4]
+        wave: [0u8; 16], noise: 0, noise_divider: 0, divided_at: NEVER, divide_late: 0, powered_at: now
+        clock_high: false, sequence: 0, uncounted: 0
+        sweep_frequency: 0, sweep_left: 0, sweep_on: false, sweep_down: false, sweep_due: NEVER
+    }
+}
+
+priv fn Channel.sync(mut c: Channel, mut s: Sync) {
+    s.u64(mut c.due)
+    s.u64(mut c.stepped_at)
+    s.u64(mut c.triggered_at)
+    s.u16(mut c.frequency)
+    s.u16(mut c.length)
+    s.u8(mut c.step)
+    s.u8(mut c.output)
+    s.u8(mut c.volume)
+    s.u8(mut c.fade_left)
+    s.bool(mut c.fading)
+    s.bool(mut c.limit)
+    s.bool(mut c.settled)
+    s.u8(mut c.left)
+    s.u8(mut c.right)
+}
+
+pub fn Psg.sync(mut p: Psg, mut s: Sync) {
+    s.u64(mut p.now)
+    s.bytes(mut p.registers)
+    s.u8(mut p.on)
+    for i in 0..4u64 { p.channels[i].sync(mut s) }
+    s.bytes(mut p.wave)
+    s.u16(mut p.noise)
+    s.u16(mut p.noise_divider)
+    s.u64(mut p.divided_at)
+    s.u8(mut p.divide_late)
+    s.u64(mut p.powered_at)
+    s.bool(mut p.clock_high)
+    s.u8(mut p.sequence)
+    s.u8(mut p.uncounted)
+    s.u16(mut p.sweep_frequency)
+    s.u8(mut p.sweep_left)
+    s.bool(mut p.sweep_on)
+    s.bool(mut p.sweep_down)
+    s.u64(mut p.sweep_due)
+}
+
+/// Lets time pass and tells `speaker` every change of a level. Call it before each write, before
+/// each edge of the sequencer clock and before samples are taken.
+pub fn Psg.run(mut p: Psg, until: u64, mut speaker: Speaker) {
+    if speaker.off() { return p.skip(until) }
+    if p.sweep_due <= until {
+        p.play(p.sweep_due, mut speaker)
+        p.stop_sweep()
+    }
+    p.play(until, mut speaker)
+}
+
+/// Lets time pass unheard.
+pub fn Psg.skip(mut p: Psg, until: u64) {
+    if p.sweep_due <= until {
+        for i in 0..4u64 { p.skip_channel(i, p.sweep_due) }
+        p.stop_sweep()
+    }
+    for i in 0..4u64 { p.skip_channel(i, until) }
+    p.now = until
+}
+
+priv fn Psg.stop_sweep(mut p: Psg) {
+    p.sweep_due = NEVER
+    p.stop(0)
+}
+
+@overflow(wrap)
+priv fn Psg.play(mut p: Psg, until: u64, mut speaker: Speaker) {
+    for i in 0..4u64 {
+        // A write or an edge of the clock may have changed the level.
+        p.tell(i, p.now, mut speaker)
+        if !p.playing(i) { continue }
+        let c = p.channels[i]
+        if c.left | c.right == 0 || (i != WAVE && c.volume == 0) {
+            p.skip_channel(i, until)
+            continue
+        }
+        match i {
+            WAVE => p.play_wave(until, mut speaker)
+            NOISE => p.play_noise(until, mut speaker)
+            _ => p.play_square(i, until, mut speaker)
+        }
+    }
+    p.now = until
+}
+
+/// The converters turn 0 into their highest level and 15 into their lowest.
+@inline
+@overflow(wrap)
+priv fn Psg.tell(p: Psg, i: u64, at: u64, mut speaker: Speaker) {
+    let level = (15 - 2 * p.digital(i).to_i32()) * GAIN
+    speaker.set_level(i, at, level * p.channels[i].left.to_i32(), level * p.channels[i].right.to_i32())
+}
+
+/// Output of a channel before its converter, 0 to 15.
+@inline
+@overflow(wrap)
+pub fn Psg.digital(p: Psg, i: u64) -> u8 {
+    let c = p.channels[i & 3]
+    if !p.playing(i & 3) {
+        0
+    } else if i == WAVE {
+        c.output >> WAVE_SHIFT[(p.registers[NR32] >> 5) & 3]
+    } else if c.output != 0 {
+        c.volume
+    } else {
+        0
+    }
+}
+
+/// Ticks between two steps of a square or wave channel.
+@inline
+@overflow(wrap)
+priv fn Channel.period(c: Channel, i: u64) -> u64 {
+    let period: u64 = 2048 - c.frequency.to_u64()
+    if i == WAVE { period } else { period * 2 }
+}
+
+@overflow(wrap)
+priv fn Psg.play_square(mut p: Psg, i: u64, until: u64, mut speaker: Speaker) {
+    let duty = DUTY[p.registers[i * 5 + 1] >> 6]
+    let period = p.channels[i].period(i)
+    while p.channels[i].due <= until {
+        let at = p.channels[i].due
+        p.channels[i].due = at + period
+        p.channels[i].stepped_at = at
+        p.channels[i].step = (p.channels[i].step + 1) & 7
+        let output = (duty >> p.channels[i].step) & 1
+        if output != p.channels[i].output {
+            p.channels[i].output = output
+            p.tell(i, at, mut speaker)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn Psg.play_wave(mut p: Psg, until: u64, mut speaker: Speaker) {
+    let period = p.channels[WAVE].period(WAVE)
+    while p.channels[WAVE].due <= until {
+        let at = p.channels[WAVE].due
+        p.channels[WAVE].due = at + period
+        p.channels[WAVE].step = (p.channels[WAVE].step + 1) & 31
+        p.channels[WAVE].stepped_at = at
+        let output = p.sample()
+        if output != p.channels[WAVE].output {
+            p.channels[WAVE].output = output
+            p.tell(WAVE, at, mut speaker)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn Psg.sample(p: Psg) -> u8 {
+    let step = p.channels[WAVE].step
+    (p.wave[(step >> 1) & 15] >> (4 - (step & 1) * 4)) & 15
+}
+
+@overflow(wrap)
+priv fn Psg.play_noise(mut p: Psg, until: u64, mut speaker: Speaker) {
+    let shift = p.registers[NR43] >> 4
+    while p.channels[NOISE].due <= until {
+        // The clock of the noise is slow against the divider, so go to the next rise of its bit at once.
+        let ticks = p.to_noise_step(shift)
+        let left = p.divisions(until)
+        if ticks > left {
+            p.divide(left)
+            return
+        }
+        p.divide(ticks)
+        p.move_noise(1)
+        let output = (p.noise & 1).to_u8()
+        if output != p.channels[NOISE].output {
+            p.channels[NOISE].output = output
+            p.tell(NOISE, p.divided_at, mut speaker)
+        }
+    }
+}
+
+/// Steps of the divider until its bit `shift` rises. The bits above 13 do not exist.
+@overflow(wrap)
+priv fn Psg.to_noise_step(p: Psg, shift: u8) -> u64 {
+    if shift > 13 { return NEVER }
+    let half = 1u64 << shift.to_u64()
+    ((half - 1 - p.noise_divider.to_u64()) & (2 * half - 1)) + 1
+}
+
+/// Steps of the divider up to `until`, which must not be before the next one.
+@overflow(wrap)
+priv fn Psg.divisions(p: Psg, until: u64) -> u64 {
+    let first = p.channels[NOISE].due + p.divide_late.to_u64()
+    if until < first { 1 } else { (until - first) / p.noise_period() + 1 }
+}
+
+@overflow(wrap)
+priv fn Psg.divide(mut p: Psg, ticks: u64) {
+    p.noise_divider = (p.noise_divider + ticks.to_u16()) & 0x3fff
+    p.divided_at = p.channels[NOISE].due + (ticks - 1) * p.noise_period()
+    if ticks > 1 { p.divided_at += p.divide_late.to_u64() }
+    p.channels[NOISE].due += ticks * p.noise_period() + p.divide_late.to_u64()
+    p.divide_late = 0
+}
+
+/// Ticks between two steps of the divider.
+@overflow(wrap)
+priv fn Psg.noise_period(p: Psg) -> u64 { std.num.max((p.registers[NR43] & 7).to_u64() * 4, 2) }
+
+/// Moves the shift register. Up to 14 steps do not see each other's result, or 6 when it is short.
+@overflow(wrap)
+priv fn Psg.move_noise(mut p: Psg, steps: u64) {
+    let short = p.registers[NR43] & 8 != 0
+    let most: u64 = if short { 6 } else { 14 }
+    let left = steps
+    while left > 0 {
+        let n = std.num.min(left, most).to_u16()
+        let ones: u16 = (1 << n) - 1
+        let fresh = ~(p.noise ^ (p.noise >> 1)) & ones
+        p.noise = (p.noise >> n) | (fresh << (15 - n))
+        if short { p.noise = (p.noise & ~(ones << (7 - n))) | (fresh << (7 - n)) }
+        left -= n.to_u64()
+    }
+}
+
+@overflow(wrap)
+priv fn Psg.skip_channel(mut p: Psg, i: u64, until: u64) {
+    let due = p.channels[i].due
+    if !p.playing(i) || due > until { return }
+    if i == NOISE {
+        let ticks = p.divisions(until)
+        let first = p.to_noise_step(p.registers[NR43] >> 4)
+        p.divide(ticks)
+        if ticks >= first {
+            p.move_noise(((ticks - first) >> ((p.registers[NR43] >> 4).to_u64() + 1)) + 1)
+            p.channels[i].output = (p.noise & 1).to_u8()
+        }
+        return
+    }
+    let period = p.channels[i].period(i)
+    let steps = (until - due) / period + 1
+    p.channels[i].due = due + steps * period
+    p.channels[i].stepped_at = due + (steps - 1) * period
+    let step = p.channels[i].step + steps.to_u8()
+    if i == WAVE {
+        p.channels[i].step = step & 31
+        p.channels[i].output = p.sample()
+    } else {
+        p.channels[i].step = step & 7
+        p.channels[i].output = (DUTY[p.registers[i * 5 + 1] >> 6] >> (step & 7)) & 1
+    }
+}
+
+/// An edge of the 512 Hz clock that drives length, sweep and envelope. Expects `run` up to now.
+@overflow(wrap)
+pub fn Psg.clock(mut p: Psg, high: bool) {
+    p.clock_high = high
+    if !p.powered() { return }
+    if high {
+        for i in 0..4u64 {
+            if i != WAVE && p.channels[i].fade_left == 0 { p.start_fading(i) }
+        }
+        return
+    }
+    if p.uncounted == 0 { p.sequence = (p.sequence + 1) & 7 } else {
+        p.uncounted -= 1
+        if p.uncounted == 1 { return }
+    }
+    for i in 0..4u64 {
+        if i != WAVE && p.channels[i].fading { p.fade(i) }
+    }
+    if p.sequence & 1 == 1 {
+        for i in 0..4u64 {
+            if p.registers[i * 5 + 4] & 0x40 != 0 { p.count_length(i) }
+        }
+    }
+    if p.sequence & 3 == 3 && !p.loading(0, if p.wiring == .Pocket { 2 } else { 4 }) {
+        p.sweep_left = (p.sweep_left - 1) & 7
+        p.sweep()
+    }
+    if p.sequence == 7 {
+        for i in 0..4u64 {
+            if !p.channels[i].fading && !p.loading(i, 2) { p.channels[i].fade_left = (p.channels[i].fade_left - 1) & 7 }
+        }
+    }
+}
+
+/// A trigger loads the timers of envelope and sweep, which takes some ticks.
+@overflow(wrap)
+priv fn Psg.loading(p: Psg, i: u64, ticks: u64) -> bool { p.now <= p.channels[i].triggered_at + ticks }
+
+pub fn Psg.powered(p: Psg) -> bool { p.registers[NR52] & 0x80 != 0 }
+
+/// NRx2 at the moment the clock rises decides whether the volume changes when it falls.
+@overflow(wrap)
+priv fn Psg.start_fading(mut p: Psg, i: u64) {
+    let envelope = p.registers[i * 5 + 2]
+    p.channels[i].fade_left = envelope & 7
+    if envelope & 7 != 0 {
+        p.channels[i].fading = true
+        p.channels[i].limit = p.channels[i].volume == if envelope & 8 != 0 { 15 } else { 0 }
+    }
+}
+
+@overflow(wrap)
+priv fn Psg.fade(mut p: Psg, i: u64) {
+    p.channels[i].fading = false
+    p.channels[i].settled = p.channels[i].settled || p.channels[i].limit
+    let envelope = p.registers[i * 5 + 2]
+    if p.channels[i].settled || envelope & 7 == 0 { return }
+    p.channels[i].volume = (p.channels[i].volume + if envelope & 8 != 0 { 1 } else { 255 }) & 15
+}
+
+@overflow(wrap)
+priv fn Psg.count_length(mut p: Psg, i: u64) {
+    if p.channels[i].length == 0 { return }
+    p.channels[i].length -= 1
+    if p.channels[i].length == 0 { p.stop(i) }
+}
+
+@overflow(wrap)
+priv fn Psg.stop(mut p: Psg, i: u64) { p.on &= ~(1 << i.to_u8()) }
+
+/// Expects `run` up to now.
+@overflow(wrap)
+pub fn Psg.write(mut p: Psg, register: u64, value: u8) {
+    let i = register / 5
+    if !p.powered() && register != NR52 {
+        // Without power the Pocket still loads the length counters.
+        if p.wiring == .Pocket && register < NR50 && register % 5 == 1 { p.load_length(i, value) }
+        return
+    }
+    let old = p.registers[register]
+    p.registers[register] = value
+    match register {
+        NR10 => p.write_sweep(old, value)
+        NR43 => p.set_noise_clock(old)
+        NR50 | NR51 => for c in 0..4u64 { p.connect(c) }
+        NR52 => p.switch_power(old, value)
+        _ => match register % 5 {
+            0 => p.switch_converter(i)
+            1 => p.load_length(i, value)
+            2 => if i != WAVE {
+                if p.playing(i) { p.disturb_envelope(i, old, value) }
+                p.switch_converter(i)
+            }
+            3 => p.set_frequency(i, (p.channels[i].frequency & 0x700) | value.to_u16())
+            _ => p.control(i, old, value)
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Psg.playing(p: Psg, i: u64) -> bool { (p.on >> i.to_u8()) & 1 != 0 }
+
+priv fn Psg.converter_on(p: Psg, i: u64) -> bool {
+    if i == WAVE { p.registers[NR30] & 0x80 != 0 } else { p.registers[i * 5 + 2] & 0xf8 != 0 }
+}
+
+priv fn Psg.switch_converter(mut p: Psg, i: u64) {
+    if p.converter_on(i) { p.connect(i) } else { p.stop(i) }
+}
+
+/// NR51 picks the outputs, NR50 their loudness.
+@overflow(wrap)
+priv fn Psg.connect(mut p: Psg, i: u64) {
+    if !p.converter_on(i) { return }
+    let sides = p.registers[NR51] >> i.to_u8()
+    let loudness = p.registers[NR50]
+    p.channels[i].left = if sides & 0x10 != 0 { ((loudness >> 4) & 7) + 1 } else { 0 }
+    p.channels[i].right = if sides & 1 != 0 { (loudness & 7) + 1 } else { 0 }
+}
+
+@overflow(wrap)
+priv fn Psg.load_length(mut p: Psg, i: u64, value: u8) {
+    p.channels[i].length = if i == WAVE { 256 - value.to_u16() } else { 64 - (value & 63).to_u16() }
+}
+
+@overflow(wrap)
+priv fn Psg.switch_power(mut p: Psg, old: u8, value: u8) {
+    p.registers[NR52] = value & 0x80
+    if (old ^ value) & 0x80 == 0 { return }
+    if value & 0x80 != 0 {
+        p.powered_at = p.now
+        // Switched on while the clock is high, the sequencer is one step ahead and waits for the clock
+        // to catch up: the first fall does nothing.
+        p.sequence = if p.clock_high { 1 } else { 0 }
+        p.uncounted = if p.clock_high { 2 } else { 0 }
+        return
+    }
+    p.on = 0
+    p.sweep_due = NEVER
+    p.noise_divider = 0
+    for register in 0..NR52 { p.registers[register] = 0 }
+    for i in 0..4u64 {
+        p.channels[i].frequency = 0
+        p.channels[i].step = 0
+        p.channels[i].output = 0
+        if p.wiring == .Color { p.channels[i].length = 0 }
+    }
+}
+
+/// The next step comes when it was due, except when the last one is so fresh that it takes the new
+/// length: at this very moment, and on the Color in the same pair of ticks.
+@overflow(wrap)
+priv fn Psg.set_frequency(mut p: Psg, i: u64, frequency: u16) {
+    p.channels[i].frequency = frequency
+    let stepped_at = p.channels[i].stepped_at
+    let odd = (p.now - p.powered_at) & 1
+    if i != WAVE && (stepped_at == p.now || (p.wiring == .Color && stepped_at + odd == p.now)) {
+        p.channels[i].due = stepped_at + p.channels[i].period(i)
+    }
+}
+
+/// NRx4.
+@overflow(wrap)
+priv fn Psg.control(mut p: Psg, i: u64, old: u8, value: u8) {
+    p.set_frequency(i, (p.channels[i].frequency & 0xff) | ((value & 7).to_u16() << 8))
+    let trigger = value & 0x80 != 0
+    // The length counter is driven by a gate that also falls here when the clock's next edge would not.
+    let extra = value & 0x40 != 0 && p.sequence & 1 == 1
+    if extra && old & 0x40 == 0 && p.channels[i].length != 0 {
+        p.channels[i].length -= 1
+        if p.channels[i].length == 0 && !trigger { p.stop(i) }
+    }
+    if !trigger { return }
+    if p.channels[i].length == 0 {
+        p.channels[i].length = if i == WAVE { 256 } else { 64 }
+        if extra { p.channels[i].length -= 1 }
+    }
+    p.trigger(i)
+}
+
+@overflow(wrap)
+priv fn Psg.trigger(mut p: Psg, i: u64) {
+    let playing = p.playing(i)
+    p.channels[i].triggered_at = p.now
+    if i == WAVE {
+        if p.wiring == .Pocket && playing && p.channels[i].due == p.now + 1 { p.garble_wave() }
+        p.channels[i].step = 0
+        p.channels[i].due = p.now + p.channels[i].period(i) + 3
+    } else {
+        let envelope = p.registers[i * 5 + 2]
+        p.channels[i].volume = envelope >> 4
+        p.channels[i].fade_left = envelope & 7
+        p.channels[i].fading = false
+        p.channels[i].settled = false
+        if !playing { p.channels[i].output = 0 }
+        if i == NOISE { p.trigger_noise() } else {
+            let odd = (p.now - p.powered_at) & 1
+            p.channels[i].due = p.now + p.channels[i].period(i) + odd + if playing { 2 } else { 4 }
+        }
+    }
+    if p.converter_on(i) { p.on |= 1 << i.to_u8() }
+    if i == 0 { p.trigger_sweep() }
+}
+
+@overflow(wrap)
+priv fn Psg.trigger_noise(mut p: Psg) {
+    p.noise = 0
+    p.channels[NOISE].output = 0
+    let phase = (p.now - p.powered_at) & 3
+    let ratio = p.registers[NR43] & 7
+    let lead: [u64; 4] = if ratio < 2 { [4, 5, 4, 5] } else { [2, 5, 4, 3] }
+    p.channels[NOISE].due = p.now + p.noise_period() + lead[phase]
+    p.divide_late = if ratio == 1 && (phase == 0 || phase == 3) { 2 } else { 0 }
+}
+
+/// The divider's bit that moves the noise may rise because another one is picked.
+@overflow(wrap)
+priv fn Psg.set_noise_clock(mut p: Psg, old: u8) {
+    if !p.playing(NOISE) { return }
+    if p.divided_at == p.now {
+        let lead: [u64; 4] = if p.registers[NR43] & 7 == 0 { [0, 0, 0, 0] } else { [2, 1, 0, 3] }
+        p.channels[NOISE].due = p.now + p.noise_period() + lead[(p.now - p.powered_at) & 3]
+        p.divide_late = 0
+    }
+    if !p.noise_bit(old >> 4) && p.noise_bit(p.registers[NR43] >> 4) {
+        p.move_noise(1)
+        p.channels[NOISE].output = (p.noise & 1).to_u8()
+    }
+}
+
+priv fn Psg.noise_bit(p: Psg, shift: u8) -> bool { (p.noise_divider >> shift.to_u16()) & 1 != 0 }
+
+/// Restarted while it reads its memory, the wave channel of the Pocket writes the bytes it is about to
+/// read over the first ones.
+@overflow(wrap)
+priv fn Psg.garble_wave(mut p: Psg) {
+    let at = (((p.channels[WAVE].step + 1) >> 1) & 15).to_u64()
+    if at < 4 {
+        p.wave[0] = p.wave[at]
+    } else {
+        for i in 0..4u64 { p.wave[i] = p.wave[(at & 12) + i] }
+    }
+}
+
+/// Memory of the wave channel. While the channel plays, only the byte it uses can be reached, and on
+/// the Pocket only at the moment it is read.
+@overflow(wrap)
+priv fn Psg.wave_index(p: Psg, at: u64) -> Option<u64> {
+    if p.on & 4 == 0 {
+        .Some(at & 15)
+    } else if p.wiring == .Color || p.channels[WAVE].stepped_at == p.now {
+        .Some(((p.channels[WAVE].step >> 1) & 15).to_u64())
+    } else {
+        .None
+    }
+}
+
+/// Expects `run` or `skip` up to now, as does `write_wave`.
+pub fn Psg.read_wave(p: Psg, at: u64) -> u8 {
+    match p.wave_index(at) {
+        .Some(i) => p.wave[i]
+        .None => 0xff
+    }
+}
+
+pub fn Psg.write_wave(mut p: Psg, at: u64, value: u8) {
+    if p.wave_index(at) is .Some(i) { p.wave[i] = value }
+}
+
+/// Expects `run` or `skip` up to now.
+pub fn Psg.read(p: Psg, register: u64) -> u8 {
+    p.registers[register] | UNREADABLE[register] | if register == NR52 { p.on } else { 0 }
+}
+
+/// A write to NRx2 while the channel plays moves its volume. This is how revision E of the Color does
+/// it, the only one whose behaviour is known in full.
+priv fn Psg.disturb_envelope(mut p: Psg, i: u64, old: u8, value: u8) {
+    if p.wiring == .Pocket {
+        // The Pocket sees all bits set for a moment.
+        p.move_volume(i, old, 0xff)
+        p.move_volume(i, 0xff, value)
+    } else {
+        p.move_volume(i, old, value)
+    }
+}
+
+@overflow(wrap)
+priv fn Psg.move_volume(mut p: Psg, i: u64, old: u8, value: u8) {
+    let c = p.channels[i]
+    if c.fading { p.channels[i].fade_left = value & 7 }
+    let steps = !c.settled && ((value & 7 != 0 && old & 7 == 0) || (value & 15 == 8 && old & 15 == 8))
+    let volume = c.volume
+    if (value ^ old) & 8 != 0 {
+        if value & 8 == 0 {
+            volume = 16 - volume
+        } else {
+            volume = if old & 7 == 0 && !c.settled { 15 - volume } else { 14 - volume }
+            steps = false
+        }
+    }
+    if steps {
+        volume += if value & 8 != 0 { 1 } else { 255 }
+    } else if value & 7 == 0 {
+        p.channels[i].fading = false
+    }
+    p.channels[i].volume = volume & 15
+}
+
+/// The next frequency: 2048 and above when it is out of range.
+@overflow(wrap)
+priv fn Psg.next_frequency(mut p: Psg) -> u16 {
+    let change = p.sweep_frequency >> (p.registers[NR10] & 7).to_u16()
+    if p.registers[NR10] & 8 == 0 { return p.sweep_frequency + change }
+    p.sweep_down = true
+    p.sweep_frequency - change
+}
+
+/// Works out the frequency after the next one, which switches the channel off when it is out of range.
+/// The change goes through a shift register, so the result takes a while.
+@overflow(wrap)
+priv fn Psg.look_ahead(mut p: Psg, delay: u64) {
+    let shift = (p.registers[NR10] & 7).to_u64()
+    p.sweep_due = if p.next_frequency() > 2047 {
+        p.now + delay + ((p.now - p.powered_at) & 1) + 2 * shift
+    } else {
+        NEVER
+    }
+}
+
+@overflow(wrap)
+priv fn Psg.trigger_sweep(mut p: Psg) {
+    p.sweep_frequency = p.channels[0].frequency
+    p.sweep_left = (p.registers[NR10] >> 4) & 7
+    p.sweep_on = p.registers[NR10] & 0x77 != 0
+    p.sweep_down = false
+    p.sweep_due = NEVER
+    if p.registers[NR10] & 7 != 0 { p.look_ahead(4) }
+}
+
+/// Changes the frequency when its time has come. With a time of 0 it waits until another is written.
+@overflow(wrap)
+priv fn Psg.sweep(mut p: Psg) {
+    let time = (p.registers[NR10] >> 4) & 7
+    if time == 0 || p.sweep_left != 0 { return }
+    p.sweep_left = time
+    if !p.sweep_on { return }
+    if p.registers[NR10] & 7 != 0 {
+        let frequency = p.next_frequency()
+        if frequency > 2047 { return p.stop(0) }
+        p.sweep_frequency = frequency
+        p.set_frequency(0, frequency)
+    }
+    p.look_ahead(2)
+}
+
+@overflow(wrap)
+priv fn Psg.write_sweep(mut p: Psg, old: u8, value: u8) {
+    if old & 8 != 0 && value & 8 == 0 && p.sweep_down { p.stop(0) }
+    // Without a shift the shift register stops.
+    if value & 7 == 0 && old & 7 != 0 && p.sweep_due > p.now + 3 { p.sweep_due = NEVER }
+    p.sweep()
+}

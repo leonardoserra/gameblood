@@ -1,0 +1,148 @@
+namespace gb
+
+/// A tone that sweeps up and fades, the wave channel and noise, all on. The program then sleeps.
+const NOTES: [u8; 70] = [
+    0x21, 0x5f, 0x01, // HL = the pairs below
+    0x2a, // LD A, (HL+)
+    0xb7, 0x28, 0x06, // end at 0
+    0x4f, 0x2a, 0xe2, // LD C, A / LD A, (HL+) / LD (FF00+C), A
+    0x18, 0xf7
+    0x76, 0x18, 0xfd // HALT, JR to it
+    0x26, 0x80, 0x24, 0x77, 0x25, 0xff
+    0x10, 0x35, 0x11, 0x80, 0x12, 0xf7, 0x13, 0x00, 0x14, 0x85
+    0x16, 0x40, 0x17, 0xf0, 0x18, 0x80, 0x19, 0x87
+    0x1a, 0x80, 0x1c, 0x20, 0x1d, 0x00, 0x1e, 0x87
+    0x20, 0x00, 0x21, 0xf0, 0x22, 0x45, 0x23, 0x80
+    0x30, 0x01, 0x31, 0x23, 0x32, 0x45, 0x33, 0x67
+    0x00, 0, 0, 0, 0, 0, 0
+]
+
+/// Runs for `frames` and returns the number of samples and the loudest of them.
+fn listen(mut machine: Gb, frames: u64) -> (u64, i32) {
+    let samples: Vec<i16> = Vec.filled(2048, 0)
+    let count: u64 = 0
+    let peak: i32 = 0
+    for _ in 0..frames {
+        machine.run_frame(true)
+        let pairs = machine.take_sound(mut samples)
+        count += pairs
+        for sample in samples[..pairs * 2] { peak = std.num.max(peak, sample.to_i32()) }
+    }
+    (count, peak)
+}
+
+test "ten seconds hold ten times as many samples as one second, at any rate" {
+    for rate in [48000u32, 44100, 48240] {
+        let machine = Gb.new(test_rom(0, 0, NOTES), .Pocket)?
+        machine.set_rate(rate)
+        let samples: Vec<i16> = Vec.filled(2048, 0)
+        let start = machine.now
+        let count: u64 = 0
+        while machine.now < start + 10 * SECOND {
+            let next = std.num.min(machine.now + FRAME, start + 10 * SECOND)
+            while machine.now < next { machine.step() }
+            count += machine.take_sound(mut samples)
+        }
+        assert count + 1 >= rate.to_u64() * 10 && count <= rate.to_u64() * 10 + 1
+    }
+}
+
+test "a frame with sound allocates nothing" {
+    for model in [Model.Pocket, Model.Color] {
+        let machine = Gb.new(test_rom(0, 0, NOTES), model)?
+        machine.set_rate(48000)
+        listen(mut machine, 2)
+        let samples: Vec<i16> = Vec.filled(2048, 0)
+        let before = std.perf.heap_allocs()
+        let peak: i32 = 0
+        for _ in 0..60u64 {
+            machine.run_frame(true)
+            let pairs = machine.take_sound(mut samples)
+            for sample in samples[..pairs * 2] { peak = std.num.max(peak, sample.to_i32()) }
+        }
+        assert std.perf.heap_allocs() == before
+        assert peak > 3500
+    }
+}
+
+test "a machine that is heard and one that is not reach the same state" {
+    let loud: u64 = 0
+    for seed in 1..200u64 {
+        let state = seed * 0x9e37_79b9
+        let model: Model = if seed % 2 == 0 { .Pocket } else { .Color }
+        let rom = if seed % 3 == 0 { test_rom(0x1b, 3, NOTES) } else { random_rom(0x1b, 3, 0x8000, mut state) }
+        rom[0x143] = 0x80
+        let heard = Gb.new(rom.clone(), model)?
+        let muted = Gb.new(move rom, model)?
+        heard.set_rate(48000)
+        let same = state
+        for _ in 0..6u64 {
+            stir(mut heard, mut state, 60)
+            if listen(mut heard, 1).1 > 1000 { loud += 1 }
+            stir(mut muted, mut same, 60)
+            muted.run_frame(true)
+        }
+        heard.run_sound()
+        muted.run_sound()
+        assert saved(mut heard) == saved(mut muted)
+    }
+    assert loud > 100
+}
+
+test "sound begins without a click" {
+    let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), .Pocket)?
+    machine.set_rate(48000)
+    assert listen(mut machine, 5).1 == 0
+    machine.set_rate(0)
+    machine.run_frame(true)
+    machine.set_rate(48000)
+    assert listen(mut machine, 5).1 == 0
+}
+
+test "random writes to the sound registers never trap" {
+    let loud: u64 = 0
+    for seed in 1..60u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = Gb.new(test_rom(0, 0, BUSY), if seed % 2 == 0 { .Pocket } else { .Color })?
+        machine.set_rate(if seed % 3 == 0 { 192_000 } else { 48000 })
+        for _ in 0..8u64 {
+            for _ in 0..200u64 {
+                let pick = random(mut state)
+                let register = 0x10 + ((pick >> 8) % 48).to_u8()
+                machine.store(0xff00 | register.to_u16(), if register == 0x26 { 0x80 } else { pick.to_u8() })
+                assert machine.load(0xff00 | ((pick >> 16) & 0x7f).to_u16()) <= 0xff
+                for _ in 0..(pick >> 48) % 16 { machine.step() }
+            }
+            if listen(mut machine, 1).1 > 1000 { loud += 1 }
+        }
+    }
+    assert loud > 100
+}
+
+test "a loaded state goes on sounding like the original" {
+    let machine = Gb.new(test_rom(0, 0, NOTES), .Color)?
+    let copy = Gb.new(test_rom(0, 0, BUSY), .Color)?
+    machine.set_rate(48000)
+    copy.set_rate(48000)
+    listen(mut machine, 5)
+    listen(mut copy, 9)
+    let r = chip.Sync.reader(saved(mut machine))
+    copy.sync(mut r)
+    // The capacitor forgets the difference.
+    listen(mut machine, 20)
+    listen(mut copy, 20)
+    let first: Vec<i16> = Vec.filled(2048, 0)
+    let second: Vec<i16> = Vec.filled(2048, 0)
+    machine.run_frame(true)
+    copy.run_frame(true)
+    let count = machine.take_sound(mut first)
+    let other = copy.take_sound(mut second)
+    assert count + 1 >= other && other + 1 >= count && count > 700
+    let sum: i64 = 0
+    let difference: i64 = 0
+    for i in 0..count * 2 {
+        sum += first[i].to_i64().abs()
+        difference += (first[i].to_i64().abs() - second[i].to_i64().abs())
+    }
+    assert sum > 100_000 && difference.abs() * 20 < sum
+}

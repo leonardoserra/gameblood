@@ -40,6 +40,30 @@ blargg/mem_timing-2/rom_singles/02-write_timing.gb	pocket	pass
 blargg/mem_timing-2/rom_singles/02-write_timing.gb	color	pass
 blargg/mem_timing-2/rom_singles/03-modify_timing.gb	pocket	pass
 blargg/mem_timing-2/rom_singles/03-modify_timing.gb	color	pass
+blargg/dmg_sound/rom_singles/01-registers.gb	pocket	pass
+blargg/dmg_sound/rom_singles/02-len ctr.gb	pocket	pass
+blargg/dmg_sound/rom_singles/03-trigger.gb	pocket	pass
+blargg/dmg_sound/rom_singles/04-sweep.gb	pocket	pass
+blargg/dmg_sound/rom_singles/05-sweep details.gb	pocket	pass
+blargg/dmg_sound/rom_singles/06-overflow on trigger.gb	pocket	pass
+blargg/dmg_sound/rom_singles/07-len sweep period sync.gb	pocket	pass
+blargg/dmg_sound/rom_singles/08-len ctr during power.gb	pocket	pass
+blargg/dmg_sound/rom_singles/09-wave read while on.gb	pocket	pass
+blargg/dmg_sound/rom_singles/10-wave trigger while on.gb	pocket	pass
+blargg/dmg_sound/rom_singles/11-regs after power.gb	pocket	pass
+blargg/dmg_sound/rom_singles/12-wave write while on.gb	pocket	pass
+blargg/cgb_sound/rom_singles/01-registers.gb	color	pass
+blargg/cgb_sound/rom_singles/02-len ctr.gb	color	pass
+blargg/cgb_sound/rom_singles/03-trigger.gb	color	pass
+blargg/cgb_sound/rom_singles/04-sweep.gb	color	pass
+blargg/cgb_sound/rom_singles/05-sweep details.gb	color	pass
+blargg/cgb_sound/rom_singles/06-overflow on trigger.gb	color	pass
+blargg/cgb_sound/rom_singles/07-len sweep period sync.gb	color	pass
+blargg/cgb_sound/rom_singles/08-len ctr during power.gb	color	pass
+blargg/cgb_sound/rom_singles/09-wave read while on.gb	color	pass
+blargg/cgb_sound/rom_singles/10-wave trigger while on.gb	color	pass
+blargg/cgb_sound/rom_singles/11-regs after power.gb	color	pass
+blargg/cgb_sound/rom_singles/12-wave.gb	color	pass
 mooneye-test-suite/acceptance/add_sp_e_timing.gb	pocket	pass
 mooneye-test-suite/acceptance/add_sp_e_timing.gb	color	pass
 mooneye-test-suite/acceptance/bits/mem_oam.gb	pocket	pass
@@ -220,6 +244,71 @@ mooneye-test-suite/misc/boot_div-cgbABCDE.gb	color	pass
 mooneye-test-suite/misc/boot_hwio-C.gb	color	pass
 mooneye-test-suite/misc/boot_regs-cgb.gb	color	pass
 mooneye-test-suite/misc/ppu/vblank_stat_intr-C.gb	color	pass
+same-suite/apu/channel_1/channel_1_align.gb	color	pass
+same-suite/apu/channel_1/channel_1_align_cpu.gb	color	pass
+same-suite/apu/channel_1/channel_1_delay.gb	color	pass
+same-suite/apu/channel_1/channel_1_duty.gb	color	pass
+same-suite/apu/channel_1/channel_1_duty_delay.gb	color	pass
+same-suite/apu/channel_1/channel_1_freq_change.gb	color	pass
+same-suite/apu/channel_1/channel_1_freq_change_timing-cgbDE.gb	color	pass
+same-suite/apu/channel_1/channel_1_nrx2_glitch.gb	color	pass
+same-suite/apu/channel_1/channel_1_nrx2_speed_change.gb	color	pass
+same-suite/apu/channel_1/channel_1_restart.gb	color	pass
+same-suite/apu/channel_1/channel_1_restart_nrx2_glitch.gb	color	pass
+same-suite/apu/channel_1/channel_1_stop_div.gb	color	pass
+same-suite/apu/channel_1/channel_1_stop_restart.gb	color	pass
+same-suite/apu/channel_1/channel_1_sweep.gb	color	pass
+same-suite/apu/channel_1/channel_1_sweep_restart.gb	color	pass
+same-suite/apu/channel_1/channel_1_sweep_restart_2.gb	color	pass
+same-suite/apu/channel_1/channel_1_volume.gb	color	pass
+same-suite/apu/channel_1/channel_1_volume_div.gb	color	pass
+same-suite/apu/channel_2/channel_2_align.gb	color	pass
+same-suite/apu/channel_2/channel_2_align_cpu.gb	color	pass
+same-suite/apu/channel_2/channel_2_delay.gb	color	pass
+same-suite/apu/channel_2/channel_2_duty.gb	color	pass
+same-suite/apu/channel_2/channel_2_duty_delay.gb	color	pass
+same-suite/apu/channel_2/channel_2_freq_change.gb	color	pass
+same-suite/apu/channel_2/channel_2_nrx2_glitch.gb	color	pass
+same-suite/apu/channel_2/channel_2_nrx2_speed_change.gb	color	pass
+same-suite/apu/channel_2/channel_2_restart.gb	color	pass
+same-suite/apu/channel_2/channel_2_restart_nrx2_glitch.gb	color	pass
+same-suite/apu/channel_2/channel_2_stop_div.gb	color	pass
+same-suite/apu/channel_2/channel_2_stop_restart.gb	color	pass
+same-suite/apu/channel_2/channel_2_volume.gb	color	pass
+same-suite/apu/channel_2/channel_2_volume_div.gb	color	pass
+same-suite/apu/channel_3/channel_3_and_glitch.gb	color	pass
+same-suite/apu/channel_3/channel_3_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_first_sample.gb	color	pass
+same-suite/apu/channel_3/channel_3_freq_change_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_restart_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_restart_during_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_restart_stop_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_shift_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_shift_skip_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_stop_delay.gb	color	pass
+same-suite/apu/channel_3/channel_3_stop_div.gb	color	pass
+same-suite/apu/channel_3/channel_3_wave_ram_dac_on_rw.gb	color	pass
+same-suite/apu/channel_3/channel_3_wave_ram_locked_write.gb	color	pass
+same-suite/apu/channel_3/channel_3_wave_ram_sync.gb	color	pass
+same-suite/apu/channel_4/channel_4_align.gb	color	pass
+same-suite/apu/channel_4/channel_4_delay.gb	color	pass
+same-suite/apu/channel_4/channel_4_equivalent_frequencies.gb	color	pass
+same-suite/apu/channel_4/channel_4_freq_change.gb	color	pass
+same-suite/apu/channel_4/channel_4_frequency_alignment.gb	color	pass
+same-suite/apu/channel_4/channel_4_lfsr.gb	color	pass
+same-suite/apu/channel_4/channel_4_lfsr15.gb	color	pass
+same-suite/apu/channel_4/channel_4_lfsr_15_7.gb	color	pass
+same-suite/apu/channel_4/channel_4_lfsr_7_15.gb	color	pass
+same-suite/apu/channel_4/channel_4_lfsr_restart.gb	color	pass
+same-suite/apu/channel_4/channel_4_lfsr_restart_fast.gb	color	pass
+same-suite/apu/channel_4/channel_4_volume_div.gb	color	pass
+same-suite/apu/div_trigger_volume_10.gb	color	pass
+same-suite/apu/div_write_trigger.gb	pocket	pass
+same-suite/apu/div_write_trigger.gb	color	pass
+same-suite/apu/div_write_trigger_10.gb	pocket	pass
+same-suite/apu/div_write_trigger_10.gb	color	pass
+same-suite/apu/div_write_trigger_volume.gb	color	pass
+same-suite/apu/div_write_trigger_volume_10.gb	color	pass
 same-suite/dma/gbc_dma_cont.gb	color	pass
 same-suite/dma/gdma_addr_mask.gb	color	pass
 same-suite/dma/hdma_lcd_off.gb	color	pass
@@ -741,7 +830,7 @@ gbmicrotest/win8_b.gb	pocket	pass
 gbmicrotest/win9_a.gb	pocket	pass
 gbmicrotest/win9_b.gb	pocket	pass
 blargg/interrupt_time/interrupt_time	pocket	pass
-blargg/interrupt_time/interrupt_time	color	fail
+blargg/interrupt_time/interrupt_time	color	pass
 dmg-acid2/dmg-acid2	pocket	pass
 dmg-acid2/dmg-acid2	color	pass
 cgb-acid2/cgb-acid2	color	pass
@@ -891,7 +980,7 @@ gambatte/m2int_m3stat/scx	pocket	8
 gambatte/m2int_m3stat/scx	color	26
 gambatte/miscmstatirq	pocket	138
 gambatte/miscmstatirq	color	136
-gambatte/oam_access	pocket	25
+gambatte/oam_access	pocket	24
 gambatte/oam_access	color	44
 gambatte/oamdma	pocket	380
 gambatte/oamdma	color	297
@@ -899,10 +988,10 @@ gambatte/scx_during_m3	pocket	2
 gambatte/scx_during_m3	color	3
 gambatte/serial	pocket	36
 gambatte/serial	color	44
-gambatte/sound	pocket	22
-gambatte/sound	color	30
+gambatte/sound	pocket	139
+gambatte/sound	color	160
 gambatte/speedchange	pocket	2
-gambatte/speedchange	color	121
+gambatte/speedchange	color	161
 gambatte/sprites	pocket	75
 gambatte/sprites	color	133
 gambatte/sprites/enable	color	4

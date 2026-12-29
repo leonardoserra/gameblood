@@ -1,18 +1,5 @@
 namespace gb
 
-/// Bits of FF10-FF3F that read as 1.
-priv const SOUND_UNREADABLE: [u8; 48] = [
-    0x80, 0x3f, 0x00, 0xff, 0xbf, 0xff, 0x3f, 0x00, 0xff, 0xbf, 0x7f, 0xff, 0x9f, 0xff, 0xbf, 0xff,
-    0xff, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x70, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-]
-/// FF10-FF3F as the boot ROM leaves them.
-priv const SOUND_BOOT: [u8; 48] = [
-    0x80, 0xbf, 0xf3, 0xff, 0xbf, 0xff, 0x3f, 0x00, 0xff, 0xbf, 0x7f, 0xff, 0x9f, 0xff, 0xbf, 0xff,
-    0xff, 0x00, 0x00, 0xbf, 0x77, 0xf3, 0xf1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-]
-
 /// One M-cycle.
 @inline(always)
 @overflow(wrap)
@@ -128,13 +115,9 @@ priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
         0x72 | 0x73 if gb.model == .Color => gb.scratch[low - 0x72]
         0x74 if gb.color => gb.scratch[2]
         0x75 if gb.model == .Color => gb.scratch[3] | 0x8f
-        // PCM12 and PCM34, the levels of four silent channels.
-        0x76 | 0x77 if gb.model == .Color => 0
+        0x76 | 0x77 if gb.model == .Color => gb.load_pcm(low)
         0xff => gb.enabled
-        _ => {
-            let sound = low - 0x10
-            if sound < 48 { gb.sound[sound] | SOUND_UNREADABLE[sound] } else { 0xff }
-        }
+        _ => if low >= 0x10 && low < 0x40 { gb.load_sound(low) } else { 0xff }
     }
 }
 
@@ -175,9 +158,6 @@ priv fn Gb.store_high(mut gb: Gb, at: u16, value: u8) {
         0x74 if gb.color => gb.scratch[2] = value
         0x75 if gb.model == .Color => gb.scratch[3] = value
         0xff => gb.enabled = value
-        _ => {
-            let sound = low - 0x10
-            if sound < 48 { gb.sound[sound] = value }
-        }
+        _ => if low >= 0x10 && low < 0x40 { gb.store_sound(low, value) }
     }
 }

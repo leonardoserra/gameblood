@@ -147,6 +147,7 @@ priv fn Gb.sleep(mut gb: Gb, notice: u64) {
 /// Ends HALT. A block of video RAM that waited for the CPU moves now.
 fn Gb.wake_up(mut gb: Gb) {
     gb.cpu.mode = .Running
+    if gb.timer.shift != gb.step >> 3 { gb.settle_counter() }
     if gb.hdma.waiting {
         gb.hdma.waiting = false
         gb.request_block()
@@ -175,11 +176,13 @@ fn Gb.stop(mut gb: Gb) {
         return
     }
     if gb.speed_armed { return gb.change_speed(pending) }
-    gb.cpu.mode = .Stopped
     gb.write_div()
-    // The system counter stands still, and with it the timer and the link port.
+    gb.run_sound()
+    gb.cpu.mode = .Stopped
+    // The system counter stands still, and with it the timer, the link port and the sound.
     gb.timer.due = NEVER
     gb.serial.due = NEVER
+    gb.sound.due = NEVER
     gb.schedule()
 }
 
@@ -194,15 +197,34 @@ priv fn Gb.change_speed(mut gb: Gb, pending: bool) {
     gb.step = 12 - gb.step
     let late: u64 = if gb.step == 4 { 8 } else { 0 }
     gb.timer.zero_at += late
+    // The system counter keeps the high speed until a change to normal speed is complete.
+    if pending || gb.step == 4 { gb.timer.shift = gb.step >> 3 }
+    // The sound clock gains two ticks in the change to normal speed.
+    if gb.step == 8 { gb.sound.slept -= 8 }
+    gb.schedule_sound()
     gb.schedule_serial()
     gb.schedule_timer()
     if !pending { gb.wake = gb.now + SPEED_PAUSE + late }
     gb.schedule()
 }
 
+/// The system counter goes on from where it is at the speed of the CPU.
+@overflow(wrap)
+priv fn Gb.settle_counter(mut gb: Gb) {
+    gb.count_tima()
+    let counter = gb.counter()
+    gb.timer.shift = gb.step >> 3
+    gb.timer.zero_at = gb.now - (counter << gb.timer.shift)
+    gb.schedule_sound()
+    gb.schedule_serial()
+    gb.schedule_timer()
+}
+
 fn Gb.leave_stop(mut gb: Gb) {
     gb.cpu.mode = .Running
     gb.timer.zero_at = gb.now
+    gb.sound.slept = gb.now - (gb.sound.psg.now << TICK)
+    gb.schedule_sound()
     if gb.timer.reloading { gb.timer.due = gb.now }
     gb.schedule_serial()
     gb.schedule_timer()

@@ -1,0 +1,128 @@
+namespace chip
+
+/// Sources that can be heard at the same time.
+priv const SOURCES: u64 = 4
+/// Samples that can wait to be taken, and the room for the piece of sound that is being made.
+priv const WAITING: u64 = 3500
+priv const ROOM: u64 = 4096
+/// Fraction bits of a level in `changes`.
+priv const FRACTION: i64 = 12
+
+/// Turns levels that change at any time into samples: each sample is the average of the level over its
+/// period. A change of level is stored as what it adds to the sample it falls in and to the next one.
+/// The running sum of these changes is the sound.
+@derive(Eq)
+pub struct Speaker {
+    /// Samples per tick, as a fraction of 2^32. 0 when the sound is off.
+    pub pace: u64
+    /// Time up to which all levels are known, and its place in the sound, in samples of 2^32.
+    pub now: u64
+    pub place: u64
+    /// Number of the next sample to take.
+    pub taken: u64
+    /// Left and right in turn.
+    pub changes: Vec<i32>
+    pub levels: [[i32; 2]; 4]
+    pub sum: [i64; 2]
+    /// Charge of the capacitors behind the outputs, in 2^16 parts of a sample value.
+    pub charge: [i64; 2]
+    /// Ticks in which a capacitor takes on all but 1/e of a new level.
+    pub inertia: u64
+    /// The part of the difference that it takes on per sample, in 2^16 parts.
+    pub leak: i64
+}
+
+/// The sound is off until `set_rate`. Nothing is allocated later.
+pub fn Speaker.new(inertia: u64) -> Speaker {
+    Speaker {
+        pace: 0, now: 0, place: 0, taken: 0, changes: Vec.filled<i32>(2 * ROOM, 0)
+        levels: [[0, 0]; 4], sum: [0, 0], charge: [0, 0], inertia, leak: 0
+    }
+}
+
+pub fn Speaker.off(s: Speaker) -> bool { s.pace == 0 }
+
+/// Samples per second, 0 for no sound. Small changes while it plays steer the speed. Call it after
+/// `finish`.
+@overflow(wrap)
+pub fn Speaker.set_rate(mut s: Speaker, rate: u32) {
+    s.pace = (rate.to_u64() << 32) / TICKS
+    // Close to 1 - exp(-1 / (inertia in samples)).
+    s.leak = ((TICKS << 17) / (2 * s.inertia * rate.to_u64() + TICKS)).to_i64()
+}
+
+/// Lets the capacitors take on the present levels at once, for a start without a click.
+@overflow(wrap)
+pub fn Speaker.settle(mut s: Speaker) {
+    s.charge = [0, 0]
+    for level in s.levels {
+        s.charge[0] += level[0].to_i64() << 16
+        s.charge[1] += level[1].to_i64() << 16
+    }
+}
+
+/// From time `at` on, `source` holds these levels. `at` must not be before `finish`.
+@overflow(wrap)
+pub fn Speaker.set_level(mut s: Speaker, source: u64, at: u64, left: i32, right: i32) {
+    let old = s.levels[source]
+    if old[0] == left && old[1] == right { return }
+    s.levels[source] = [left, right]
+    let place = s.place + (at - s.now) * s.pace
+    let first = (place >> 32) * 2
+    let passed = ((place >> 16) & 0xffff).to_i64()
+    s.add(first, (left - old[0]).to_i64(), passed)
+    s.add(first + 1, (right - old[1]).to_i64(), passed)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Speaker.add(mut s: Speaker, first: u64, change: i64, passed: i64) {
+    let next = ((change * passed) >> (16 - FRACTION)).to_i32()
+    s.changes[first & (2 * ROOM - 1)] += (change << FRACTION).to_i32() - next
+    s.changes[(first + 2) & (2 * ROOM - 1)] += next
+}
+
+/// All levels are known up to `until`. When nobody takes the samples, the oldest are dropped. Levels
+/// may change for up to 500 samples between two calls.
+@overflow(wrap)
+pub fn Speaker.finish(mut s: Speaker, until: u64) {
+    s.place += (until - s.now) * s.pace
+    s.now = until
+    let ready = s.ready()
+    if ready > WAITING {
+        for _ in 0..std.num.min(ready - WAITING, ROOM) {
+            s.take_sum(0)
+            s.take_sum(1)
+            s.taken += 1
+        }
+        s.taken = (s.place >> 32) - WAITING
+    }
+}
+
+/// Samples per output that can be taken.
+@overflow(wrap)
+pub fn Speaker.ready(s: Speaker) -> u64 { ((s.place >> 32) - s.taken) & 0xffff_ffff }
+
+@inline(always)
+@overflow(wrap)
+priv fn Speaker.take_sum(mut s: Speaker, side: u64) {
+    let i = (s.taken * 2 + side) & (2 * ROOM - 1)
+    s.sum[side] += s.changes[i].to_i64()
+    s.changes[i] = 0
+}
+
+/// Fills `out` with left and right in turn. Returns the number of pairs.
+@overflow(wrap)
+pub fn Speaker.take(mut s: Speaker, mut out: [i16]) -> u64 {
+    let count = std.num.min(s.ready(), out.len() / 2)
+    for i in 0..count {
+        for side in 0..2u64 {
+            s.take_sum(side)
+            let level = (s.sum[side] << (16 - FRACTION)) - s.charge[side]
+            s.charge[side] += (level * s.leak) >> 16
+            out[i * 2 + side] = std.num.clamp((level + 0x8000) >> 16, -32768, 32767).to_i16()
+        }
+        s.taken += 1
+    }
+    count
+}

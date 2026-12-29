@@ -133,6 +133,11 @@ test "a loaded state equals the original in every field and stays equal" {
             }
         }
         if machine.video.phase == .Draw { machine.store(0xff43, random(mut state).to_u8()) }
+        // Others while the sweep is about to switch its channel off.
+        if seed % 5 == 1 && machine.cpu.mode != .Stopped {
+            for write in [(0x26u8, 0x80u8), (0x10, 0x17), (0x12, 0xf0), (0x13, 0xff), (0x14, 0x87)] { machine.store_sound(write.0, write.1) }
+            assert machine.sound.psg.sweep_due != NEVER
+        }
         assert machine != copy
         let r = chip.Sync.reader(saved(mut machine))
         copy.sync(mut r)
@@ -367,8 +372,8 @@ test "a halted CPU sleeps through a frame in a few steps" {
         machine.step()
         steps += 1
     }
-    // 4 in each line that is drawn, and a few more.
-    assert steps < 620
+    // 4 in each line that is drawn, 17 edges of the sound clock, and a few more.
+    assert steps < 640
 }
 
 test "with the LCD off a frame still takes one frame of time" {

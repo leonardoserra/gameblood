@@ -1,7 +1,7 @@
 namespace tool
 
 const USAGE: str = """
-    tool run ROM [--frames N] [--model pocket|color] [--png OUT.png] [--keys 120:start,130:-,200:a+right]
+    tool run ROM [--frames N] [--model pocket|color] [--png OUT.png] [--wav OUT.wav] [--keys 120:start,130:-,200:a+right]
     tool bench ROM [--frames N] [--model pocket|color]
     tool suite gb DIR
 
@@ -50,6 +50,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     let rom = std.sys.Fs.read(args[1])?
     let model: gb.Model = if rom.len() > 0x143 && rom[0x143] & 0x80 != 0 { .Color } else { .Pocket }
     let png = ""
+    let wav = ""
     let presses: Vec<Press> = []
     let i: u64 = 2
     while i < args.len() {
@@ -62,6 +63,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
                 _ => fail Usage {}
             }
             "--png" => png = args[i + 1].clone()
+            "--wav" => wav = args[i + 1].clone()
             "--keys" => presses = parse_presses(args[i + 1])?
             _ => fail Usage {}
         }
@@ -70,6 +72,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     match args[0] {
         "run" => {
             let run = Run.new(gb.Gb.new(move rom, model)?, move presses)
+            if wav != "" { std.sys.Fs.write(wav, run.record(frames * gb.FRAME))? }
             let pixels = run.picture_at(frames * gb.FRAME)
             std.sys.Stdio.write_out(run.sent)?
             if png != "" {
@@ -149,6 +152,44 @@ fn Run.step(mut run: Run) {
     run.sending = sending
 }
 
+/// Runs to master time `at` and returns the sound as a WAV file.
+@overflow(wrap)
+fn Run.record(mut run: Run, at: u64) -> Vec<u8> {
+    run.gb.draw = false
+    run.gb.set_rate(48000)
+    let data: Vec<u8> = []
+    let samples: Vec<i16> = Vec.filled(4096, 0)
+    while run.gb.now < at {
+        let next = std.num.min(run.gb.now + gb.FRAME, at)
+        while run.gb.now < next { run.step() }
+        let count = run.gb.take_sound(mut samples) * 2
+        for sample in samples[..count] { push_number(mut data, sample.to_u16().to_u32(), 2) }
+    }
+    run.gb.set_rate(0)
+    let size = data.len().to_u32()
+    let file: Vec<u8> = []
+    file.push_bytes(b"RIFF")
+    push_number(mut file, size + 36, 4)
+    file.push_bytes(b"WAVEfmt ")
+    push_number(mut file, 16, 4)
+    // Whole numbers, two channels.
+    push_number(mut file, 1, 2)
+    push_number(mut file, 2, 2)
+    push_number(mut file, 48000, 4)
+    push_number(mut file, 48000 * 4, 4)
+    push_number(mut file, 4, 2)
+    push_number(mut file, 16, 2)
+    file.push_bytes(b"data")
+    push_number(mut file, size, 4)
+    file.push_bytes(data)
+    file
+}
+
+/// The lowest byte first.
+priv fn push_number(mut out: Vec<u8>, value: u32, count: u64) {
+    for i in 0..count { out.push((value >> (8 * i).to_u32()).to_u8()) }
+}
+
 /// Runs to master time `at` and on to the end of a frame. Returns its RGBA pixels.
 fn Run.picture_at(mut run: Run, at: u64) -> Vec<u8> {
     run.gb.draw = false
@@ -162,13 +203,23 @@ fn Run.picture_at(mut run: Run, at: u64) -> Vec<u8> {
 }
 
 priv fn bench(move rom: Vec<u8>, model: gb.Model, frames: u64) needs { std.sys.Stdio } fails { gb.CartridgeError, std.sys.IoError } {
-    let machine = gb.Gb.new(rom.clone(), model)?
-    machine.run_frame(true)
-    let allocs = std.perf.heap_allocs()
-    let start = std.perf.now_ns()
-    for _ in 0..frames { machine.run_frame(true) }
-    let micros = (std.perf.now_ns() - start) / 1000 / frames
-    allocs = (std.perf.heap_allocs() - allocs) / frames
+    let samples: Vec<i16> = Vec.filled(4096, 0)
+    for rate in [0u32, 48000] {
+        let machine = gb.Gb.new(rom.clone(), model)?
+        machine.set_rate(rate)
+        machine.run_frame(true)
+        let allocs = std.perf.heap_allocs()
+        let start = std.perf.now_ns()
+        for _ in 0..frames {
+            machine.run_frame(true)
+            machine.take_sound(mut samples)
+        }
+        let micros = (std.perf.now_ns() - start) / 1000 / frames
+        allocs = (std.perf.heap_allocs() - allocs) / frames
+        let digits = "${1000 + micros % 1000}"
+        let name = if rate == 0 { "muted" } else { "with sound" }
+        std.sys.Stdio.write_out("$name: ${micros / 1000}.${digits[1..]} ms per frame, $allocs heap allocations per frame\n")?
+    }
 
     let sleeper = gb.Gb.new(move rom, model)?
     let begin = sleeper.now
@@ -180,6 +231,5 @@ priv fn bench(move rom: Vec<u8>, model: gb.Model, frames: u64) needs { std.sys.S
         if asleep { halted += sleeper.now - before }
     }
     let share = halted * 100 / (sleeper.now - begin)
-    let digits = "${1000 + micros % 1000}"
-    std.sys.Stdio.write_out("${micros / 1000}.${digits[1..]} ms per frame, $allocs heap allocations per frame, $share% halted, $frames frames\n")?
+    std.sys.Stdio.write_out("$share% halted, $frames frames\n")?
 }
