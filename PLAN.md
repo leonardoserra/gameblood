@@ -104,4 +104,5 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 - Cartridge chips MBC6, MBC7, MMM01, HuC1, HuC3, TAMA5, and Advance tilt, gyro and solar sensors. The app names the unsupported chip instead of failing silently.
 - Register writes that land between the two or three reads of one tile fetch act on whole tiles. Finer steps need a renderer that works dot by dot, which costs time and energy on every line of every game.
 - On the Pocket, a disabled window inserts one stray pixel only in the line where it is switched off. Pan Docs describes it for later lines too, but a test ROM checked on that console contradicts this.
+- The thinner sound of the Pocket and Color: their output filter removes most of the bass below about 700 Hz. All models here use the gentle filter of the first Game Boy, so music keeps its bass.
 - Original BIOS and boot ROM files. Their documented behaviour is written in Blood; no copyrighted file is needed or shipped.
