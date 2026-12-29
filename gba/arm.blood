@@ -428,7 +428,9 @@ fn Gba.load_block(mut gba: Gba, op: u32) {
         gba.cpu.r[left.trailing_zeros() & 15] = gba.load32(at, kind)
         left &= left - 1
         at += 4
-        kind = WORD_NEXT
+        // Each block of 128 KB of the cartridge begins with a non-sequential access. The other memories do
+        // not tell the two kinds apart.
+        kind = if at & 0x1_ffff == 0 { WORD } else { WORD_NEXT }
     }
     gba.idle(1)
     if user { gba.cpu.switch_mode(mode) }

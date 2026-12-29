@@ -229,6 +229,18 @@ test "ARM instructions take the documented cycles" {
     }
 }
 
+test "a block load pays for a non-sequential access where 128 KB of the cartridge begin" {
+    // Three words of 8 cycles at first and 6 in sequence, 1 cycle for the opcode and 1 internal
+    for case in [(0x0801_fff0u32, 22u64), (0x0801_fff8, 24), (0x07ff_fffc, 17)] {
+        let machine = boot([])?
+        // LDMIA R9, {R0-R2}
+        machine.store32(0x0300_0000, 0xe899_0007, WORD)
+        machine.cpu.r[9] = case.0
+        go(mut machine, 0x0300_0000, false)
+        assert time(mut machine) == case.1
+    }
+}
+
 test "opcodes from the cartridge cost its wait states, or nothing while the prefetch buffer is ahead" {
     // MOV R0, 1 eight times, MUL R0, R1, then MOV R0, 1
     let code: Vec<u16> = Vec.filled(40, 0x2001)
