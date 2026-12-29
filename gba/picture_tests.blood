@@ -380,24 +380,55 @@ test "a reference point counts from the line it is written in, and starts again 
     assert machine.frame[0] == 16 && machine.frame[20 * 240] == 36
 }
 
-test "a background that is switched on in the middle of a frame appears three lines later, and leaves at once" {
+test "a rotated background below a part in mode 0 begins there, also if it was switched on above" {
     let machine = columns()?
-    run_to_line(mut machine, 20)
-    machine.store16(0x0400_0000, 0x004, HALF)
-    run_to_line(mut machine, 30)
+    // One column to the right in each line
+    machine.store16(0x0400_0022, 0x100, HALF)
+    machine.store16(0x0400_0000, 0x400, HALF)
+    run_to_line(mut machine, 98)
     machine.store16(0x0400_0000, 0x404, HALF)
     machine.run_frame(true)
-    let shown: Vec<u64> = [y for y in 0..160u64 if machine.frame[y * 240 + 7] == 0]
-    assert shown == [y for y in 20..33u64]
-    // The first cycles of a line count as the line before.
-    run_to_line(mut machine, 40)
-    machine.store16(0x0400_0000, 0x004, HALF)
-    while machine.io[VCOUNT] != 50 { machine.step() }
-    machine.now = machine.video.line_at + 10
-    machine.store16(0x0400_0000, 0x404, HALF)
-    machine.run_frame(true)
-    shown = [y for y in 0..160u64 if machine.frame[y * 240 + 7] == 0]
-    assert shown == [y for y in 40..52u64]
+    assert [machine.frame[y * 240].to_u64() for y in 98..160u64] == [y for y in 0..62u64]
+}
+
+/// Runs to a cycle of a line and writes DISPCNT there.
+@overflow(wrap)
+fn switch_at(mut machine: Gba, line: u16, cycle: u64, control: u32) {
+    run_to_line(mut machine, line)
+    machine.now = machine.video.line_at + cycle
+    machine.store16(0x0400_0000, control, HALF)
+}
+
+test "a background or the whole screen appears three lines after it is switched on, and leaves at once" {
+    // Without the background; blank
+    for (hidden, pixel) in [(0x004u32, 0u16), (0x484, 0x7fff)] {
+        let machine = columns()?
+        switch_at(mut machine, 20, 51, hidden)
+        switch_at(mut machine, 30, 51, 0x404)
+        // The first cycles of a line count as the line before.
+        switch_at(mut machine, 40, 51, hidden)
+        switch_at(mut machine, 50, 13, 0x404)
+        // On again in the line after the next one: that line looks back to one with the background.
+        switch_at(mut machine, 64, 13, hidden)
+        switch_at(mut machine, 65, 51, 0x404)
+        machine.run_frame(true)
+        let lines: Vec<u16> = [y for y in 0..160u16 if machine.frame[y.to_u64() * 240 + 7] == pixel]
+        assert lines == [y for y in 0..160u16 if (y >= 20 && y < 33) || (y >= 40 && y < 52) || y == 64 || y == 66 || y == 67]
+    }
+}
+
+test "what is switched on in the last lines of VBlank shows from line 0 on" {
+    // Without the background; blank
+    for hidden in [0x004u32, 0x484] {
+        // The last write is in the first cycles of line 0.
+        for (line, cycle) in [(226u16, 51u64), (227, 51), (0, 13)] {
+            let machine = columns()?
+            switch_at(mut machine, 161, 51, hidden)
+            switch_at(mut machine, line, cycle, 0x404)
+            machine.run_frame(true)
+            assert [y for y in 0..160u64 if machine.frame[y * 240 + 7] != 7].is_empty()
+        }
+    }
 }
 
 test "the edges of a window act in their own line, so a window without a reachable end stays open" {
@@ -425,10 +456,11 @@ test "the edges of a window act in their own line, so a window without a reachab
 test "objects are drawn one line ahead, so a write between two lines misses the next one" {
     let machine = boot([0xeaff_fffe])?
     machine.store16(0x0500_0202, 0x1f, HALF)
-    for i in 0..0x100u32 { machine.store32(0x0601_0000 + 4 * i, 0x1111_1111, WORD) }
+    for i in 0..0x200u32 { machine.store32(0x0601_0000 + 4 * i, 0x1111_1111, WORD) }
     for i in 0..128u32 { machine.store16(0x0700_0000 + 8 * i, 0x200, HALF) }
-    // 64x64 at the left edge
+    // 64x64 at the left edge, and one of double size that ends exactly where the lines start again at 0
     machine.store32(0x0700_0000, 0xc000_0000, WORD)
+    machine.store32(0x0700_0008, 0xc064_0380, WORD)
     machine.store16(0x0400_0000, 0x1040, HALF)
     machine.run_frame(true)
     run_to_line(mut machine, 30)
@@ -437,6 +469,8 @@ test "objects are drawn one line ahead, so a write between two lines misses the 
     machine.run_frame(true)
     let shown: Vec<u64> = [y for y in 0..160u64 if machine.frame[y * 240] != 0]
     assert shown == [y for y in 0..32u64]
+    shown = [y for y in 0..160u64 if machine.frame[y * 240 + 100] != 0]
+    assert shown == [y for y in 128..160u64]
 }
 
 test "a transparent object with a higher priority passes it on to the object it covers" {

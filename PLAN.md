@@ -46,7 +46,7 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
 
 - **Performance**
   - A master clock and a `next` event time. An instruction costs one add and one compare; video, timers and sound run only when their event is due or their registers are touched.
-  - Video is drawn a line at a time. A register write in the middle of a line first draws the pixels before it.
+  - Video is drawn a line at a time. On the Pocket and Color, a register write in the middle of a line first draws the pixels before it.
   - Hot functions use `@overflow(wrap)`, masks and fixed-size arrays so the optimizer can drop checks.
 - **Memory**
   - One ROM copy, padded to a power of two. Other memories are allocated once per game.
@@ -132,6 +132,7 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 - Register writes that land between the two or three reads of one tile fetch act on whole tiles. Finer steps need a renderer that works dot by dot, which costs time and energy on every line of every game.
 - On the Pocket, a disabled window inserts one stray pixel only in the line where it is switched off. Pan Docs describes it for later lines too, but a test ROM checked on that console contradicts this.
 - The thinner sound of the Pocket and Color: their output filter removes most of the bass below about 700 Hz. All models here use the gentle filter of the first Game Boy, so music keeps its bass.
+- On the Advance, a line is drawn whole with the registers it has when its visible part ends, so a write in the middle of a line acts on all of it. The hardware offers an interrupt and DMA between the lines for such changes, and a renderer for parts of a line would be much code for the few pixels before a late write.
 - On the Advance: the slower fetch where opcodes cross into the next 128 KB of the cartridge (a few cycles in 65,536 instructions), what a load leaves on the bus for THUMB code in the fast RAM that then reads unmapped memory, and the carry flag after a multiplication, which the CPU's manual calls meaningless. Each would cost time in every game and is not known to matter in one.
 - Cheat codes that cannot be read or have no counterpart; the app says so when one is added.
   - Encoded codes of the Xploder GB, which start with `0D` or `0C`. Their byte table is published nowhere. Comparing lists of the same games recovers about 110 of its 256 entries, and a wrong entry would write to a wrong address. The same device also takes the plain `01` codes above.

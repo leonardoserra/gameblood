@@ -24,8 +24,8 @@ pub struct Video {
     pub due: u64
     /// The reference points of the backgrounds 2 and 3, X and Y each, for the current line.
     pub origin: [u32; 4]
-    /// The switches of the backgrounds at the start of this line and of the two before it, a byte each.
-    pub switches: u32
+    /// DISPCNT at the start of this line and of the two before it, 16 bits each.
+    pub switches: u64
     /// Bits 0 and 1: the current line is inside the top and bottom edge of the window.
     pub windows_open: u8
 }
@@ -34,7 +34,7 @@ fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u64(mut v.line_at)
     s.u64(mut v.due)
     for i in 0..4u64 { s.u32(mut v.origin[i]) }
-    s.u32(mut v.switches)
+    s.u64(mut v.switches)
     s.u8(mut v.windows_open)
 }
 
@@ -45,7 +45,8 @@ fn Gba.video_event(mut gba: Gba) {
         gba.video.due = gba.video.line_at + LINE
         if gba.io[VCOUNT] < 160 {
             if gba.draw { gba.draw_line() }
-            gba.move_origins()
+            // In mode 0 they stand still, also with background 2 switched on: star-fortress relies on it.
+            if gba.io[DISPCNT] & 7 != 0 { gba.move_origins() }
         }
         if gba.draw { gba.draw_objects() }
         if gba.io[DISPSTAT] & 0x10 != 0 { gba.request(HBLANK_IRQ, gba.video.line_at + HBLANK) }

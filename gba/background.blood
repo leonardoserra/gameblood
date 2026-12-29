@@ -1,7 +1,7 @@
 namespace gba
 
 /// Backgrounds that exist in each mode.
-const LAYERS: [u32; 8] = [0xf, 7, 0xc, 4, 4, 4, 0, 0]
+const LAYERS: [u8; 8] = [0xf, 7, 0xc, 4, 4, 4, 0, 0]
 
 /// Draws background `layer` in the current line. `colors` takes the pixels of the modes without a palette.
 fn Gba.draw_background(mut gba: Gba, layer: u64, mut pixels: [u8; 256], mut colors: [u16; 240]) {

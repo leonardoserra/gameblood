@@ -39,13 +39,18 @@ priv struct Line {
     blends: bool
 }
 
-// A background that is switched on takes two more lines to appear. This and the next function follow the
-// pictures of a test that was checked on the console.
+// A background shows if it is switched on now and was at the start of the line two before; the line between does
+// not matter. This follows the pictures of a test that was checked on the console.
+
+/// Line 0 does not look back into VBlank: GBATEK describes the delay of a blank only "during a display period".
+priv fn Gba.keep_switches(mut gba: Gba) {
+    let now = gba.io[DISPCNT].to_u64()
+    gba.video.switches = if gba.io[VCOUNT] == 0 { now * 0x1_0001_0001 } else { (gba.video.switches << 16) | now }
+}
 
 /// At the start of every line, also without a picture.
-@overflow(wrap)
 fn Gba.begin_line(mut gba: Gba) {
-    gba.video.switches = (gba.video.switches << 8) | (gba.io[DISPCNT] >> 8).to_u8().to_u32()
+    gba.keep_switches()
     gba.move_windows()
 }
 
@@ -54,7 +59,8 @@ fn Gba.begin_line(mut gba: Gba) {
 @overflow(wrap)
 fn Gba.switch_late(mut gba: Gba) {
     if gba.now - gba.video.line_at < 32 {
-        gba.video.switches = (gba.video.switches & ~0xff) | (gba.io[DISPCNT] >> 8).to_u8().to_u32()
+        gba.video.switches >>= 16
+        gba.keep_switches()
     }
 }
 
@@ -63,7 +69,9 @@ fn Gba.switch_late(mut gba: Gba) {
 fn Gba.draw_line(mut gba: Gba) {
     let row = gba.io[VCOUNT].to_u64() * WIDTH
     let control = gba.io[DISPCNT]
-    if control & 0x80 != 0 {
+    let earlier = (gba.video.switches >> 32).to_u16()
+    // Two more lines stay white after the screen is switched on again.
+    if (control | earlier) & 0x80 != 0 {
         for x in 0..WIDTH { gba.frame[row + x] = 0x7fff }
         return
     }
@@ -83,8 +91,8 @@ fn Gba.draw_line(mut gba: Gba) {
         blends: (effect == 1 && targets != 0) || (gba.objects.see_through && (mixes || targets != 0))
     }
 
-    let layers = LAYERS[control & 7] & gba.video.switches & (gba.video.switches >> 8) & (gba.video.switches >> 16)
-    let shown = (control >> 8).to_u8() & (layers.to_u8() | OBJECT) & windows.some
+    let layers = LAYERS[control & 7] & (earlier >> 8).to_u8()
+    let shown = (control >> 8).to_u8() & (layers | OBJECT) & windows.some
     let colors: [u16; 240] = [0u16; 240]
     let rank: u64 = 4
     while rank > 0 {
