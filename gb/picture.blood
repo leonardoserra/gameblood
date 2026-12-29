@@ -3,8 +3,6 @@ namespace gb
 pub const WIDTH: u64 = 160
 pub const HEIGHT: u64 = 144
 
-/// Dots between the start of drawing and the first pixel: two tile fetches, the first thrown away.
-priv const LEAD: u64 = 13
 /// One bit in each of 8 bytes. A line is put together 8 pixels at a time, one byte per pixel.
 priv const EACH: u64 = 0x0101_0101_0101_0101
 /// Room to the left of the first pixel in a line buffer, for tiles and objects that begin outside.
@@ -58,42 +56,108 @@ fn Gb.select_objects(mut gb: Gb) {
     gb.video.object_count = (count / 4).to_u8()
 }
 
-/// WX of the window in this line, or 255 when the line has none. It begins at pixel WX - 7.
+/// The pixel at which WX matches in the rest of the line, or 255 where that has no effect: the window
+/// begins, or a pixel is inserted.
 @overflow(wrap)
-priv fn Video.window_at(v: Video) -> u64 {
-    if v.window_open { return v.window_x.to_u64() }
-    let ahead = std.num.max(v.wx, 7) - 7 >= v.drawn
-    if v.lcdc & 0x20 != 0 && v.window_armed && v.wx <= 166 && ahead { v.wx.to_u64() } else { 255 }
+priv fn Gb.next_match(gb: Gb) -> u64 {
+    let wx = gb.video.wx
+    // On the Pocket, WX 166 matches too late for this line.
+    if !gb.video.window_armed || wx > (if gb.model == .Pocket { 165 } else { 166 }) { return 255 }
+    let at = std.num.max(wx, 7) - 7
+    // A match that has had its effect leaves its place in `settled`.
+    if at < gb.video.drawn || gb.video.settled == at + 8 { return 255 }
+    if gb.startable() || (gb.model == .Pocket && (wx + 1 + gb.video.shift) & 7 == 0) { at.to_u64() } else { 255 }
+}
+
+fn Gb.startable(gb: Gb) -> bool { gb.video.lcdc & 0x20 != 0 && !gb.video.window_open }
+
+/// Dots that the first tile of a window takes. A window that begins before the pixels which SCX throws
+/// away takes one more.
+priv fn Gb.window_wait(gb: Gb) -> u64 { if gb.video.wx == 0 && gb.video.shift & 7 != 0 { 7 } else { 6 } }
+
+priv fn Gb.window_start(gb: Gb) -> u64 { if gb.startable() { gb.next_match() } else { 255 } }
+
+/// Column of the window that a start at pixel `at` shows at pixel 0.
+@overflow(wrap)
+priv fn Video.window_shift(v: Video, at: u64) -> u8 {
+    // A window that is there before SCX has thrown pixels away loses them too.
+    let column: u8 = if v.wx == 0 { 7 + (v.shift & 7) } else { 7 - std.num.min(v.wx, 7) }
+    column - at.to_u8()
+}
+
+/// The match at pixel `at`. The window begins, or on the Pocket, if it is off or running already and
+/// a tile would begin here, a pixel of colour 0 comes in between.
+@overflow(wrap)
+priv fn Gb.meet_window(mut gb: Gb, at: u64) {
+    let dots = gb.dots_until(at)
+    let drawn = at
+    if gb.startable() {
+        dots += gb.window_wait()
+        gb.video.shift = gb.video.window_shift(at)
+        gb.video.window_open = true
+        gb.video.window_line += 1
+    } else {
+        gb.video.shift -= 1
+        if gb.video.wx >= 7 {
+            drawn += 1
+            dots += 1
+        }
+    }
+    gb.settle(drawn, dots)
+}
+
+/// Pixels before `drawn` keep the time and the tiles they have.
+@overflow(wrap)
+priv fn Gb.settle(mut gb: Gb, drawn: u64, dots: u64) {
+    gb.video.drawn = drawn.to_u8()
+    gb.video.settled = drawn.to_u8() + 8
+    gb.video.settled_dots = dots.to_u16()
 }
 
 /// Settles what a write to a video register can no longer change in the line that is being drawn.
 @overflow(wrap)
 fn Gb.catch_up_line(mut gb: Gb, register: u8, value: u8) {
     let passed = gb.video.drawing_for(gb.now)
-    let lead = LEAD + gb.video.fine.to_u64()
-    let count = std.num.min(std.num.max(passed, lead) - lead, WIDTH)
-    // Right unless objects or the window have held the line up.
-    if gb.dots_until(count) > passed {
-        // `dots_until` grows with every pixel.
-        let above = count
-        count = 0
-        while above - count > 1 {
-            let middle = (above + count) / 2
-            if gb.dots_until(middle) > passed { above = middle } else { count = middle }
+    // How many pixels are out. The first guess is right unless objects or the window hold the line up.
+    let count = std.num.max(gb.video.settled, 8).to_u64() - 8
+    let lead = gb.video.settled_dots.to_u64() + 8 - gb.video.settled.to_u64()
+    let guess = std.num.min(std.num.max(passed, lead + count) - lead, WIDTH)
+    let above = guess + 1
+    while above > count + 1 {
+        // Every pixel takes at least one dot, which narrows the range from the other side as well.
+        let dots = gb.dots_until(guess)
+        if dots > passed {
+            above = guess
+            count = std.num.max(count + dots, guess + passed) - dots
+        } else {
+            count = guess
+            above = std.num.min(above, guess + 1 + passed - dots)
         }
+        guess = (above + count) / 2
     }
+    let start = gb.window_start()
+    // WX below 7 matches that much before the first pixel. The old WX still counts for one dot.
+    let matched = passed + if register == 0x4b { 8 } else { 7 }
+    if start <= count && gb.dots_until(start) + std.num.min(gb.video.wx, 7).to_u64() < matched {
+        gb.draw_to(start)
+        gb.meet_window(start)
+    }
+    let stops = register == 0x40 && value & 0x20 == 0 && gb.video.window_open
     let step = gb.fetch_step(register, value)
-    if step != 0 {
+    if stops {
+        // The window goes on until the next map read. The Color sees the switch one dot later.
+        let later: u64 = if gb.model == .Color { 1 } else { 0 }
+        count = gb.fetched_after(count + later, passed + later, 2 - later)
+    } else if step != 0 {
         count = gb.fetched_after(count, passed, step)
     } else if gb.model == .Pocket && count > 0 {
         // The write still reaches the pixel that is just leaving.
         count -= 1
     }
     gb.draw_to(count)
-    let window = gb.video.window_at()
-    if !gb.video.window_open && window != 255 && gb.dots_until(std.num.max(window, 7) - 7) < passed {
-        gb.video.window_open = true
-        gb.video.window_x = window.to_u8()
+    if register == 0x4b && value < 7 && gb.video.settled == 0 && gb.dots_until(0) + value.to_u64() < matched {
+        // Too late for this line.
+        gb.settle(0, gb.dots_until(0))
     }
 }
 
@@ -112,10 +176,9 @@ priv fn Gb.fetch_step(gb: Gb, register: u8, value: u8) -> u64 {
 /// tile is fetched while the one before it leaves.
 @overflow(wrap)
 priv fn Gb.fetched_after(gb: Gb, count: u64, passed: u64, step: u64) -> u64 {
-    let fine = (gb.video.fine & 7).to_u64()
-    if count == 0 && !gb.video.window_open && passed + 8 + fine < gb.dots_until(0) + step { return 0 }
-    let origin = if gb.video.window_open { gb.video.window_x.to_u64() + 1 } else { 8 - fine }
-    let end = count + ((origin - count) & 7)
+    let shift = gb.video.shift.to_u64()
+    if count == 0 && gb.video.settled == 0 && passed + 8 + (shift & 7) < gb.dots_until(0) + step { return 0 }
+    let end = count + ((0 - count - shift) & 7)
     if end == 0 { end = 8 }
     let before = std.num.max(end, 8) - 8
     if passed + 8 >= gb.dots_until(before) + end - before + step { end += 8 }
@@ -128,28 +191,40 @@ priv fn Gb.fetched_after(gb: Gb, count: u64, passed: u64, step: u64) -> u64 {
 fn Gb.change_fine(mut gb: Gb) {
     let compared = gb.video.drawing_for(gb.now)
     let fine = gb.video.scx & 7
-    if compared > 5 + gb.video.fine.to_u64() { return }
-    gb.video.fine = if compared > 5 + fine.to_u64() { fine + 8 } else { fine }
+    if gb.video.settled != 0 || compared > gb.video.settled_dots.to_u64() { return }
+    gb.set_fine(if compared > 5 + fine.to_u64() { fine + 8 } else { fine })
+}
+
+@overflow(wrap)
+fn Gb.set_fine(mut gb: Gb, fine: u8) {
+    gb.video.shift = fine
+    gb.video.settled = 0
+    // Two tile fetches come before the first pixel, and the first tile is thrown away. An object at X
+    // begins 8 pixels further left.
+    gb.video.settled_dots = 13 - 8 + fine.to_u16()
+    // A window that is there from the start loses its first tile.
+    if gb.video.window_open { gb.video.shift += 8 }
 }
 
 /// Dots from the start of drawing until `count` pixels are on the LCD. The window and every object
 /// that begins before that point hold the line up.
 @overflow(wrap)
 fn Gb.dots_until(gb: Gb, count: u64) -> u64 {
-    let window = gb.video.window_at()
-    let fine = gb.video.fine.to_u64()
-    let dots = LEAD + fine + count
-    if std.num.max(window, 7) < count + 7 { dots += 6 }
+    let settled = gb.video.settled.to_u64()
+    let dots = gb.video.settled_dots.to_u64() + count + 8 - settled
+    let window = gb.window_start()
+    if window < count { dots += gb.window_wait() }
     // The Color fetches objects even when they are switched off.
     if gb.model == .Pocket && gb.video.lcdc & 2 == 0 { return dots }
     // The first object in a tile also waits for the fetch of that tile, which is why only the one
     // furthest left in each tile counts.
     let waits: [u8; 64] = [0; 64]
+    let after = gb.video.window_shift(window)
     for i in 0..gb.video.object_count.to_u64() {
         let x = gb.video.objects[i * 4 + 1].to_u64()
-        if x >= count + 8 { continue }
+        if x < settled || x >= count + 8 { continue }
         dots += 6
-        let at = if x > window { x - 1 - window } else { 256 + x + fine }
+        let at = if x >= window + 8 { 256 + (x.to_u8() + after).to_u64() } else { (x.to_u8() + gb.video.shift).to_u64() }
         let wait = if x == 0 { 5 } else { 5 - std.num.min(at & 7, 5) }
         let tile = (at >> 3) & 63
         let known = waits[tile].to_u64()
@@ -166,37 +241,17 @@ fn Gb.dots_until(gb: Gb, count: u64) -> u64 {
 fn Gb.draw_to(mut gb: Gb, end: u64) {
     let from = gb.video.drawn.to_u64()
     if end <= from { return }
-    let window = gb.video.window_at()
-    gb.video.drawn = end.to_u8()
-    let start = std.num.max(window, 7) - 7
-    if !gb.video.window_open && start >= from && start < end {
-        gb.video.window_open = true
-        gb.video.window_x = window.to_u8()
-    }
-    if !gb.draw || gb.video.hidden { return }
-
+    let visible = gb.draw && !gb.video.hidden
     let row: [u8; 192] = [0u8; 192]
-    let fine = (gb.video.fine & 7).to_u64()
-    // Without the Color functions LCDC bit 0 turns background and window off.
-    if gb.color || gb.video.lcdc & 1 != 0 {
-        let split = if gb.video.window_open && gb.video.lcdc & 0x20 != 0 { std.num.max(start, from) } else { end }
-        if from < split {
-            let map: u64 = if gb.video.lcdc & 8 != 0 { 0x1c00 } else { 0x1800 }
-            // The PPU adds SCX to the place of the tile, one pixel further on the Pocket. That only
-            // shows when bits 0-2 of SCX have changed since the line began.
-            let inside = (from + gb.video.fine.to_u64()) & 7
-            let place = gb.video.scx.to_u64() + from - inside + if gb.model == .Pocket { 1 } else { 0 }
-            let column = (place & 0xf8) + inside
-            gb.draw_tiles(mut row, from, split, map, column, gb.video.line + gb.video.scy)
-        }
-        if split < end {
-            let map: u64 = if gb.video.lcdc & 0x40 != 0 { 0x1c00 } else { 0x1800 }
-            // A window that is there before SCX has thrown pixels away loses them too, and a carried
-            // one also its first tile.
-            let column = split + if gb.video.window_carried { 8 + fine } else if window == 0 { 7 + fine } else { 7 - window }
-            gb.draw_tiles(mut row, split, end, map, column, gb.video.window_line)
-        }
+    while gb.video.drawn < end.to_u8() {
+        let match_at = gb.next_match()
+        let stop = std.num.min(match_at, end)
+        // Without the Color functions LCDC bit 0 turns background and window off.
+        if visible && (gb.color || gb.video.lcdc & 1 != 0) { gb.draw_layer(mut row, stop) }
+        gb.video.drawn = stop.to_u8()
+        if match_at < end { gb.meet_window(match_at) }
     }
+    if !visible { return }
     if gb.video.object_count != 0 && gb.video.lcdc & 2 != 0 { gb.draw_objects(mut row) }
 
     let colors = gb.video.colors
@@ -212,6 +267,25 @@ fn Gb.draw_to(mut gb: Gb, end: u64) {
     let out = gb.frame.slice_mut(to + from, to + end)
     let pixels = row[MARGIN + from..MARGIN + end]
     for i in 0..end - from { out[i] = colors[pixels[i] & 63] }
+}
+
+/// Background or window from the pixel reached to `end`.
+@overflow(wrap)
+priv fn Gb.draw_layer(gb: Gb, mut row: [u8], end: u64) {
+    let from = gb.video.drawn.to_u64()
+    if from >= end { return }
+    let column = from + gb.video.shift.to_u64()
+    if gb.video.window_open {
+        let map: u64 = if gb.video.lcdc & 0x40 != 0 { 0x1c00 } else { 0x1800 }
+        gb.draw_tiles(mut row, from, end, map, column, gb.video.window_line)
+    } else {
+        let map: u64 = if gb.video.lcdc & 8 != 0 { 0x1c00 } else { 0x1800 }
+        // The PPU adds SCX to the place of the tile, one pixel further on the Pocket. That only shows
+        // when the tiles no longer begin where bits 0-2 of SCX put them.
+        let inside = column & 7
+        let place = gb.video.scx.to_u64() + from - inside + if gb.model == .Pocket { 1 } else { 0 }
+        gb.draw_tiles(mut row, from, end, map, (place & 0xf8) + inside, gb.video.line + gb.video.scy)
+    }
 }
 
 /// Tiles of one of the two maps for pixels `from` to `end`. `column` and `line` are places in the

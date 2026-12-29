@@ -127,7 +127,7 @@ test "a loaded state equals the original in every field and stays equal" {
             machine.store(0xff40, 0xb1)
             machine.store(0xff4b, 166)
             machine.video.window_armed = true
-            while steps < 500 && !machine.video.window_carried {
+            while steps < 500 && !(machine.video.window_open && machine.video.phase == .HBlank) {
                 machine.step()
                 steps += 1
             }
@@ -517,17 +517,140 @@ test "SCX moves a window at WX 0 to the left, and no other window" {
         machine.store(0xff4b, 1)
         machine.run_frame(true)
         assert first_mark(machine, 20) == 2
+        // SCX comes too late for a window that has begun, even before the first pixel.
+        machine.store(0xff43, 0)
+        machine.store(0xff4b, 0)
+        run_to(mut machine, 30, .Scan)
+        while machine.video.phase != .Draw || machine.video.drawing_for(machine.now) < 8 { machine.tick() }
+        machine.write_video(0x43, 5)
+        run_to(mut machine, 30, .HBlank)
+        assert first_mark(machine, 30) == 1
     }
 }
 
-test "a window at WX 166 fills the next line on Pocket and shows one pixel on Color" {
-    let machine = window_scene(.Pocket, 166)?
-    assert first_mark(machine, 10) == WIDTH - 1 && first_mark(machine, 11) == 5 && first_mark(machine, 143) == 5
-    // The last line carries it over VBlank.
-    assert first_mark(machine, 0) == 5 && first_mark(machine, 1) == WIDTH
-    machine.store(0xff40, 0xd1)
-    machine.run_frame(true)
-    assert first_mark(machine, 11) == WIDTH
-    machine = window_scene(.Color, 166)?
+priv fn run_to(mut machine: Gb, line: u8, phase: Phase) {
+    while machine.video.line != line || machine.video.phase != phase { machine.step() }
+}
+
+test "a window at WX 166 shows one pixel on Color and fills the next line on Pocket" {
+    let machine = window_scene(.Color, 166)?
     assert first_mark(machine, 10) == WIDTH - 1 && first_mark(machine, 11) == WIDTH - 1
+    machine = window_scene(.Pocket, 166)?
+    assert first_mark(machine, 10) == WIDTH && first_mark(machine, 11) == 5 && first_mark(machine, 143) == 5
+    // The last line hands it over VBlank.
+    assert first_mark(machine, 0) == 5 && first_mark(machine, 1) == WIDTH
+    // Disabled when line 50 begins, enabled for the next one.
+    run_to(mut machine, 49, .HBlank)
+    machine.store(0xff40, 0xd1)
+    run_to(mut machine, 50, .HBlank)
+    machine.store(0xff40, 0xf1)
+    run_to(mut machine, 145, .VBlank)
+    assert first_mark(machine, 49) == 5 && first_mark(machine, 50) == WIDTH && first_mark(machine, 51) == 5
+    // Its first tile is never seen, and it may still be enabled when drawing has just begun.
+    for i in 32..48u64 { machine.vram[i] = 0xff }
+    for i in 0..32u64 { machine.vram[0x1c01 + i * 32] = 2 }
+    run_to(mut machine, 49, .HBlank)
+    machine.store(0xff40, 0xd1)
+    while machine.video.phase != .Draw { machine.tick() }
+    machine.write_video(0x40, 0xf1)
+    run_to(mut machine, 51, .HBlank)
+    for line in 50..52u64 {
+        for x in 0..5u64 { assert machine.frame[line * WIDTH + x] != machine.frame[5 * WIDTH] }
+        assert machine.frame[line * WIDTH + 6] == machine.frame[5 * WIDTH]
+    }
+    // Nothing of it is left when the LCD has been off.
+    machine.store(0xff40, 0x71)
+    machine.store(0xff40, 0xf1)
+    run_to(mut machine, 0, .Draw)
+    assert !machine.video.window_open
+}
+
+test "on the Pocket WX 166 counts at the end of drawing, not in HBlank" {
+    let machine = window_scene(.Pocket, 200)?
+    run_to(mut machine, 40, .HBlank)
+    machine.store(0xff4b, 166)
+    run_to(mut machine, 41, .HBlank)
+    machine.store(0xff4b, 200)
+    run_to(mut machine, 143, .HBlank)
+    machine.store(0xff4b, 166)
+    run_to(mut machine, 150, .VBlank)
+    machine.store(0xff4b, 200)
+    machine.run_frame(true)
+    assert first_mark(machine, 41) == WIDTH && first_mark(machine, 0) == WIDTH
+    run_to(mut machine, 41, .Scan)
+    machine.store(0xff4b, 166)
+    run_to(mut machine, 41, .HBlank)
+    machine.store(0xff4b, 200)
+    machine.run_frame(true)
+    assert first_mark(machine, 41) == WIDTH && first_mark(machine, 42) == 5 && first_mark(machine, 43) == WIDTH
+}
+
+test "each time the window begins it moves on by one row, also within a line" {
+    for model in [Model.Pocket, Model.Color] {
+        let machine = window_scene(model, 7)?
+        run_to(mut machine, 9, .HBlank)
+        for line in 10..18u8 {
+            machine.store(0xff4b, 7)
+            run_to(mut machine, line, .Draw)
+            while machine.video.drawing_for(machine.now) < 60 { machine.step() }
+            machine.store(0xff40, 0xd1)
+            machine.store(0xff4b, 107)
+            machine.store(0xff40, 0xf1)
+            run_to(mut machine, line, .HBlank)
+            assert machine.video.window_line == (line - 10) * 2 + 1
+            let row = line.to_u64() * WIDTH
+            assert machine.frame[row] != machine.frame[row + 1] && machine.frame[row + 80] == machine.frame[row + 1]
+            assert machine.frame[row + 100] == machine.frame[row]
+        }
+    }
+    // On the Pocket at WX 166 the end of a line and the next one count, if the window stops in between.
+    let machine = window_scene(.Pocket, 166)?
+    run_to(mut machine, 20, .HBlank)
+    let row = machine.video.window_line
+    run_to(mut machine, 21, .HBlank)
+    assert machine.video.window_line == row + 1
+    machine.store(0xff40, 0xd1)
+    machine.store(0xff40, 0xf1)
+    run_to(mut machine, 22, .HBlank)
+    assert machine.video.window_line == row + 3
+}
+
+test "a disabled window inserts one pixel on Pocket where it would begin with a background tile" {
+    for model in [Model.Pocket, Model.Color] { for wx in [83u8, 84, 85] {
+        let machine = window_scene(model, wx)?
+        // LY has been WY with the window enabled. Now the background shows the columns, at 8n - 3.
+        run_to(mut machine, 12, .HBlank)
+        machine.store(0xff40, 0xd9)
+        run_to(mut machine, 20, .HBlank)
+        let moved: u64 = if model == .Pocket && wx == 84 { 1 } else { 0 }
+        for x in 0..WIDTH {
+            let column = if x < 77 { x + 3 } else { x + 3 - moved }
+            let black = column % 8 == 0 && !(x == 77 && moved == 1)
+            assert black == (machine.frame[20 * WIDTH + x] != machine.frame[1])
+        }
+    } }
+}
+
+test "a write in mid-line changes the window at the edge of one of its tiles" {
+    // WX, SCX, and where the tiles of the window begin, modulo 8.
+    for case in [(7u8, 0u8, 0u64), (7, 3, 0), (0, 0, 1), (0, 3, 6), (12, 5, 5), (166, 0, 0), (166, 3, 5)] {
+        for wait in [40u64, 56, 73, 90, 107] {
+            let machine = window_scene(.Pocket, case.0)?
+            machine.store(0xff43, case.1)
+            // The other map holds tile 2, which is black.
+            for i in 32..48u64 { machine.vram[i] = 0xff }
+            for i in 0..0x400u64 {
+                machine.vram[0x1800 + i] = 2
+                machine.vram[0x1c00 + i] = 0
+            }
+            machine.run_frame(true)
+            machine.run_frame(true)
+            while machine.video.line != 30 || machine.video.phase != .Draw || machine.video.drawing_for(machine.now) < wait { machine.step() }
+            machine.store(0xff40, 0xb1)
+            machine.run_frame(true)
+            let edge: u64 = 20
+            while machine.frame[30 * WIDTH + edge] == machine.frame[30 * WIDTH + 20] { edge += 1 }
+            assert edge > 20 && edge < WIDTH && edge % 8 == case.2
+        }
+    }
 }

@@ -55,7 +55,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     while i < args.len() {
         if i + 1 == args.len() { fail Usage {} }
         match args[i] {
-            "--frames" => frames = std.num.parse_u64(args[i + 1]) catch { _ => fail Usage {} }
+            "--frames" => frames = parse_frame(args[i + 1])?
             "--model" => model = match args[i + 1] {
                 "pocket" => .Pocket
                 "color" => .Color
@@ -83,12 +83,19 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     0
 }
 
+/// Ten million frames are about two days.
+priv fn parse_frame(text: str) -> u64 fails { Usage } {
+    let frame = std.num.parse_u64(text) catch { _ => fail Usage {} }
+    if frame > 10_000_000 { fail Usage {} }
+    frame
+}
+
 /// `FRAME:KEYS` with `KEYS` joined by `+`, or `-` for none.
 priv fn parse_presses(text: str) -> Vec<Press> fails { Usage } {
     let presses: Vec<Press> = []
     for part in text.split(",") {
         let colon = part.find(":") catch { NotFound {} => fail Usage {} }
-        let frame = std.num.parse_u64(part[..colon]) catch { _ => fail Usage {} }
+        let frame = parse_frame(part[..colon])?
         let keys: u32 = 0
         let names = part[colon + 1..].clone()
         for name in names.split("+") {

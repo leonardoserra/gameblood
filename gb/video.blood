@@ -75,16 +75,20 @@ pub struct Video {
     pub hidden: bool
     /// Pixels of the current line that are on the LCD.
     pub drawn: u8
-    /// SCX % 8 at the start of drawing. Later writes do not move the line within a tile.
-    pub fine: u8
+    /// Pixel x is column x + `shift` of the window, and a tile begins where 8 divides that.
+    pub shift: u8
+    /// Objects with a smaller X, and the window if it began before, have had their part in the time the
+    /// line takes: pixel `settled` - 8 comes `settled_dots` after the start of drawing.
+    pub settled: u8
+    pub settled_dots: u16
     /// LY was equal to WY earlier in this frame.
     pub window_armed: bool
-    /// The window has begun in this line, with this WX. A carried one has 0.
+    /// The window is running.
     pub window_open: bool
-    /// On the Pocket a window that begins at WX 166, the last pixel of a line, goes on through the next.
-    pub window_carried: bool
-    pub window_x: u8
-    /// Lines of the window shown so far in this frame.
+    /// On the Pocket, WX 166 matches only after the last pixel of a line, and that match holds until the
+    /// next line is drawn. A window that runs then begins once more with that line.
+    pub window_late: bool
+    /// Row of the window that began last. It moves on each time the window begins.
     pub window_line: u8
     /// OAM entries (Y, X, tile, attributes) of the objects in this line, the one in front first.
     pub objects: [u8; 40]
@@ -116,8 +120,8 @@ fn Video.booted(now: u64, ahead: u64, model: Model, color: bool) -> Video {
         colors
         phase: if last { .LastLine } else { .VBlank }, line: (154 - lines).to_u8(), line_at
         matched: last, stat_line: false, due: line_at + LINE
-        hidden: false, drawn: 0, fine: 0
-        window_armed: false, window_open: false, window_carried: false, window_x: 0, window_line: 0
+        hidden: false, drawn: 0, shift: 0, settled: 0, settled_dots: 0
+        window_armed: false, window_open: false, window_late: false, window_line: 255
         objects: [0u8; 40], object_count: 0
     }
 }
@@ -171,11 +175,12 @@ fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u64(mut v.due)
     s.bool(mut v.hidden)
     s.u8(mut v.drawn)
-    s.u8(mut v.fine)
+    s.u8(mut v.shift)
+    s.u8(mut v.settled)
+    s.u16(mut v.settled_dots)
     s.bool(mut v.window_armed)
     s.bool(mut v.window_open)
-    s.bool(mut v.window_carried)
-    s.u8(mut v.window_x)
+    s.bool(mut v.window_late)
     s.u8(mut v.window_line)
     s.bytes(mut v.objects)
     s.u8(mut v.object_count)
@@ -280,14 +285,11 @@ fn Gb.video_event(mut gb: Gb) {
 @overflow(wrap)
 priv fn Gb.begin_line(mut gb: Gb) {
     gb.hdma.waiting = false
-    if gb.video.phase == .HBlank {
-        gb.video.window_carried = gb.model == .Pocket && gb.video.wx == 166 && gb.video.window_armed && gb.video.lcdc & 0x20 != 0
-    }
     gb.video.line_at += LINE
     if gb.video.phase == .LastLine {
         gb.video.line = 0
         gb.video.window_armed = false
-        gb.video.window_line = 0
+        gb.video.window_line = 255
         gb.video.hidden = false
     } else {
         gb.video.line += 1
@@ -306,26 +308,20 @@ priv fn Gb.announce_scan(mut gb: Gb) {
     }
 }
 
+@overflow(wrap)
 priv fn Gb.begin_drawing(mut gb: Gb) {
     gb.video.drawn = 0
-    gb.video.fine = gb.video.scx & 7
-    if gb.video.lcdc & 0x20 == 0 { gb.video.window_carried = false }
-    if gb.video.window_carried {
-        gb.video.window_open = true
-        gb.video.window_x = 0
-    }
+    gb.begin_pixels()
     gb.select_objects()
     gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
 }
 
-@overflow(wrap)
 priv fn Gb.begin_hblank(mut gb: Gb) {
     gb.draw_to(WIDTH)
-    if gb.video.window_open {
-        gb.video.window_open = false
-        gb.video.window_line += 1
-    }
+    gb.video.window_late = gb.model == .Pocket && gb.video.wx == 166 && gb.video.window_armed
+    gb.video.window_open = gb.video.window_open && gb.video.window_late
     gb.enter(.HBlank, 456)
+    gb.start_window_late()
     if gb.hdma.active { gb.request_block() }
 }
 
@@ -352,6 +348,22 @@ priv fn Gb.update_stat_line(mut gb: Gb, enables: u8) {
 
 priv fn Gb.arm_window(mut gb: Gb) {
     if gb.video.lcdc & 0x20 != 0 && gb.video.line == gb.video.wy { gb.video.window_armed = true }
+}
+
+@overflow(wrap)
+priv fn Gb.begin_pixels(mut gb: Gb) {
+    if gb.video.window_open { gb.video.window_line += 1 }
+    gb.set_fine(gb.video.scx & 7)
+}
+
+/// Between two lines a window begins by a late match alone, as soon as LCDC enables it.
+@overflow(wrap)
+priv fn Gb.start_window_late(mut gb: Gb) {
+    if gb.video.window_late && gb.startable() {
+        gb.video.window_open = true
+        gb.video.window_line += 1
+        if gb.video.phase == .Draw { gb.begin_pixels() }
+    }
 }
 
 /// Every write to FF40-FF4B except the OAM transfer. Events up to `now` have run.
@@ -385,6 +397,7 @@ fn Gb.write_video(mut gb: Gb, register: u8, value: u8) {
         0x4b => gb.video.wx = value
         _ => {}
     }
+    if gb.video.phase != .Draw || gb.video.drawing_for(gb.now) < 5 { gb.start_window_late() }
     // LCDC, SCX, WY and WX can change how long the line takes.
     if gb.video.phase == .Draw && (register == 0x40 || register == 0x43 || register == 0x4a || register == 0x4b) {
         gb.enter(.Draw, DRAW + gb.dots_until(WIDTH))
@@ -397,13 +410,14 @@ priv fn Gb.write_lcdc(mut gb: Gb, value: u8) {
     let changed = gb.video.lcdc ^ value
     gb.video.lcdc = value
     gb.arm_window()
+    if value & 0x20 == 0 { gb.video.window_open = false }
     if changed & 0x80 == 0 { return }
     gb.video.line = 0
     gb.video.ly = 0
+    gb.video.window_late = false
     gb.video.window_open = false
-    gb.video.window_carried = false
     gb.video.window_armed = false
-    gb.video.window_line = 0
+    gb.video.window_line = 255
     if value & 0x80 != 0 {
         // The first line is 4 dots short.
         gb.video.line_at = gb.now - 4 * DOT
