@@ -1,0 +1,200 @@
+namespace gba
+
+priv const SOURCE: u32 = 0x0200_0000
+
+/// Whether a call on `packed` writes `expected` to `to` and nothing behind it.
+fn gives(number: u32, packed: Vec<u8>, to: u32, expected: Vec<u8>) -> bool fails { BadSize } {
+    let machine = boot([0xef00_0000 | (number << 16), 0xeaff_fffe])?
+    machine.step()
+    for i in 0..packed.len() { machine.ram[EWRAM + i] = packed[i] }
+    machine.cpu.r[0] = SOURCE
+    machine.cpu.r[1] = to
+    finish(mut machine)
+    for i in 0..expected.len() {
+        if machine.load8(to + i.to_u32()) != expected[i].to_u32() { return false }
+    }
+    machine.load32((to + expected.len().to_u32() + 3) & ~3, WORD) == 0
+}
+
+fn header(kind: u32, size: u64) -> Vec<u8> {
+    let data: Vec<u8> = []
+    data.push_u32_le(kind | (size.to_u32() << 8))
+    data
+}
+
+test "LZ77 data comes out whole, by bytes and by pairs" {
+    for seed in 1..200u64 {
+        let state = seed * 0x9e37_79b9
+        let pairs = seed % 2 == 1
+        let body: Vec<u8> = []
+        let plain: Vec<u8> = []
+        let target = 2 * (1 + random(mut state) % 1500)
+        let flag_at: u64 = 0
+        let block: u64 = 8
+        while plain.len() < target {
+            if block == 8 {
+                flag_at = body.len()
+                body.push(0)
+                block = 0
+            }
+            let left = target - plain.len()
+            // A pair is stored late, so the byte before is not there yet.
+            let least: u64 = if pairs { 2 } else { 1 }
+            if left >= 3 && plain.len() >= least && random(mut state) % 2 == 0 {
+                let back = least + random(mut state) % std.num.min(plain.len() - least + 1, 4096 - least + 1)
+                let count = 3 + random(mut state) % std.num.min(left - 2, 16)
+                body[flag_at] |= (0x80 >> block).to_u8()
+                body.push(((count - 3) << 4 | (back - 1) >> 8).to_u8())
+                body.push(((back - 1) & 0xff).to_u8())
+                for _ in 0..count { plain.push(plain[plain.len() - back]) }
+            } else {
+                let byte = (random(mut state) & 0xff).to_u8()
+                body.push(byte)
+                plain.push(byte)
+            }
+            block += 1
+        }
+        let packed = header(0x10, target)
+        for byte in body { packed.push(byte) }
+        let to: u32 = if pairs { 0x0600_0000 } else { 0x0300_0001 }
+        assert gives(if pairs { 0x12 } else { 0x11 }, packed, to, plain)?
+    }
+}
+
+test "runs come out whole, by bytes and by pairs" {
+    for seed in 1..200u64 {
+        let state = seed * 0x9e37_79b9
+        let pairs = seed % 2 == 1
+        let body: Vec<u8> = []
+        let plain: Vec<u8> = []
+        let target = 2 * (1 + random(mut state) % 1500)
+        while plain.len() < target {
+            let left = target - plain.len()
+            if left >= 3 && random(mut state) % 2 == 0 {
+                let count = 3 + random(mut state) % std.num.min(left - 2, 128)
+                let byte = (random(mut state) & 0xff).to_u8()
+                body.push((0x80 | (count - 3)).to_u8())
+                body.push(byte)
+                for _ in 0..count { plain.push(byte) }
+            } else {
+                let count = 1 + random(mut state) % std.num.min(left, 128)
+                body.push((count - 1).to_u8())
+                for _ in 0..count {
+                    let byte = (random(mut state) & 0xff).to_u8()
+                    body.push(byte)
+                    plain.push(byte)
+                }
+            }
+        }
+        let packed = header(0x30, target)
+        for byte in body { packed.push(byte) }
+        let to: u32 = if pairs { 0x0600_0000 } else { 0x0300_0001 }
+        assert gives(if pairs { 0x15 } else { 0x14 }, packed, to, plain)?
+    }
+}
+
+test "differences add up, in bytes and halfwords" {
+    let state: u64 = 77
+    let small = header(0x81, 1000)
+    let bytes: Vec<u8> = []
+    let sum: u32 = 0
+    for _ in 0..1000u64 {
+        let step = (random(mut state) & 0xff).to_u32()
+        small.push(step.to_u8())
+        sum = (sum + step) & 0xff
+        bytes.push(sum.to_u8())
+    }
+    assert gives(0x16, small, 0x0300_0000, bytes)?
+    assert gives(0x17, small, 0x0600_0000, bytes)?
+    let large = header(0x82, 1000)
+    let halves: Vec<u8> = []
+    sum = 0
+    for _ in 0..500u64 {
+        let step = (random(mut state) & 0xffff).to_u32()
+        large.push_u16_le(step.to_u16())
+        sum = (sum + step) & 0xffff
+        halves.push_u16_le(sum.to_u16())
+    }
+    assert gives(0x18, large, 0x0600_0000, halves)?
+}
+
+test "Huffman codes become bytes and half bytes" {
+    // The example of GBATEK: "f" is 0, "H" is 10, "u" is 11.
+    let packed = header(0x28, 4)
+    for byte in [3u8, 0x80, 0x66, 0xc0, 0x48, 0x75, 0, 0] { packed.push(byte) }
+    packed.push_u32_le(0xb000_0000)
+    assert gives(0x13, packed, 0x0300_0000, [0x48, 0x75, 0x66, 0x66])?
+    // 0 is 5 and 1 is A: the first code is the low half.
+    let half = header(0x24, 8)
+    for byte in [1u8, 0xc0, 5, 10] { half.push(byte) }
+    half.push_u32_le(0x40ff_0000)
+    assert gives(0x13, half, 0x0600_0000, [0xa5, 0x55, 0x55, 0x55, 0xaa, 0xaa, 0xaa, 0xaa])?
+}
+
+test "BitUnPack widens units and adds its offset to those that are not zero, or to all" {
+    for all in [false, true] {
+        let machine = boot([0xef10_0000, 0xeaff_fffe])?
+        machine.step()
+        machine.store32(SOURCE, 0x0000_00e4, WORD)
+        // One byte with units of 2 bits to 8 bits
+        machine.store32(SOURCE + 16, 0x0802_0001, WORD)
+        machine.store32(SOURCE + 20, if all { 0x8000_0010 } else { 0x10 }, WORD)
+        machine.cpu.r[0] = SOURCE
+        machine.cpu.r[1] = 0x0300_0000
+        machine.cpu.r[2] = SOURCE + 16
+        finish(mut machine)
+        assert machine.load32(0x0300_0000, WORD) == if all { 0x1312_1110 } else { 0x1312_1100 }
+        assert machine.load32(0x0300_0004, WORD) == 0
+    }
+}
+
+test "interrupts and video go on while a long call takes its time, also across a loaded state" {
+    // A run of 64 KB
+    let packed = header(0x30, 0x1_0000)
+    for _ in 0..0x1_0000 / 130 + 1u64 {
+        packed.push(0xff)
+        packed.push(7)
+    }
+    for cut in 0..40u64 {
+        let machine = boot([0xef14_0000, 0xeaff_fffe])?
+        machine.step()
+        for i in 0..packed.len() { machine.ram[EWRAM + i] = packed[i] }
+        install_handler(mut machine)
+        for i in 0..WAIT_HANDLER.len() { machine.store32(0x0300_1000 + 4 * i.to_u32(), WAIT_HANDLER[i], WORD) }
+        machine.store16(0x0400_0004, 0x10, HALF)
+        machine.store16(0x0400_0200, 2, HALF)
+        machine.cpu.r[0] = SOURCE
+        machine.cpu.r[1] = 0x0201_0000
+        let begin = machine.now
+        for _ in 0..cut * 7 { machine.step() }
+        let copy = Gba.new(machine.rom.clone())?
+        let r = chip.Sync.reader(saved(mut machine))
+        copy.sync(mut r)
+        finish(mut machine)
+        finish(mut copy)
+        assert machine.now == copy.now && machine.cpu == copy.cpu && machine.ram == copy.ram
+        assert machine.now - begin > 0x1_0000 * 8
+        // The handler ran in between.
+        assert machine.ram[SEEN] == 2 && machine.load8(0x0201_ffff) == 7
+    }
+}
+
+test "damaged data ends, wherever it lies and whatever the registers hold" {
+    for seed in 1..700u64 {
+        let state = seed * 0x9e37_79b9
+        let number = 0x10 + (seed % 9).to_u32()
+        let machine = boot([0xef00_0000 | (number << 16), 0xeaff_fffe])?
+        machine.step()
+        fill(mut machine, mut state)
+        for i in 0..3u64 { machine.cpu.r[i] = random_address(mut state) }
+        // Mostly sizes that a game could ask for
+        if seed % 50 != 0 {
+            let width: u32 = [1u32, 2, 4, 8][(seed / 9) % 4]
+            machine.store32(machine.cpu.r[0] & ~3, width | (random(mut state) & 0xff_ff00).to_u32(), WORD)
+        }
+        let before = machine.now
+        machine.run_frame(true)
+        machine.run_frame(true)
+        assert machine.now - before < 3 * FRAME
+    }
+}

@@ -5,11 +5,24 @@ nes/nes.gba	pass
 save/flash128.gba	fail
 save/flash64.gba	fail
 save/none.gba	pass
-save/sram.gba	fail
+save/sram.gba	pass
 thumb/thumb.gba	pass
-unsafe/unsafe.gba	fail
+unsafe/unsafe.gba	pass
 ARM_Any.gba	pass
 ARM_DataProcessing.gba	pass
 FuzzARM.gba	pass
 THUMB_Any.gba	pass
 THUMB_DataProcessing.gba	pass
+Memory tests	1552
+I/O read tests	130
+Timing tests	2020
+Timer count-up tests	936
+Timer IRQ tests	90
+Shifter tests	140
+Carry tests	93
+Multiply long tests	52
+BIOS math tests	615
+DMA tests	1244
+SIO register R/W tests	90
+SIO timing tests	0
+Misc. edge case tests	7

@@ -1,0 +1,54 @@
+namespace gba
+
+test "the keypad raises its interrupt for any of the selected keys, or for all of them" {
+    for all in [false, true] {
+        let machine = boot([0xeaff_fffe])?
+        // A and Start
+        machine.store16(0x0400_0132, if all { 0xc009 } else { 0x4009 }, HALF)
+        assert machine.io[IF] == 0
+        machine.set_keys(2)
+        assert machine.io[IF] == 0
+        machine.set_keys(1)
+        assert (machine.io[IF] != 0) == !all
+        machine.set_keys(9)
+        assert machine.io[IF] == 0x1000
+    }
+}
+
+test "a transfer with the own clock ends and raises an interrupt, one with a foreign clock waits" {
+    let machine = boot([0xeaff_fffe])?
+    machine.store16(0x0400_0134, 0, HALF)
+    let cases: [(u32, u64); 4] = [(0x4001, 512), (0x4003, 64), (0x5001, 2048), (0x5003, 256)]
+    for case in cases {
+        machine.io[IF] = 0
+        machine.store32(0x0400_0120, 0x1234_5678, WORD)
+        machine.store16(0x0400_0128, case.0, HALF)
+        machine.store16(0x0400_0128, case.0 | 0x80, HALF)
+        let begin = machine.now
+        while machine.load16(0x0400_0128, HALF) & 0x80 != 0 { machine.step() }
+        assert machine.now - begin >= case.1 && machine.now - begin < case.1 + 40
+        assert machine.io[IF] == 0x80
+        // Nobody answers.
+        if case.0 & 0x1000 != 0 { assert machine.load32(0x0400_0120, WORD) == 0xffff_ffff }
+    }
+    machine.io[IF] = 0
+    machine.store16(0x0400_0128, 0x4000, HALF)
+    machine.store16(0x0400_0128, 0x4080, HALF)
+    machine.run_frame(true)
+    assert machine.io[IF] == 0 && machine.load16(0x0400_0128, HALF) & 0x80 != 0
+}
+
+test "battery memory exists when the cartridge names it, answers with one byte on all lines and repeats" {
+    let rom: Vec<u8> = Vec.filled(0x400, 0)
+    for i in 0..6u64 { rom[0x200 + i] = b"SRAM_V"[i] }
+    let machine = Gba.new(move rom)?
+    machine.store8(0x0e00_0011, 0x5a)
+    assert machine.load8(0x0e00_0011) == 0x5a && machine.load8(0x0f00_8011) == 0x5a
+    assert machine.load32(0x0e00_0011, WORD) == 0x5a5a_5a5a
+    // A wider store writes the byte that belongs to the address.
+    machine.store16(0x0e00_0021, 0x1234, HALF)
+    assert machine.load8(0x0e00_0021) == 0x12 && machine.load8(0x0e00_0020) == 0xff
+    let plain = boot([])?
+    plain.store8(0x0e00_0011, 0x5a)
+    assert plain.load8(0x0e00_0011) == 0xff
+}

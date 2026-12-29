@@ -165,7 +165,7 @@ test "interrupts between any two instructions leave no trace in ARM and THUMB pr
             let steps: u64 = 0
             while steps < 100_000 && !(finished(machine) && machine.cpu.mode == SYSTEM && machine.io[IF] == 0) {
                 if machine.io[IF] == 0 && random(mut state) % 60 == 0 {
-                    machine.request(VBLANK_IRQ)
+                    machine.request(VBLANK_IRQ, machine.now)
                     sent += 1
                 }
                 machine.step()

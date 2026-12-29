@@ -1,0 +1,60 @@
+namespace gba
+
+/// `run_frame` without the short cut
+fn run_every_step(mut machine: Gba) {
+    machine.frame_done = false
+    while !machine.frame_done || machine.now < machine.next { machine.step() }
+}
+
+test "a skipped waiting loop leaves the machine as if every round had run" {
+    let loops: Vec<Vec<u32>> = [
+        // LDRH R0, [R1]; CMP R0, 160; BNE: VCOUNT
+        [0xe1d1_00b0, 0xe350_00a0, 0x1aff_fffc]
+        // LDR R0, [R2]; ADD R3, R0, 1; CMP R0, 0; BEQ: a word that the interrupt handler writes
+        [0xe592_0000, 0xe280_3001, 0xe350_0000, 0x0aff_fffb]
+        // B to itself
+        [0xeaff_fffe]
+        // LDRH R0, [R4]; TST R0, 0x8000; BEQ: a timer
+        [0xe1d4_00b0, 0xe310_0902, 0x0aff_fffc]
+        // LDRH R0, [R1]; STR R0, [R5], 4; B: it writes
+        [0xe1d1_00b0, 0xe485_0004, 0xeaff_fffc]
+    ]
+    for seed in 1..400u64 {
+        let state = seed * 0x9e37_79b9
+        let which = seed % loops.len()
+        let code = loops[which].clone()
+        // When it ends, everything begins again: B back to the first instruction
+        code.push(0xea00_0000 | ((0xffff_fffe - code.len().to_u32()) & 0xff_ffff))
+        let machine = boot(code)?
+        for i in 0..code.len() { machine.store32(0x0300_2000 + 4 * i.to_u32(), code[i], WORD) }
+        install_handler(mut machine)
+        for i in 0..WAIT_HANDLER.len() { machine.store32(0x0300_1000 + 4 * i.to_u32(), WAIT_HANDLER[i], WORD) }
+        let pick = random(mut state)
+        machine.store16(0x0400_0204, (random(mut state) & 0x5fff).to_u32(), HALF)
+        machine.store32(0x0400_0100, ((pick & 0xc3).to_u32() << 16) | 0xf000 | (pick >> 8 & 0xfff).to_u32(), WORD)
+        machine.store16(0x0400_0004, (pick >> 32 & 0xff38).to_u32(), HALF)
+        machine.store16(0x0400_0200, (pick >> 48 & 0xf).to_u32(), HALF)
+        // Sometimes a transfer in every HBlank
+        if pick >> 60 & 1 == 0 {
+            machine.store32(0x0400_00b0, 0x0800_0000, WORD)
+            machine.store32(0x0400_00b4, 0x0500_0000, WORD)
+            machine.store32(0x0400_00b8, 0xa240_0002, WORD)
+        }
+        for i in 0..6u64 { machine.cpu.r[i] = [0u32, 0x0400_0006, 0x0300_7ff8, 0, 0x0400_0100, 0x0200_0000][i] }
+        go(mut machine, if pick >> 61 & 1 == 0 { 0x0800_00c0 } else { 0x0300_2000 }, false)
+        let copy = Gba.new(machine.rom.clone())?
+        let r = chip.Sync.reader(saved(mut machine))
+        copy.sync(mut r)
+        let skipped = false
+        for _ in 0..4u64 {
+            machine.run_frame(false)
+            if machine.busy_until == 0 { skipped = true }
+            run_every_step(mut copy)
+            assert machine.cpu == copy.cpu && machine.now == copy.now && machine.ram == copy.ram
+        }
+        assert saved(mut machine) == saved(mut copy)
+        // Loops that write or read a timer have to run.
+        assert which < 3 || !skipped
+        assert which != 2 || skipped || machine.io[IE] != 0
+    }
+}

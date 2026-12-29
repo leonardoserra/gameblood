@@ -54,7 +54,8 @@ fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
         let value = random_value(mut state)
         match (pick >> 8) % 16 {
             0 | 1 | 2 | 3 | 4 | 5 => {
-                let at = 0x0400_0000 | ((pick >> 16) & 0x3ff).to_u32()
+                // Half of the time DMA, timers, serial port and keypad
+                let at = if pick & 0x80 == 0 { 0x0400_0000 | ((pick >> 16) & 0x3ff).to_u32() } else { 0x0400_00b0 + ((pick >> 16) & 0x87).to_u32() }
                 match (pick >> 32) % 3 {
                     0 => machine.store8(at, value)
                     1 => machine.store16(at, value, HALF)
@@ -64,7 +65,7 @@ fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
             6 => machine.store32(0x0400_0800, value, WORD)
             7 => machine.store32(random_address(mut state), value, WORD)
             8 => machine.store8(random_address(mut state), value)
-            9 => machine.request((pick >> 32).to_u16() & 0x3fff)
+            9 => machine.request((pick >> 32).to_u16() & 0x3fff, machine.now)
             10 => machine.set_cpsr(value)
             11 | 12 => go(mut machine, random_address(mut state), pick >> 40 & 1 == 0)
             13 => machine.set_keys(value)
@@ -87,10 +88,11 @@ test "a loaded state equals the original in every field and stays equal" {
         stir(mut machine, mut state, 200 + seed)
         stir(mut copy, mut state, 300)
         machine.now += 1
+        machine.cpu.in_halt = seed % 2 == 0
         if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
         if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
         if machine.cpu.halted { asleep += 1 }
-        if machine.dma_waiting != 0 { copying += 1 }
+        if machine.dma.waiting != 0 { copying += 1 }
         assert machine != copy
         let blank = copy.frame.clone()
         let r = chip.Sync.reader(saved(mut machine))
@@ -119,6 +121,26 @@ test "a truncated state is refused wherever it is cut" {
         let r = chip.Sync.reader(state[..cut].to_vec())
         machine.sync(mut r)
         assert !r.ok
+    }
+}
+
+test "a damaged state neither traps nor holds up the emulator" {
+    for seed in 1..1200u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = Gba.new(random_rom(0x1000, mut state))?
+        stir(mut machine, mut state, 60)
+        let data = saved(mut machine)
+        // Everything before the memories is registers and times.
+        let small = data.len() - RAM_SIZE
+        for _ in 0..1 + seed % 20 {
+            let at = random(mut state) % small
+            for i in at..std.num.min(at + 8, small) { data[i] = if seed % 3 == 0 { 0xff } else { (random(mut state) & 0xff).to_u8() } }
+        }
+        let r = chip.Sync.reader(move data)
+        machine.sync(mut r)
+        for _ in 0..3u64 { machine.run_frame(true) }
+        stir(mut machine, mut state, 20)
+        machine.run_frame(true)
     }
 }
 
@@ -225,7 +247,7 @@ test "each line raises its interrupts once" {
 
 test "an interrupt is acknowledged by writing its bit, and other bits stay" {
     let machine = boot([])?
-    machine.request(0x0105)
+    machine.request(0x0105, machine.now)
     machine.store8(0x0400_0202, 1)
     assert machine.load16(0x0400_0202, HALF) == 0x0104
     machine.store8(0x0400_0203, 1)
@@ -312,7 +334,7 @@ test "CpuSet and CpuFastSet copy and fill, also with interrupts in between and a
             machine.cpu.r[2] = case.1
             let steps: u64 = 0
             while !(finished(machine) && machine.io[IF] == 0) && steps < 10_000 {
-                if broken && steps % 40 == 5 { machine.request(VBLANK_IRQ) }
+                if broken && steps % 40 == 5 { machine.request(VBLANK_IRQ, machine.now) }
                 if broken && steps % 60 == 11 {
                     let copy = Gba.new(machine.rom.clone())?
                     let r = chip.Sync.reader(saved(mut machine))
@@ -477,11 +499,11 @@ test "a sleeping machine still ends its frames" {
         assert machine.cpu.halted && machine.cpu.r[15] == 0x0800_0004
         // Only a few interrupts end STOP.
         machine.io[IE] = 0x1001
-        machine.request(1)
-        machine.step()
+        machine.request(1, machine.now)
+        for _ in 0..3u64 { machine.step() }
         assert machine.cpu.halted == (value == 0x80)
-        machine.request(0x1000)
-        machine.step()
+        machine.request(0x1000, machine.now)
+        for _ in 0..3u64 { machine.step() }
         assert !machine.cpu.halted
     }
 }

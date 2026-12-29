@@ -1,0 +1,70 @@
+namespace gba
+
+/// Many programs wait for an interrupt in a loop that only reads. Between two events such a loop comes back to
+/// the same state in the same time again and again, so all rounds but the last can be left out. The machine is
+/// then exactly where it would have been. Call when the next event was just found.
+@inline(never)
+@overflow(wrap)
+fn Gba.skip_waiting(mut gba: Gba) {
+    // Too short to tell or to gain anything
+    if gba.now + 100 > gba.next { return }
+    // Not a whole number of lines, or it might always meet the same interrupt.
+    gba.busy_until = gba.now + 15 * LINE / 2
+    // The current instruction is as good a start of the loop as any other.
+    let at = gba.cpu.r[15]
+    let begin = gba.now
+    let cpu = gba.cpu.clone()
+    let stream = gba.stream - gba.now
+    let fetch_time = gba.fetch_time
+    let bios_word = gba.bios_word
+    let timers_read = gba.timers[0].at
+    for _ in 0..64u64 {
+        if gba.now >= gba.next || !only_reads(gba.cpu.decoded, gba.cpu.thumb) { return }
+        gba.step()
+        if gba.cpu.r[15] != at { continue }
+        // The values of running timers change without an event.
+        if gba.timers[0].at != timers_read { return }
+        if gba.cpu == cpu && gba.stream - gba.now == stream && gba.fetch_time == fetch_time && gba.bios_word == bios_word {
+            if gba.now < gba.next {
+                let round = gba.now - begin
+                let skipped = (gba.next - 1 - gba.now) / round * round
+                gba.now += skipped
+                gba.stream += skipped
+            }
+            gba.busy_until = 0
+            return
+        }
+        // The first round can differ, because the prefetch buffer had other work before.
+        begin = gba.now
+        cpu = gba.cpu.clone()
+        stream = gba.stream - gba.now
+        fetch_time = gba.fetch_time
+        bios_word = gba.bios_word
+    }
+}
+
+/// Whether an instruction changes nothing but registers. Says no to a few that would do no harm.
+priv fn only_reads(op: u32, thumb: bool) -> bool {
+    if thumb {
+        return match op >> 12 {
+            // Only loads by a register offset
+            5 => op & 0xe00 >= 0x600
+            // Loads and stores, POP and LDMIA
+            6 | 7 | 8 | 9 | 12 => op & 0x800 != 0
+            11 => op & 0xf00 == 0 || op & 0xe00 == 0xc00
+            // Conditional branches, but not SWI
+            13 => op & 0xf00 < 0xe00
+            _ => true
+        }
+    }
+    match (op >> 25) & 7 {
+        // Halfwords and signed bytes, or BX and calculations with a register, but no multiplications and no MSR
+        0 => if op & 0x90 == 0x90 { op & 0x60 != 0 && op & 0x10_0000 != 0 } else { op & 0x0190_0000 != 0x0100_0000 || op & 0x0fff_fff0 == 0x012f_ff10 }
+        1 => op & 0x0190_0000 != 0x0100_0000
+        2 => op & 0x10_0000 != 0
+        // Without the undefined ones
+        3 => op & 0x10_0010 == 0x10_0000
+        5 => true
+        _ => false
+    }
+}

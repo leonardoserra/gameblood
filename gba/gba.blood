@@ -15,6 +15,8 @@ pub struct Gba {
     pub now: u64
     /// Time at which `attend` has to run.
     pub next: u64
+    /// Time of the first event of video, timers and serial port. Follows from their state.
+    pub due: u64
     /// Time at which the prefetch buffer has the next halfword of the cartridge.
     pub stream: u64
     /// Cycles of the next opcode fetch when the prefetch buffer is not in use.
@@ -25,12 +27,20 @@ pub struct Gba {
     pub memory_control: u32
     /// The registers at 04000000 by halfword.
     pub io: [u16; 512]
-    /// DMA channels about to run, one bit each.
-    pub dma_waiting: u8
+    /// Time from which the CPU notices `IE & IF`.
+    pub irq_at: u64
+    pub dma: Dma
+    pub timers: [Timer; 4]
+    /// End of the transfer on the serial port.
+    pub serial_due: u64
     pub video: Video
     pub rom: Vec<u8>
     /// All other memories, one after another.
     pub ram: Vec<u8>
+    /// The cartridge has 32 KB of battery memory. Follows from the ROM.
+    pub has_sram: bool
+    /// The program was busy lately: `skip_waiting` has nothing to do until this time. Only for speed.
+    pub busy_until: u64
     /// Cycles by kind of access and top 8 address bits. Follows from WAITCNT and `memory_control`.
     pub waits: [u8; 1024]
     /// 240x160 pixels in the hardware's 15-bit colours. Not part of a saved state.
@@ -52,22 +62,29 @@ pub fn padded_size(size: u64) -> u64 {
 pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
     if rom.len() < 0xc0 || rom.len() > 0x200_0000 { fail BadSize {} }
     rom.resize_u8(padded_size(rom.len()), 0)
+    let has_sram = names_sram(rom)
     // The BIOS hands over in line 126.
     let now = 126 * LINE
     let gba = Gba {
         cpu: Cpu.booted()
         now
         next: 0
+        due: 0
         stream: now
         fetch_time: 0
         code: Code.unmapped()
         bios_word: 0xe129_f000
         memory_control: 0x0d00_0020
         io: [0u16; 512]
-        dma_waiting: 0
+        irq_at: 0
+        dma: Dma.idle()
+        timers: [Timer { count: 0, at: 0 }; 4]
+        serial_due: NEVER
         video: Video { line_at: now, due: now + 1006 }
+        has_sram
         rom: move rom
         ram: Vec.filled<u8>(RAM_SIZE, 0)
+        busy_until: 0
         waits: [1u8; 1024]
         frame: Vec.filled<u16>(WIDTH * HEIGHT, 0)
         draw: true
@@ -81,10 +98,21 @@ pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
     for register in [0x020u64, 0x026, 0x030, 0x036] { gba.io[register / 2] = 0x100 }
     gba.io[0x088 / 2] = 0x200
     gba.write_bios()
+    // Battery memory that nobody has written
+    for i in SRAM..RAM_SIZE { gba.ram[i] = 0xff }
     gba.update_waits()
     gba.jump()
-    gba.schedule()
+    gba.plan()
     gba
+}
+
+/// Nintendo's library leaves its name in every cartridge, on a word boundary.
+priv fn names_sram(rom: [u8]) -> bool {
+    let name = b"SRAM_V"
+    for at in 0..rom.len() / 4 {
+        if std.bytes.load_u32_le(rom, at * 4) == 0x4d41_5253 && rom[at * 4..at * 4 + 6].eq(name) { return true }
+    }
+    false
 }
 
 /// Runs to the start of the next VBlank. Without `draw` everything happens as usual but `frame` keeps
@@ -94,9 +122,10 @@ pub fn Gba.run_frame(mut gba: Gba, draw: bool) {
     gba.frame_done = false
     while !gba.frame_done {
         gba.attend()
+        if gba.now >= gba.busy_until { gba.skip_waiting() }
         while gba.now < gba.next {
-            while gba.cpu.thumb && gba.now < gba.next { gba.run_thumb() }
-            while !gba.cpu.thumb && gba.now < gba.next { gba.run_arm() }
+            while gba.cpu.thumb && gba.now < gba.next { gba.run_thumb(false) }
+            while !gba.cpu.thumb && gba.now < gba.next { gba.run_arm(false) }
         }
     }
 }
@@ -106,15 +135,20 @@ pub fn Gba.step(mut gba: Gba) {
     if gba.now >= gba.next { gba.attend() }
     if gba.now >= gba.next { return }
     if gba.cpu.thumb {
-        gba.run_thumb()
+        gba.run_thumb(false)
     } else {
-        gba.run_arm()
+        gba.run_arm(false)
     }
 }
 
 /// Bits: A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512. Higher bits are
 /// ignored.
-pub fn Gba.set_keys(mut gba: Gba, keys: u32) { gba.io[KEYINPUT] = ~keys.to_u16() & 0x3ff }
+pub fn Gba.set_keys(mut gba: Gba, keys: u32) {
+    let released = ~keys.to_u16() & 0x3ff
+    if released == gba.io[KEYINPUT] { return }
+    gba.io[KEYINPUT] = released
+    gba.check_keys()
+}
 
 /// The complete state except the ROM: load it into a machine made from the same ROM.
 pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
@@ -125,22 +159,59 @@ pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
     s.u32(mut gba.bios_word)
     s.u32(mut gba.memory_control)
     for i in 0..512u64 { s.u16(mut gba.io[i]) }
-    s.u8(mut gba.dma_waiting)
+    s.u64(mut gba.irq_at)
+    gba.dma.sync(mut s)
+    for i in 0..4u64 { gba.timers[i].sync(mut s) }
+    s.u64(mut gba.serial_due)
     gba.video.sync(mut s)
     s.bytes(mut gba.ram)
     gba.code = Code.unmapped()
     gba.update_waits()
-    gba.schedule()
+    gba.bound_times()
+    gba.busy_until = 0
+    gba.plan()
+}
+
+/// A damaged state must not make `run_frame` catch up for years. Changes nothing in a sound one.
+@overflow(wrap)
+priv fn Gba.bound_times(mut gba: Gba) {
+    let long_ago: u64 = 0x10_0000
+    gba.now &= 0x0fff_ffff_ffff_ffff
+    gba.fetch_time &= 0xff
+    gba.stream = std.num.min(gba.stream, gba.now + 0xff)
+    if gba.video.line_at > gba.now || gba.now - gba.video.line_at > long_ago { gba.video.line_at = gba.now }
+    if gba.video.due - gba.video.line_at > LINE { gba.video.due = gba.video.line_at + LINE }
+    for i in 0..4u64 {
+        // A timer starts 2 cycles after its write.
+        gba.timers[i].at = std.num.min(gba.timers[i].at, gba.now + 2)
+        // Without an interrupt it may not have counted for long.
+        if gba.timers[i].at + long_ago < gba.now { gba.count_timers(gba.now) }
+    }
 }
 
 /// Brings the hardware up to `now`.
 @inline
 fn Gba.settle(mut gba: Gba) {
-    if gba.now >= gba.video.due { gba.run_events() }
+    if gba.now >= gba.due { gba.run_events() }
 }
 
 @inline(never)
 priv fn Gba.run_events(mut gba: Gba) {
-    while gba.now >= gba.video.due { gba.video_event() }
+    while gba.now >= gba.due {
+        if gba.video.due == gba.due {
+            gba.video_event()
+        } else if gba.serial_due == gba.due {
+            gba.finish_serial()
+        } else {
+            gba.count_timers(gba.due)
+        }
+        gba.plan()
+    }
+    gba.schedule()
+}
+
+/// Call after any change to the time of an event.
+fn Gba.plan(mut gba: Gba) {
+    gba.due = std.num.min(std.num.min(gba.video.due, gba.serial_due), gba.timer_due())
     gba.schedule()
 }

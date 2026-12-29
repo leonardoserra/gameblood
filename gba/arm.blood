@@ -84,14 +84,16 @@ priv fn classify(high: u32, low: u32) -> u8 {
     }
 }
 
-/// Runs the ARM instruction that was decoded last.
+/// Runs the ARM instruction that was decoded last. With `dma` a transfer may start between its fetch and its
+/// data access.
 @inline(always)
 @overflow(wrap)
-fn Gba.run_arm(mut gba: Gba) {
+fn Gba.run_arm(mut gba: Gba, dma: bool) {
     let op = gba.cpu.decoded
     gba.cpu.decoded = gba.cpu.fetched
     gba.cpu.r[15] += 4
     gba.cpu.fetched = gba.fetch(true)
+    if dma { gba.yield_bus() }
     if op >> 28 != 14 && !gba.cpu.holds(op >> 28) { return }
     let class = CLASS[((op >> 16) & 0xff0) | ((op >> 4) & 15)]
     match class {

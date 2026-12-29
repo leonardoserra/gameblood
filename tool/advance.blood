@@ -56,12 +56,22 @@ fn thousandths(x: u64) -> str {
 /// Runs the test ROMs in `folders` that give a verdict.
 fn run_advance_suite(folders: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gba.BadSize } {
     let scores: Map<str, u64> = Map.new()
+    let roms: u64 = 0
     let passed: u64 = 0
     for folder in folders {
         for path in find_roms(folder, ".")? {
             // These only draw.
             if path.contains("/ppu/") { continue }
-            let failure = failed_test(gba.Gba.new(std.sys.Fs.read("$folder/$path")?)?, if path.ends_with("/thumb.gba") { 7 } else { 12 })
+            let rom = std.sys.Fs.read("$folder/$path")?
+            let menu = mgba_menu(rom)
+            for i in 0..menu.len() {
+                let line = mgba_counts(gba.Gba.new(rom.clone())?, menu[i], i)
+                std.sys.Stdio.write_out("${menu[i].name}\t${line.passed}\tof ${line.total}\n")?
+                scores.insert(menu[i].name.clone(), line.passed)
+            }
+            if menu.len() != 0 { continue }
+            let failure = failed_test(gba.Gba.new(move rom)?, if path.ends_with("/thumb.gba") { 7 } else { 12 })
+            roms += 1
             let name = path[2..].clone()
             std.sys.Stdio.write_out("$name\t${if failure == "" { "pass" } else { "fail" }}\t$failure\n")?
             if failure == "" { passed += 1 }
@@ -69,7 +79,7 @@ fn run_advance_suite(folders: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
         }
     }
     let lost = count_lost(scores, ADVANCE_TABLE)?
-    std.sys.Stdio.write_out("$passed of ${scores.len()} pass, $lost lost against $ADVANCE_TABLE\n")?
+    std.sys.Stdio.write_out("$passed of $roms ROMs pass, $lost lost against $ADVANCE_TABLE\n")?
     if lost == 0 { 0 } else { 1 }
 }
 
@@ -88,3 +98,72 @@ priv fn failed_test(move machine: gba.Gba, verdict: u64) -> str {
     }
     "no end"
 }
+
+/// One entry in the menu of the mGBA suite and the addresses where it counts its tests.
+priv struct Chapter {
+    name: str
+    passed: u32
+    total: u32
+}
+
+@derive(Copy)
+priv struct Counts {
+    passed: u64
+    total: u64
+}
+
+/// The menu is a table of pointers to structures: name, three functions, number of tests, pointers to the
+/// counters. Empty for any other ROM.
+priv fn mgba_menu(rom: Vec<u8>) -> Vec<Chapter> {
+    let menu: Vec<Chapter> = []
+    let at: u64 = 0
+    while at + 4 <= rom.len() {
+        let entry = rom_word(rom, at)
+        let name = rom_text(rom, rom_word(rom, entry))
+        // The pictures of the video tests have to be compared by eye.
+        if name.ends_with(" tests") && name != "Video tests" {
+            menu.push(Chapter { name, passed: rom_word(rom, entry + 20).to_u32(), total: rom_word(rom, entry + 24).to_u32() })
+        } else if menu.len() > 1 {
+            return menu
+        } else {
+            menu = []
+        }
+        at += 4
+    }
+    []
+}
+
+/// `at` is an offset or an address in the cartridge. 0 past the end.
+priv fn rom_word(rom: Vec<u8>, at: u64) -> u64 {
+    let offset = at & 0x01ff_ffff
+    if offset + 4 <= rom.len() { std.bytes.load_u32_le(rom, offset).to_u64() } else { 0 }
+}
+
+priv fn rom_text(rom: Vec<u8>, at: u64) -> str {
+    let begin = at & 0x01ff_ffff
+    let end = begin
+    while end < rom.len() && end < begin + 40 && rom[end] >= 0x20 && rom[end] < 0x7f { end += 1 }
+    if end == begin { "" } else { std.text.from_utf8_lossy(rom[begin..end].to_vec()) }
+}
+
+/// Runs entry `number` until its counters stand still.
+priv fn mgba_counts(move machine: gba.Gba, chapter: Chapter, number: u64) -> Counts {
+    let begin = 100 + 8 * number
+    let since: u64 = 0
+    let counts = Counts { passed: 0, total: 0 }
+    for frame in 0..10_000u64 {
+        if frame >= 100 && frame <= begin + 4 {
+            // Down to the entry, then A
+            machine.set_keys(if (frame - 100) % 8 >= 4 { 0 } else if frame < begin { 128 } else { 1 })
+        }
+        machine.run_frame(false)
+        let total = counter(machine, chapter.total)
+        if frame <= begin || total != counts.total { since = frame }
+        counts = Counts { passed: counter(machine, chapter.passed), total }
+        if total != 0 && frame - since > 300 { break }
+    }
+    counts
+}
+
+/// A word of the internal work RAM.
+priv fn counter(machine: gba.Gba, at: u32) -> u64 { std.bytes.load_u32_le(machine.ram, gba.IWRAM + (at & 0x7ffc).to_u64()).to_u64() }

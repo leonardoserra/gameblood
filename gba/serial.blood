@@ -1,0 +1,72 @@
+namespace gba
+
+/// Nothing is ever connected to the serial port. Its input lines float high.
+priv const DATA_LOW: u64 = 0x120 / 2
+priv const DATA_HIGH: u64 = 0x122 / 2
+const SIOCNT: u64 = 0x128 / 2
+priv const DATA_8: u64 = 0x12a / 2
+
+/// Bits 12 and 13 of SIOCNT
+priv const MODE: u16 = 0x3000
+priv const NORMAL_32: u16 = 0x1000
+priv const MULTIPLAYER: u16 = 0x2000
+priv const UART: u16 = 0x3000
+
+priv const SERIAL_IRQ: u16 = 0x80
+
+/// After a write to a register of the serial port that held `old`. Bits that show the state of lines and
+/// queues do not take the written value.
+@overflow(wrap)
+fn Gba.write_serial(mut gba: Gba, register: u64, old: u16) {
+    let mode = gba.io[SIOCNT] & MODE
+    match register * 2 {
+        0x120 | 0x122 => if mode != NORMAL_32 { gba.io[register] = old }
+        // The first byte is sent at once.
+        0x12a => if mode == UART { gba.io[DATA_8] = 0 }
+        0x128 | 0x134 => {
+            let control = gba.io[SIOCNT]
+            gba.io[SIOCNT] = match mode {
+                MULTIPLAYER => (control & ~0x7c) | 0x0c
+                UART => (control & ~0x70) | 0x20
+                _ => (control & ~0x74) | 0x04
+            }
+            let port = gba.io[RCNT]
+            let lines = match port >> 14 {
+                // Outputs show their data bits.
+                2 => port | (~port >> 4)
+                3 => 0xc
+                _ => if mode & MULTIPLAYER != 0 { 0xf } else { 0x5 }
+            }
+            gba.io[RCNT] = (port & ~0xf) | (lines & 0xf)
+            if register == SIOCNT { gba.start_serial(old) }
+        }
+        _ => {}
+    }
+}
+
+/// Only a transfer with the own clock comes to an end. Two or more players need a partner that pulls a line
+/// low.
+@overflow(wrap)
+priv fn Gba.start_serial(mut gba: Gba, old: u16) {
+    let control = gba.io[SIOCNT]
+    if control & 0x80 == 0 {
+        gba.serial_due = NEVER
+    } else if old & 0x80 == 0 && control & MULTIPLAYER == 0 && control & 1 != 0 {
+        let bits: u64 = if control & MODE == NORMAL_32 { 32 } else { 8 }
+        gba.serial_due = gba.now + bits * if control & 2 != 0 { 8 } else { 64 }
+    }
+    gba.plan()
+}
+
+fn Gba.finish_serial(mut gba: Gba) {
+    let time = gba.serial_due
+    gba.serial_due = NEVER
+    gba.io[SIOCNT] &= ~0x80
+    if gba.io[SIOCNT] & MODE == NORMAL_32 {
+        gba.io[DATA_LOW] = 0xffff
+        gba.io[DATA_HIGH] = 0xffff
+    } else {
+        gba.io[DATA_8] = 0xff
+    }
+    if gba.io[SIOCNT] & 0x4000 != 0 { gba.request(SERIAL_IRQ, time) }
+}

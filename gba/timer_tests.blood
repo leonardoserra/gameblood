@@ -1,0 +1,86 @@
+namespace gba
+
+priv const TIMERS: u32 = 0x0400_0100
+
+fn read_timer(mut machine: Gba, timer: u32) -> u32 {
+    machine.count_timers(machine.now)
+    machine.timers[timer.to_u64()].count.to_u32()
+}
+
+test "timers count as a model does that advances cycle by cycle" {
+    for seed in 1..400u64 {
+        let state = seed * 0x9e37_79b9
+        let machine = boot([0xeaff_fffe])?
+        machine.now += random(mut state) % 1024
+        let masks: [u64; 4] = [0, 63, 255, 1023]
+        let reload: [u64; 4] = [0; 4]
+        let control: [u32; 4] = [0; 4]
+        let count: [u64; 4] = [0; 4]
+        let begin: [u64; 4] = [0; 4]
+        for i in 0..4u64 {
+            reload[i] = 0x10000 - 1 - random(mut state) % 40
+            control[i] = 0x80 | (random(mut state) & 0x47).to_u32()
+            // Prescaler 1 or 64 before a chain makes it move.
+            if i == 0 { control[i] = control[i] & ~2 }
+            count[i] = reload[i]
+            machine.store32(TIMERS + 4 * i.to_u32(), (control[i] << 16) | reload[i].to_u32(), WORD)
+            begin[i] = machine.now + 2
+        }
+        machine.io[IF] = 0
+        // What the first timers did while the others started
+        let time = begin[0]
+        let requests: u16 = 0
+        while time < machine.now + 20_000 {
+            time += 1
+            let carry = false
+            for i in 0..4u64 {
+                let tick = if i != 0 && control[i] & 4 != 0 { carry && time > begin[i] - 1 } else { time > begin[i] && time & masks[(control[i] & 3).to_u64()] == 0 }
+                carry = false
+                if tick {
+                    count[i] += 1
+                    if count[i] == 0x10000 {
+                        count[i] = reload[i]
+                        carry = true
+                        if control[i] & 0x40 != 0 && time > machine.now { requests |= 8 << i.to_u16() }
+                    }
+                }
+            }
+        }
+        machine.now = time
+        machine.settle()
+        for i in 0..4u64 { assert read_timer(mut machine, i.to_u32()).to_u64() == count[i] }
+        assert machine.io[IF] & 0x78 == requests
+    }
+}
+
+test "a timer takes a new reload value at its next overflow, and stands still when it is off" {
+    let machine = boot([0xeaff_fffe])?
+    machine.store32(TIMERS, 0x0080_fff0, WORD)
+    let begin = machine.now + 2
+    machine.store16(TIMERS, 0x1000, HALF)
+    machine.now = begin + 15
+    assert read_timer(mut machine, 0) == 0xffff
+    machine.now = begin + 17
+    assert read_timer(mut machine, 0) == 0x1001
+    machine.store16(TIMERS + 2, 0, HALF)
+    let value = read_timer(mut machine, 0)
+    machine.now += 1000
+    assert read_timer(mut machine, 0) == value
+    // Writing the control register of a running timer does not load it again.
+    machine.store16(TIMERS + 2, 0x80, HALF)
+    machine.now += 102
+    machine.store16(TIMERS + 2, 0x80, HALF)
+    assert read_timer(mut machine, 0) > 0x1000 + 90
+}
+
+test "an interrupt comes from the end of a chain of four timers, on time" {
+    let machine = boot([0xeaff_fffe])?
+    for i in 1..4u32 { machine.store32(TIMERS + 4 * i, 0x00c4_fffc, WORD) }
+    machine.store32(TIMERS, 0x0080_ff00, WORD)
+    let begin = machine.now + 2
+    let due = begin + 256 * 64
+    machine.io[IF] = 0
+    while machine.io[IF] & 0x40 == 0 { machine.step() }
+    // The branch in slow memory ends first.
+    assert machine.now >= due && machine.now < due + 40
+}

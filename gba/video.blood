@@ -5,7 +5,7 @@ pub const HEIGHT: u64 = 160
 
 const LINE: u64 = 1232
 /// The HBlank flag comes a little after the 240 dots of 4 cycles.
-priv const HBLANK: u64 = 1006
+const HBLANK: u64 = 1006
 
 /// Bits of DISPSTAT
 priv const IN_VBLANK: u16 = 1
@@ -35,7 +35,8 @@ fn Gba.video_event(mut gba: Gba) {
         gba.io[DISPSTAT] |= IN_HBLANK
         gba.video.due = gba.video.line_at + LINE
         if gba.draw && gba.io[VCOUNT] < 160 { gba.draw_line() }
-        if gba.io[DISPSTAT] & 0x10 != 0 { gba.request(HBLANK_IRQ) }
+        if gba.io[DISPSTAT] & 0x10 != 0 { gba.request(HBLANK_IRQ, gba.video.line_at + HBLANK) }
+        gba.hblank_dma()
     } else {
         gba.io[DISPSTAT] &= ~IN_HBLANK
         gba.video.line_at += LINE
@@ -45,7 +46,8 @@ fn Gba.video_event(mut gba: Gba) {
         if gba.io[VCOUNT] == 160 {
             gba.io[DISPSTAT] |= IN_VBLANK
             gba.frame_done = true
-            if gba.io[DISPSTAT] & 8 != 0 { gba.request(VBLANK_IRQ) }
+            if gba.io[DISPSTAT] & 8 != 0 { gba.request(VBLANK_IRQ, gba.video.line_at) }
+            for channel in 0..4u64 { gba.start_dma(channel, AT_VBLANK, gba.video.line_at) }
         } else if gba.io[VCOUNT] == 227 {
             // The last line of VBlank does not have the flag.
             gba.io[DISPSTAT] &= ~IN_VBLANK
@@ -60,6 +62,6 @@ fn Gba.compare_line(mut gba: Gba) {
         gba.io[DISPSTAT] &= ~LINE_MATCH
     } else if status & LINE_MATCH == 0 {
         gba.io[DISPSTAT] |= LINE_MATCH
-        if status & 0x20 != 0 { gba.request(LINE_IRQ) }
+        if status & 0x20 != 0 { gba.request(LINE_IRQ, gba.now) }
     }
 }

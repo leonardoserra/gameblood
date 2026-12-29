@@ -16,13 +16,15 @@ priv const VECTORS: [(u64, u32); 16] = [
 
 /// The interrupts seen by the program's handler, for IntrWait.
 const SEEN: u64 = IWRAM + 0x7ff8
-/// R0 while VBlankIntrWait waits.
+/// R0 while IntrWait and VBlankIntrWait wait.
 priv const WAITING: u32 = 0x4b4c_4256
 /// The bits of R2 that CpuSet and CpuFastSet ignore, and what they hold while a copy runs.
 priv const IGNORED: u32 = 0xfae0_0000
 priv const COPYING: u32 = 0xa840_0000
 
-priv const ENTRY_AND_EXIT: u64 = 53
+/// Cycles from a call to its function and back.
+priv const ENTRY: u64 = 35
+priv const EXIT: u64 = 18
 
 /// Sines of 0 to 90 degrees in 64 steps with 14 fractional bits.
 priv const SINES: [i32; 65] = [
@@ -46,18 +48,22 @@ fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
     match number {
         0x00 => return gba.soft_reset()
         0x01 => gba.reset_ram(gba.cpu.r[0])
-        0x02 => gba.halt(false)
-        0x03 => gba.halt(true)
-        0x04 => {
-            if gba.cpu.r[0] != 0 { gba.forget_interrupts() }
-            gba.cpu.r[0] = 0
-            if !gba.interrupt_came() { return gba.repeat_call(op) }
+        0x02 | 0x03 => {
+            gba.cpu.in_halt = !gba.cpu.in_halt
+            if !gba.cpu.in_halt { return gba.leave_bios() }
+            gba.idle(ENTRY)
+            gba.halt(number == 3)
+            return gba.repeat_call(op)
         }
-        0x05 => {
-            gba.cpu.r[1] = 1
-            if gba.cpu.r[0] != WAITING { gba.forget_interrupts() }
-            gba.cpu.r[0] = WAITING
+        0x04 | 0x05 => {
+            if number == 5 { gba.cpu.r[1] = 1 }
+            if gba.cpu.r[0] != WAITING {
+                gba.idle(ENTRY)
+                if number == 5 || gba.cpu.r[0] != 0 { gba.forget_interrupts() }
+                gba.cpu.r[0] = WAITING
+            }
             if !gba.interrupt_came() { return gba.repeat_call(op) }
+            return gba.leave_bios()
         }
         0x06 => gba.divide(gba.cpu.r[0], gba.cpu.r[1])
         0x07 => gba.divide(gba.cpu.r[1], gba.cpu.r[0])
@@ -78,11 +84,18 @@ fn Gba.call_bios(mut gba: Gba, op: u32, number: u32) {
         }
         0x0e => gba.set_background_affine()
         0x0f => gba.set_object_affine()
+        0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x18 => if !gba.unpack(number) { return gba.repeat_call(op) }
         _ => {}
     }
     // The BIOS reads the number of the call from the caller's opcode.
-    gba.idle(ENTRY_AND_EXIT + gba.waits[HALF + (gba.cpu.r[15] >> 24).to_u64()].to_u64())
-    // The return fetches the next instructions again.
+    gba.idle(ENTRY + gba.waits[HALF + (gba.cpu.r[15] >> 24).to_u64()].to_u64())
+    gba.leave_bios()
+}
+
+/// The return fetches the next instructions again.
+@overflow(wrap)
+priv fn Gba.leave_bios(mut gba: Gba) {
+    gba.idle(EXIT)
     gba.cpu.r[15] -= if gba.cpu.thumb { 2 } else { 4 }
     gba.jump()
 }
@@ -106,10 +119,12 @@ priv fn Gba.forget_interrupts(mut gba: Gba) {
     std.bytes.store_u16_le_slice(mut gba.ram, SEEN, seen)
 }
 
+priv const CHECK: u64 = 23
+
 /// Whether the program's handler has seen an interrupt that R1 names. If not, the CPU sleeps.
 priv fn Gba.interrupt_came(mut gba: Gba) -> bool {
     gba.io[IME] = 1
-    gba.idle(30)
+    gba.idle(CHECK)
     gba.schedule()
     if gba.seen() & gba.cpu.r[1].to_u16() == 0 {
         gba.halt(false)

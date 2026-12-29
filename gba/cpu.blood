@@ -7,6 +7,8 @@ const SUPERVISOR: u32 = 0x13
 const UNDEFINED_MODE: u32 = 0x1b
 const SYSTEM: u32 = 0x1f
 
+priv const IRQ_DELAY: u64 = 3
+
 /// Interrupts that end STOP: serial port, keypad and cartridge.
 const WAKE: u16 = 0x3080
 
@@ -37,13 +39,15 @@ pub struct Cpu {
     pub halted: bool
     /// Halted by STOP: the other hardware sleeps too.
     pub stopped: bool
+    /// The program sleeps in the Halt or Stop function of the BIOS, which still has to return.
+    pub in_halt: bool
 }
 
 /// Registers as the BIOS leaves them.
 fn Cpu.booted() -> Cpu {
     let cpu = Cpu {
         r: [0u32; 16], n: 0, z: 1, c: 0, v: 0, irq_off: false, fiq_off: false, thumb: false, mode: SYSTEM
-        banked: [0u32; 12], high: [0u32; 5], spsr: [0u32; 6], decoded: 0, fetched: 0, halted: false, stopped: false
+        banked: [0u32; 12], high: [0u32; 5], spsr: [0u32; 6], decoded: 0, fetched: 0, halted: false, stopped: false, in_halt: false
     }
     cpu.reset_stacks()
     cpu.r[15] = 0x0800_0000
@@ -73,6 +77,7 @@ fn Cpu.sync(mut cpu: Cpu, mut s: chip.Sync) {
     s.u32(mut cpu.fetched)
     s.bool(mut cpu.halted)
     s.bool(mut cpu.stopped)
+    s.bool(mut cpu.in_halt)
 }
 
 priv fn bank(mode: u32) -> u64 {
@@ -187,11 +192,16 @@ fn Gba.undefined(mut gba: Gba) {
 @overflow(wrap)
 fn Gba.attend(mut gba: Gba) {
     gba.settle()
-    if gba.dma_waiting != 0 { return gba.run_dma() }
+    if gba.run_dma() { return }
+    let next = std.num.min(gba.due, gba.dma.due(4))
     let requests = gba.io[IE] & gba.io[IF]
+    if requests != 0 && gba.irq_at > gba.now {
+        next = std.num.min(next, gba.irq_at)
+        requests = 0
+    }
     if gba.cpu.halted {
         if requests == 0 {
-            gba.now = std.num.max(gba.now, gba.video.due)
+            gba.now = std.num.max(gba.now, next)
             return gba.settle()
         }
         gba.cpu.halted = false
@@ -201,17 +211,40 @@ fn Gba.attend(mut gba: Gba) {
         gba.now += 1
         gba.enter_exception(IRQ, 0x18, gba.cpu.r[15] + if gba.cpu.thumb { 2 } else { 0 })
     }
-    gba.next = gba.video.due
+    gba.next = next
+    if gba.now >= next { return }
+    let start = gba.dma_start()
+    if gba.now + 32 >= start { gba.run_into_dma() } else { gba.next = std.num.min(next, start - 32) }
+}
+
+/// Runs one instruction when a transfer may start in it.
+@inline(never)
+priv fn Gba.run_into_dma(mut gba: Gba) {
+    if gba.cpu.thumb { gba.run_thumb(true) } else { gba.run_arm(true) }
+    if gba.dma.running == LEFT_BUS { gba.dma.running = NO_CHANNEL }
+    gba.schedule()
+}
+
+/// Lets a transfer run if its time has come.
+@inline(never)
+fn Gba.yield_bus(mut gba: Gba) {
+    gba.settle()
+    while !gba.frame_done && gba.run_dma() {
+        gba.settle()
+        if gba.dma.running == NO_CHANNEL { gba.dma.running = LEFT_BUS }
+    }
 }
 
 /// Call after any change to a due time, IE, IF, IME, the interrupt mask of the CPU, its sleep or
-/// `dma_waiting`, and after events. It brings `attend` before the next instruction, which finds out how
+/// waiting DMA, and after events. It brings `attend` before the next instruction, which finds out how
 /// long the CPU may run. Nothing else moves `next` ahead, so `run_frame` always gets its turn.
 @inline(always)
 fn Gba.schedule(mut gba: Gba) { gba.next = 0 }
 
-fn Gba.request(mut gba: Gba, interrupt: u16) {
+fn Gba.request(mut gba: Gba, interrupt: u16, time: u64) {
+    let before = gba.io[IE] & gba.io[IF]
     gba.io[IF] |= if gba.cpu.stopped { interrupt & WAKE } else { interrupt }
+    if before == 0 { gba.irq_at = time + IRQ_DELAY }
     gba.schedule()
 }
 

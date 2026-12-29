@@ -1,0 +1,126 @@
+namespace gba
+
+/// Writes all registers of a channel and lets a transfer that starts at once end.
+fn transfer(mut machine: Gba, channel: u32, from: u32, to: u32, count: u32, control: u32) {
+    let at = 0x0400_00b0 + 12 * channel
+    machine.store32(at, from, WORD)
+    machine.store32(at + 4, to, WORD)
+    machine.store32(at + 8, (control << 16) | count, WORD)
+    finish_transfers(mut machine)
+}
+
+fn finish_transfers(mut machine: Gba) { while machine.dma.waiting != 0 { machine.step() } }
+
+fn fill(mut machine: Gba, mut state: u64) {
+    for i in EWRAM / 8..RAM_SIZE / 8 { std.bytes.store_u64_le_slice(mut machine.ram, i * 8, random(mut state)) }
+}
+
+test "a transfer moves what single loads and stores move, in the time of their wait states" {
+    for seed in 1..2500u64 {
+        let state = seed * 0x9e37_79b9
+        // A loop in the internal work RAM, so that the CPU leaves the cartridge alone
+        let machine = Gba.new(random_rom([0x1000u64, 0x4_0000][seed % 2], mut state))?
+        fill(mut machine, mut state)
+        machine.store32(0x0300_4000, 0xeaff_fffe, WORD)
+        let areas: [u32; 7] = [2, 3, 5, 6, 7, 8, 13]
+        let pick = random(mut state)
+        let wide = pick & 1 != 0
+        let size: u32 = if wide { 4 } else { 2 }
+        // Near the end of 64 KB, where most memories repeat
+        let from = (areas[(pick >> 8) % 7] << 24) | ((pick >> 16) & 0x1_ffff).to_u32() & ~(size - 1)
+        let to = (areas[(pick >> 40) % 5] << 24) | 0xf800 | ((pick >> 48) & 0x7ff).to_u32() & ~(size - 1)
+        // The code stays whole.
+        if to >> 24 == 3 { to = (to & ~0xffff) | 0x1000 }
+        let count = 1 + (random(mut state) % 700).to_u32()
+        let from_mode = ((pick >> 4) % 3).to_u32()
+        let to_mode = ((pick >> 32) & 3).to_u32()
+        machine.store16(0x0400_0204, (random(mut state) & 0x4fff).to_u32(), HALF)
+        go(mut machine, 0x0300_4000, false)
+        machine.step()
+
+        let model = Gba.new(machine.rom.clone())?
+        let r = chip.Sync.reader(saved(mut machine))
+        model.sync(mut r)
+        let a = from
+        let b = to
+        let wait: u64 = 2
+        let kind = if wide { WORD } else { HALF }
+        for i in 0..count {
+            let load = if i == 0 || (a >= 0x0800_0000 && a & 0x1_ffff == 0) { 0u64 } else { HALF_NEXT }
+            let store = if i == 0 && a < 0x0800_0000 { 0u64 } else { HALF_NEXT }
+            wait += machine.waits[kind + load + (a >> 24).to_u64()].to_u64() + machine.waits[kind + store + (b >> 24).to_u64()].to_u64()
+            if wide { model.store32(b, model.load32(a, WORD), WORD) } else { model.store16(b, model.load16(a, HALF), HALF) }
+            a = if from_mode == 0 || a >= 0x0800_0000 { a + size } else if from_mode == 1 { a - size } else { a }
+            b = if to_mode & 1 == 0 && to_mode != 2 || to_mode == 3 { b + size } else if to_mode == 1 { b - size } else { b }
+        }
+        let control = 0x8000 | (from_mode << 7) | (to_mode << 5) | if wide { 0x400 } else { 0 }
+        let at: u32 = 0x0400_00d4
+        machine.store32(at, from, WORD)
+        machine.store32(at + 4, to, WORD)
+        machine.store32(at + 8, (control << 16) | count, WORD)
+        // The rest of the 2 cycles before it starts
+        let start = machine.dma.channels[3].at
+        while machine.dma.channels[3].at == start && machine.dma.waiting != 0 { machine.step() }
+        assert machine.now >= start + wait && machine.now <= start + wait + 3
+        assert machine.ram[EWRAM..] == model.ram[EWRAM..]
+        assert machine.load16(at + 10, HALF) & 0x8000 == 0
+        assert machine.dma.channels[3].from == a && machine.dma.channels[3].to == b
+    }
+}
+
+test "a transfer runs with the addresses of its start, and its interrupt comes at its end" {
+    let machine = boot([0xeaff_fffe])?
+    for i in 0..64u32 { machine.store32(0x0200_0000 + 4 * i, i + 1, WORD) }
+    // 32 words with a repeated start in VBlank and target reload
+    transfer(mut machine, 3, 0x0200_0000, 0x0300_0000, 32, 0xd660)
+    machine.store32(0x0400_00d4, 0x0200_1000, WORD)
+    machine.store32(0x0400_00d8, 0x0300_1000, WORD)
+    machine.run_frame(true)
+    finish_transfers(mut machine)
+    assert machine.load32(0x0300_007c, WORD) == 32 && machine.load32(0x0300_1000, WORD) == 0
+    assert machine.io[IF] & 0x800 != 0 && machine.io[0xde / 2] & 0x8000 != 0
+    // The source went on, the target begins at the new address.
+    machine.run_frame(true)
+    finish_transfers(mut machine)
+    assert machine.load32(0x0300_1000, WORD) == 33 && machine.load32(0x0300_0000, WORD) == 1
+}
+
+test "HBlank starts one unit in each of the 160 lines, also in the middle of a long copy" {
+    let machine = boot([0xeaff_fffe])?
+    for i in 0..228u32 { machine.store16(0x0200_0000 + 2 * i, i + 1, HALF) }
+    machine.run_frame(true)
+    transfer(mut machine, 0, 0x0200_0000, 0x0300_0000, 1, 0xa200)
+    // 256 KB by channel 3 are more than one frame.
+    machine.store32(0x0400_00d4, 0x0201_0000, WORD)
+    machine.store32(0x0400_00d8, 0x0600_0000, WORD)
+    machine.store32(0x0400_00dc, 0x8500_0000, WORD)
+    let before = machine.now
+    machine.run_frame(true)
+    assert machine.now - before < FRAME + 100
+    assert machine.dma.waiting == 8
+    for i in 0..228u32 { assert machine.load16(0x0300_0000 + 2 * i, HALF) == if i < 160 { i + 1 } else { 0 } }
+}
+
+test "a sound queue gets 4 words at one address" {
+    let machine = boot([0xeaff_fffe])?
+    for i in 0..8u32 { machine.store32(0x0200_0000 + 4 * i, i + 1, WORD) }
+    transfer(mut machine, 1, 0x0200_0000, 0x0300_0000, 1, 0xb200)
+    for round in 1..3u32 {
+        machine.start_dma(1, SPECIAL, machine.now)
+        finish_transfers(mut machine)
+        assert machine.load32(0x0300_0000, WORD) == 4 * round && machine.load32(0x0300_0004, WORD) == 0
+    }
+    // Channel 3 captures lines instead, and channel 0 has no such start.
+    transfer(mut machine, 3, 0x0200_0000, 0x0300_0100, 1, 0xb600)
+    machine.run_frame(true)
+    finish_transfers(mut machine)
+    assert machine.load32(0x0300_0100, WORD) != 0
+}
+
+test "a source in the BIOS delivers the last word again" {
+    let machine = boot([0xeaff_fffe])?
+    machine.store32(0x0200_0000, 0x1234_5678, WORD)
+    transfer(mut machine, 3, 0x0200_0000, 0x0300_0000, 1, 0x8400)
+    transfer(mut machine, 3, 0, 0x0300_0010, 2, 0x8400)
+    assert machine.load32(0x0300_0010, WORD) == 0x1234_5678 && machine.load32(0x0300_0014, WORD) == 0x1234_5678
+}

@@ -1,13 +1,15 @@
 namespace gba
 
-/// Runs the THUMB instruction that was decoded last.
+/// Runs the THUMB instruction that was decoded last. With `dma` a transfer may start between its fetch and its
+/// data access.
 @inline(always)
 @overflow(wrap)
-fn Gba.run_thumb(mut gba: Gba) {
+fn Gba.run_thumb(mut gba: Gba, dma: bool) {
     let op = gba.cpu.decoded
     gba.cpu.decoded = gba.cpu.fetched
     gba.cpu.r[15] += 2
     gba.cpu.fetched = gba.fetch(false)
+    if dma { gba.yield_bus() }
     // The usual places of registers and immediate operands.
     let d = op & 7
     let s = (op >> 3) & 7

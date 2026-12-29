@@ -1,0 +1,242 @@
+namespace gba
+
+/// R0 while a decompression call lets its time pass. No memory answers there, so it is no useful source.
+priv const UNPACKED: u32 = 0x5041_434b
+
+/// The decompression calls 10 to 18. They take up to several frames on the console, and interrupts and sound
+/// go on meanwhile. All the work is done at once and then the time passes in parts, with the rest in R3. The
+/// real calls leave other values in both registers. Tells whether the call is over.
+@overflow(wrap)
+fn Gba.unpack(mut gba: Gba, number: u32) -> bool {
+    if gba.cpu.r[0] != UNPACKED {
+        let start = gba.now
+        // The BIOS does not read from itself.
+        if gba.cpu.r[0] & 0x0e00_0000 != 0 {
+            match number {
+                0x10 => gba.unpack_bits()
+                0x11 | 0x12 => gba.unpack_lz77(number == 0x12)
+                0x13 => gba.unpack_huffman()
+                0x14 | 0x15 => gba.unpack_runs(number == 0x15)
+                0x18 => gba.sum_halves()
+                _ => gba.sum_bytes(number == 0x17)
+            }
+        }
+        gba.cpu.r[0] = UNPACKED
+        gba.cpu.r[3] = (gba.now - start).to_u32()
+        gba.now = start
+        gba.restart_stream()
+    }
+    let part = if gba.next > gba.now { std.num.min(gba.next - gba.now, gba.cpu.r[3].to_u64()) } else { 0 }
+    // Even an empty call takes time.
+    gba.idle(part + 1)
+    gba.cpu.r[3] -= part.to_u32()
+    if gba.cpu.r[3] != 0 { return false }
+    gba.cpu.r[0] = 0
+    true
+}
+
+/// A byte from any place but the registers, whose events must not run ahead of time.
+@inline
+priv fn Gba.packed_byte(mut gba: Gba, at: u32) -> u32 { if at >> 24 == 4 { 0 } else { gba.load8(at) } }
+
+@inline
+priv fn Gba.packed_word(mut gba: Gba, at: u32) -> u32 { if at >> 24 == 4 { 0 } else { gba.load32(at, WORD) } }
+
+@inline
+priv fn Gba.put_word(mut gba: Gba, at: u32, value: u32) { if at >> 24 != 4 { gba.store32(at, value, WORD) } }
+
+/// Where unpacked bytes go. Video memory takes them in pairs only, so a single one at the end is lost.
+@derive(Copy)
+priv struct Output {
+    at: u32
+    pairs: bool
+    low: u32
+}
+
+@inline
+@overflow(wrap)
+priv fn Gba.put_byte(mut gba: Gba, mut out: Output, value: u32) {
+    if out.at >> 24 != 4 {
+        if !out.pairs {
+            gba.store8(out.at, value)
+        } else if out.at & 1 == 0 {
+            out.low = value
+        } else {
+            gba.store16(out.at, out.low | (value << 8), HALF)
+        }
+    }
+    out.at += 1
+}
+
+/// Units of 1 to 8 bits become units of 1 to 32 bits. R2 points to the sizes and to a number to add.
+@overflow(wrap)
+priv fn Gba.unpack_bits(mut gba: Gba) {
+    let from = gba.cpu.r[0]
+    let to = gba.cpu.r[1]
+    let sizes = gba.packed_word(gba.cpu.r[2])
+    let add = gba.packed_word(gba.cpu.r[2] + 4)
+    let narrow = (sizes >> 16) & 0xff
+    let wide = sizes >> 24
+    if narrow == 0 || narrow > 8 || narrow.popcount() != 1 || wide == 0 || wide > 32 || wide.popcount() != 1 { return }
+    let word: u32 = 0
+    let filled: u32 = 0
+    for i in 0..sizes & 0xffff {
+        let byte = gba.packed_byte(from + i)
+        for part in 0..8 / narrow {
+            let unit = (byte >> (part * narrow)) & ((1 << narrow) - 1)
+            if unit != 0 || add >> 31 != 0 { unit += add & 0x7fff_ffff }
+            word |= unit << filled
+            filled += wide
+            if filled == 32 {
+                gba.put_word(to, word)
+                to += 4
+                word = 0
+                filled = 0
+            }
+            gba.idle(14)
+        }
+        gba.idle(8)
+    }
+}
+
+/// Copies of what came out before. The last copy may go past the size in the header, as on the console.
+@overflow(wrap)
+priv fn Gba.unpack_lz77(mut gba: Gba, pairs: bool) {
+    let from = gba.cpu.r[0] + 4
+    let left = (gba.packed_word(gba.cpu.r[0]) >> 8).to_i32()
+    let out = Output { at: gba.cpu.r[1], pairs, low: 0 }
+    // Pairs are put together in registers.
+    let extra: u64 = if pairs { 6 } else { 0 }
+    while left > 0 {
+        let flags = gba.packed_byte(from)
+        from += 1
+        gba.idle(8)
+        for bit in 0..8u32 {
+            if left <= 0 { break }
+            if (flags << bit) & 0x80 == 0 {
+                let byte = gba.packed_byte(from)
+                gba.put_byte(mut out, byte)
+                from += 1
+                left -= 1
+                gba.idle(16 + extra)
+            } else {
+                let high = gba.packed_byte(from)
+                let back = (((high & 15) << 8) | gba.packed_byte(from + 1)) + 1
+                let count = (high >> 4) + 3
+                for _ in 0..count {
+                    let byte = gba.packed_byte(out.at - back)
+                    gba.put_byte(mut out, byte)
+                    gba.idle(7 + extra)
+                }
+                from += 2
+                left -= count.to_i32()
+                gba.idle(24)
+            }
+        }
+    }
+    gba.cpu.r[1] = out.at
+}
+
+@overflow(wrap)
+priv fn Gba.unpack_runs(mut gba: Gba, pairs: bool) {
+    let from = gba.cpu.r[0] + 4
+    let left = gba.packed_word(gba.cpu.r[0]) >> 8
+    let out = Output { at: gba.cpu.r[1], pairs, low: 0 }
+    let extra: u64 = if pairs { 6 } else { 0 }
+    while left > 0 {
+        let flag = gba.packed_byte(from)
+        from += 1
+        let same = flag & 0x80 != 0
+        let count = std.num.min((flag & 0x7f) + if same { 3 } else { 1 }, left)
+        let byte: u32 = 0
+        for i in 0..count {
+            if i == 0 || !same { byte = gba.packed_byte(from + i) }
+            gba.put_byte(mut out, byte)
+            gba.idle(6 + extra)
+        }
+        from += if same { 1 } else { count }
+        left -= count
+        gba.idle(16)
+    }
+    gba.cpu.r[1] = out.at
+}
+
+/// The tree follows the header: its size, then nodes of a byte with the distance to the next pair of nodes
+/// and a mark for each of the two when it is a value.
+@overflow(wrap)
+priv fn Gba.unpack_huffman(mut gba: Gba) {
+    let header = gba.packed_word(gba.cpu.r[0])
+    let width = header & 15
+    let to = gba.cpu.r[1]
+    let left = header >> 8
+    // Words are filled with whole values.
+    if width != 1 && width != 2 && width != 4 && width != 8 { return }
+    let tree = gba.cpu.r[0] + 4
+    let from = tree + (gba.packed_byte(tree) + 1) * 2
+    let end = from
+    // Damaged data can ask for hours.
+    let limit = gba.now + 4 * SECOND
+    let node = tree + 1
+    let word: u32 = 0
+    let filled: u32 = 0
+    while left > 0 && gba.now < limit {
+        let bits = gba.packed_word(from)
+        from += 4
+        gba.idle(10)
+        for i in 0..32u32 {
+            let one = (bits >> (31 - i)) & 1
+            let kind = gba.packed_byte(node)
+            node = (node & ~1) + (kind & 0x3f) * 2 + 2 + one
+            gba.idle(18)
+            if (kind << one) & 0x80 == 0 {
+                // A damaged tree leads out of its table.
+                if node >= end { return }
+                continue
+            }
+            word |= (gba.packed_byte(node) & ((1 << width) - 1)) << filled
+            node = tree + 1
+            filled += width
+            gba.idle(12)
+            if filled == 32 {
+                gba.put_word(to, word)
+                to += 4
+                word = 0
+                filled = 0
+                if left <= 4 {
+                    gba.cpu.r[1] = to
+                    return
+                }
+                left -= 4
+            }
+        }
+    }
+}
+
+/// Each byte is the difference to the one before.
+@overflow(wrap)
+priv fn Gba.sum_bytes(mut gba: Gba, pairs: bool) {
+    let from = gba.cpu.r[0] + 4
+    let out = Output { at: gba.cpu.r[1], pairs, low: 0 }
+    let sum: u32 = 0
+    for i in 0..gba.packed_word(gba.cpu.r[0]) >> 8 {
+        sum = (sum + gba.packed_byte(from + i)) & 0xff
+        gba.put_byte(mut out, sum)
+        gba.idle(if pairs { 13 } else { 9 })
+    }
+    gba.cpu.r[1] = out.at
+}
+
+@overflow(wrap)
+priv fn Gba.sum_halves(mut gba: Gba) {
+    let from = gba.cpu.r[0] + 4
+    let sum: u32 = 0
+    let to = gba.cpu.r[1]
+    for i in 0..((gba.packed_word(gba.cpu.r[0]) >> 8) + 1) / 2 {
+        let low = gba.packed_byte(from + i * 2)
+        sum += low | (gba.packed_byte(from + i * 2 + 1) << 8)
+        if to >> 24 != 4 { gba.store16(to, sum, HALF) }
+        to += 2
+        gba.idle(9)
+    }
+    gba.cpu.r[1] = to
+}

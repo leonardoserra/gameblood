@@ -3,44 +3,263 @@ namespace gba
 /// First of the six registers of a channel: source, destination, count, control.
 priv const DMA: u64 = 0x0b0 / 2
 
-/// After a write to the control register that held `old`. Start times other than "at once" wait for events.
+/// Start times in the control registers. Special: a sound queue asks for more on channels 1 and 2, a line
+/// is captured on channel 3.
+const AT_ONCE: u16 = 0
+const AT_VBLANK: u16 = 0x1000
+const AT_HBLANK: u16 = 0x2000
+const SPECIAL: u16 = 0x3000
+
+/// Values of `Dma.running`.
+const NO_CHANNEL: u8 = 4
+/// A transfer has just ended and the CPU goes on with a data access, not with a fetch.
+const LEFT_BUS: u8 = 5
+
+const NEVER: u64 = 0xffff_ffff_ffff_ffff
+
+@derive(Copy, Eq)
+pub struct Channel {
+    /// The registers keep their values while these move on.
+    pub from: u32
+    pub to: u32
+    /// Units left of the transfer.
+    pub left: u32
+    /// Time from which a waiting transfer may take the bus.
+    pub at: u64
+}
+
+@derive(Eq)
+pub struct Dma {
+    pub channels: [Channel; 4]
+    /// Transfers that wait or run, one bit per channel.
+    pub waiting: u8
+    /// The channel that moved the last unit, until the end of its transfer. Another one needs a new address on
+    /// the bus.
+    pub running: u8
+    /// The last word on the lines. A source that DMA cannot read delivers it again.
+    pub bus: u32
+}
+
+fn Dma.idle() -> Dma { Dma { channels: [Channel { from: 0, to: 0, left: 0, at: 0 }; 4], waiting: 0, running: NO_CHANNEL, bus: 0 } }
+
+fn Dma.sync(mut dma: Dma, mut s: chip.Sync) {
+    for i in 0..4u64 {
+        s.u32(mut dma.channels[i].from)
+        s.u32(mut dma.channels[i].to)
+        s.u32(mut dma.channels[i].left)
+        s.u64(mut dma.channels[i].at)
+    }
+    s.u8(mut dma.waiting)
+    s.u8(mut dma.running)
+    s.u32(mut dma.bus)
+}
+
+/// The first time at which a waiting channel among the first `count` may start.
+fn Dma.due(dma: Dma, count: u64) -> u64 {
+    let due = NEVER
+    for i in 0..count {
+        if (dma.waiting >> i.to_u8()) & 1 != 0 { due = std.num.min(due, dma.channels[i].at) }
+    }
+    due
+}
+
+/// The time at which the next transfer starts, as far as it is known. The CPU keeps the bus for 2 cycles after
+/// the reason for a transfer.
 @overflow(wrap)
-fn Gba.write_dma(mut gba: Gba, channel: u8, old: u16) {
-    let control = gba.io[DMA + 6 * channel.to_u64() + 5]
-    if control & ~old & 0x8000 != 0 && control & 0x3000 == 0 {
-        gba.dma_waiting |= 1 << channel
-        gba.schedule()
+fn Gba.dma_start(gba: Gba) -> u64 {
+    let start = gba.dma.due(4)
+    if gba.video.due - gba.video.line_at == HBLANK && gba.io[VCOUNT] < 160 {
+        for channel in 0..4u64 {
+            if gba.waits_for(channel, AT_HBLANK) { start = std.num.min(start, gba.video.due + 2) }
+        }
+    }
+    start
+}
+
+priv fn Gba.waits_for(gba: Gba, channel: u64, start: u16) -> bool { gba.io[DMA + 6 * channel + 5] & 0xb000 == 0x8000 | start }
+
+/// After a write to the control register that held `old`.
+@overflow(wrap)
+fn Gba.write_dma(mut gba: Gba, channel: u64, old: u16) {
+    let at = DMA + 6 * channel
+    let control = gba.io[at + 5]
+    if control & 0x8000 == 0 {
+        gba.dma.waiting &= ~(1 << channel.to_u8())
+    } else if old & 0x8000 == 0 {
+        // Address lines that a channel does not have.
+        let from = (gba.io[at + 1].to_u32() << 16) | gba.io[at].to_u32()
+        gba.dma.channels[channel].from = from & if channel == 0 { 0x07ff_ffff } else { 0x0fff_ffff }
+        gba.reload_target(channel)
+        gba.reload_count(channel)
+        gba.start_dma(channel, AT_ONCE, gba.now)
     }
 }
 
-/// Runs the first waiting channel to its end. The CPU stands still.
 @overflow(wrap)
-fn Gba.run_dma(mut gba: Gba) {
-    let channel = (gba.dma_waiting.trailing_zeros() & 3).to_u64()
-    gba.dma_waiting &= gba.dma_waiting - 1
+priv fn Gba.reload_target(mut gba: Gba, channel: u64) {
     let at = DMA + 6 * channel
-    let control = gba.io[at + 5]
-    gba.io[at + 5] = control & 0x7fff
-    // Address and count lines that a channel does not have.
-    let from = ((gba.io[at + 1].to_u32() << 16) | gba.io[at].to_u32()) & if channel == 0 { 0x07ff_ffff } else { 0x0fff_ffff }
-    let to = ((gba.io[at + 3].to_u32() << 16) | gba.io[at + 2].to_u32()) & if channel == 3 { 0x0fff_ffff } else { 0x07ff_ffff }
+    let to = (gba.io[at + 3].to_u32() << 16) | gba.io[at + 2].to_u32()
+    gba.dma.channels[channel].to = to & if channel == 3 { 0x0fff_ffff } else { 0x07ff_ffff }
+}
+
+@overflow(wrap)
+priv fn Gba.reload_count(mut gba: Gba, channel: u64) {
     let limit: u32 = if channel == 3 { 0x10000 } else { 0x4000 }
-    let count = gba.io[at + 4].to_u32() & (limit - 1)
-    if count == 0 { count = limit }
-    let wide = control & 0x400 != 0
-    let size: u32 = if wide { 4 } else { 2 }
-    let from_step = address_step(control >> 7, size)
-    let to_step = address_step(control >> 5, size)
-    let kind = if wide { WORD } else { HALF }
-    for _ in 0..count {
-        if wide { gba.store32(to, gba.load32(from, kind), kind) } else { gba.store16(to, gba.load16(from, kind), kind) }
-        from += from_step
-        to += to_step
-        kind |= HALF_NEXT
-    }
-    gba.idle(2)
-    if control & 0x4000 != 0 { gba.request(0x100 << channel.to_u16()) }
+    let count = gba.io[DMA + 6 * channel + 4].to_u32() & (limit - 1)
+    gba.dma.channels[channel].left = if count == 0 { limit } else { count }
+}
+
+/// Starts the transfer of `channel` if it is on and waits for `start`, which came at `time`.
+@overflow(wrap)
+fn Gba.start_dma(mut gba: Gba, channel: u64, start: u16, time: u64) {
+    if !gba.waits_for(channel, start) { return }
+    if feeds_sound(channel, start) { gba.dma.channels[channel].left = 4 }
+    gba.dma.channels[channel].at = time + 2
+    gba.dma.waiting |= 1 << channel.to_u8()
     gba.schedule()
+}
+
+/// Such a transfer moves 4 words to the same address, whatever the registers say.
+priv fn feeds_sound(channel: u64, control: u16) -> bool { control & 0x3000 == SPECIAL && (channel == 1 || channel == 2) }
+
+priv fn in_cartridge(at: u32) -> bool { at >= 0x0800_0000 && at < 0x0e00_0000 }
+
+/// Moves units of the first channel that may run, up to the next event. The CPU stands still. False when
+/// none may run yet.
+@overflow(wrap)
+fn Gba.run_dma(mut gba: Gba) -> bool {
+    let channel: u64 = 0
+    while channel < 4 && ((gba.dma.waiting >> channel.to_u8()) & 1 == 0 || gba.dma.channels[channel].at > gba.now) { channel += 1 }
+    if channel == 4 { return false }
+    let control = gba.io[DMA + 6 * channel + 5]
+    let sound = feeds_sound(channel, control)
+    let wide = control & 0x400 != 0 || sound
+    let size: u32 = if wide { 4 } else { 2 }
+    let from = gba.dma.channels[channel].from & ~(size - 1)
+    let to = gba.dma.channels[channel].to & ~(size - 1)
+    // The cartridge counts its address up by itself.
+    let from_step = if in_cartridge(from) { size } else { address_step(control >> 7, size) }
+    let to_step = if sound { 0 } else { address_step(control >> 5, size) }
+    let first = gba.dma.running.to_u64() != channel
+    gba.dma.running = channel.to_u8()
+    let units: u32 = 0
+    if first {
+        gba.idle(1)
+    } else {
+        let limit = std.num.min(gba.due, gba.dma.due(channel))
+        units = gba.copy_plain(from, to, from_step, to_step, gba.dma.channels[channel].left, wide, limit)
+    }
+    if units == 0 {
+        gba.move_unit(from, to, wide, first)
+        units = 1
+    }
+    // What was written may have been the register that stops this channel.
+    if (gba.dma.waiting >> channel.to_u8()) & 1 != 0 {
+        gba.dma.channels[channel].from += from_step * units
+        gba.dma.channels[channel].to += to_step * units
+        gba.dma.channels[channel].left -= units
+        if gba.dma.channels[channel].left == 0 { gba.finish_dma(channel) }
+    }
+    gba.schedule()
+    true
+}
+
+@overflow(wrap)
+priv fn Gba.move_unit(mut gba: Gba, from: u32, to: u32, wide: bool, first: bool) {
+    let width = if wide { WORD } else { HALF }
+    let kind = width | HALF_NEXT
+    // DMA cannot read the BIOS.
+    if from >= 0x0200_0000 {
+        // Each block of 128 KB of the cartridge begins with a non-sequential access.
+        let load = if first || (in_cartridge(from) && from & 0x1_ffff == 0) { width } else { kind }
+        gba.dma.bus = if wide { gba.load32(from, load) } else { gba.load16(from, load) * 0x10001 }
+    } else {
+        gba.idle(1)
+    }
+    // From cartridge to cartridge the address goes on.
+    if first && !in_cartridge(from) { kind = width }
+    if wide { gba.store32(to, gba.dma.bus, kind) } else { gba.store16(to, gba.dma.bus >> ((to & 2) << 3), kind) }
+}
+
+/// A piece of memory without side effects around an address, as far as neighbours in memory are neighbours in
+/// `rom` or `ram`.
+@derive(Copy)
+priv struct Block {
+    /// Offset of the address in `rom` or `ram`.
+    at: u64
+    in_rom: bool
+    /// Size of the block less 1, or 0 for all other addresses.
+    mask: u32
+}
+
+@inline
+@overflow(wrap)
+priv fn Gba.block_at(gba: Gba, at: u32) -> Block {
+    let mask = MASK[at >> 24]
+    if mask != 0 { return Block { at: (START[at >> 24] + (at & mask)).to_u64(), in_rom: false, mask } }
+    if at >> 24 == 6 { return Block { at: vram_offset(at), in_rom: false, mask: 0x7fff } }
+    let offset = (at & 0x01ff_ffff).to_u64()
+    if in_cartridge(at) && offset < gba.rom.len() {
+        // A small cartridge does not repeat.
+        return Block { at: offset, in_rom: true, mask: std.num.min(0x1_ffff, (gba.rom.len() - 1).to_u32()) }
+    }
+    Block { at: 0, in_rom: false, mask: 0 }
+}
+
+/// Moves units between plain memories up to `limit`, the end of a block or the end of the transfer. Returns
+/// how many, 0 when it is not that simple.
+@overflow(wrap)
+priv fn Gba.copy_plain(mut gba: Gba, from: u32, to: u32, from_step: u32, to_step: u32, left: u32, wide: bool, limit: u64) -> u32 {
+    let source = gba.block_at(from)
+    let target = gba.block_at(to)
+    if source.mask == 0 || target.mask == 0 || target.in_rom || (source.in_rom && from & 0x1_ffff == 0) { return 0 }
+    let kind = if wide { WORD_NEXT } else { HALF_NEXT }
+    let cost = (gba.waits[kind + (from >> 24).to_u64()] + gba.waits[kind + (to >> 24).to_u64()]).to_u64()
+    let count = std.num.min((limit - gba.now + cost - 1) / cost, left.to_u64()).to_u32()
+    count = std.num.min(count, room(from & source.mask, source.mask, from_step))
+    count = std.num.min(count, room(to & target.mask, target.mask, to_step))
+    let a = source.at
+    let b = target.at
+    let a_step = from_step.to_i32().to_u64()
+    let b_step = to_step.to_i32().to_u64()
+    for _ in 0..count {
+        if wide {
+            gba.dma.bus = if source.in_rom { std.bytes.load_u32_le(gba.rom, a) } else { std.bytes.load_u32_le(gba.ram, a) }
+            std.bytes.store_u32_le_slice(mut gba.ram, b, gba.dma.bus)
+        } else {
+            let value = if source.in_rom { std.bytes.load_u16_le(gba.rom, a) } else { std.bytes.load_u16_le(gba.ram, a) }
+            gba.dma.bus = value.to_u32() * 0x10001
+            std.bytes.store_u16_le_slice(mut gba.ram, b, value)
+        }
+        a += a_step
+        b += b_step
+    }
+    gba.idle(count.to_u64() * cost)
+    if source.in_rom { gba.restart_stream() }
+    count
+}
+
+/// How many steps from `at` stay inside a block.
+@overflow(wrap)
+priv fn room(at: u32, mask: u32, step: u32) -> u32 {
+    if step == 0 { return 0xffff_ffff }
+    if step.to_i32() > 0 { (mask + 1 - at) / step } else { at / (0 - step) + 1 }
+}
+
+@overflow(wrap)
+priv fn Gba.finish_dma(mut gba: Gba, channel: u64) {
+    gba.idle(1)
+    gba.dma.waiting &= ~(1 << channel.to_u8())
+    gba.dma.running = NO_CHANNEL
+    let at = DMA + 6 * channel + 5
+    let control = gba.io[at]
+    if control & 0x200 != 0 && control & 0x3000 != AT_ONCE {
+        gba.reload_count(channel)
+        if control & 0x60 == 0x60 { gba.reload_target(channel) }
+    } else {
+        gba.io[at] = control & 0x7fff
+    }
+    if control & 0x4000 != 0 { gba.request(0x100 << channel.to_u16(), gba.now) }
 }
 
 /// Up, down, fixed, up and reload.
@@ -50,5 +269,20 @@ priv fn address_step(control: u16, size: u32) -> u32 {
         1 => 0 - size
         2 => 0
         _ => size
+    }
+}
+
+/// The start times at HBlank. Lines 2 to 161 can be captured, and the channel ends after the last one.
+@overflow(wrap)
+fn Gba.hblank_dma(mut gba: Gba) {
+    let line = gba.io[VCOUNT]
+    let time = gba.video.line_at + HBLANK
+    if line < 160 {
+        for channel in 0..4u64 { gba.start_dma(channel, AT_HBLANK, time) }
+    }
+    if line >= 2 && line < 162 {
+        gba.start_dma(3, SPECIAL, time)
+    } else if line == 162 && gba.io[DMA + 6 * 3 + 5] & 0x3000 == SPECIAL {
+        gba.io[DMA + 6 * 3 + 5] &= 0x7fff
     }
 }
