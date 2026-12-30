@@ -1,4 +1,4 @@
-# Implementation plan
+# gameblood 1.0.0: implementation plan
 
 One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) emulates Game Boy Pocket, Game Boy Color and Game Boy Advance, draws its own interface, and runs from one web page on Android, iOS, macOS, Linux and Windows.
 
@@ -6,6 +6,8 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
 
 - A person adds a game, picks it, plays it with on-screen buttons, keyboard or gamepad, and finds it saved next time.
 - Cheat codes made for the GameShark, Xploder and similar devices can be added to a game and switched on and off.
+- The app is called `gameblood`, has an icon in 8-bit style, and installs on a phone like any other app.
+- The README is a complete guide: a person who has never seen the app can use every function with it.
 - Every budget in this file is measured and met.
 - Every step below passed its tests and a review with no open findings.
 
@@ -32,6 +34,8 @@ Served over `https`, the finished page can be installed on a phone or computer l
 | Windows, Linux, macOS | Chrome or Edge > install symbol in the address bar |
 | macOS | Safari > `File` > `Add to Dock` |
 
+- Name and version, `gameblood` and `1.0.0`, stand in one place in the code. The app shows them at the end of the library, so that a person can see which version is installed.
+- The icon is pixel art on a small grid with few colours, scaled by whole numbers so that every pixel stays sharp. It is drawn by the page builder from Blood code, not from a picture file.
 - It needs a manifest, icons, and a service worker that keeps the page for offline use. An update replaces the page, never games, saves, states or cheats.
 - On iPhone and iPad the installed app has a storage of its own: games added in the Safari tab before do not appear in it. So the page says in such a tab: install first, then add games there.
 - `docs/` holds the built page, so GitHub Pages can serve it. The owner of the repository switches that on once: `Settings` > `Pages`.
@@ -140,8 +144,9 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 | 7 | `app`: library, storage, input, pacing, menu, drawing, save states | native tests of every flow; screens rendered to PNG at phone, tablet and desktop size | done: 363 tests; screens of 9 sizes looked at; 1,000 random sessions of 300 actions end without a trap, and drawing in parts always equals drawing whole; no saved game lost in 13,164 simulated crashes; 0 gaps in the sound on displays of 24 to 240 Hz; 0 allocations in an ordinary tick; a frame of the opening motion takes at most 6 ms on a phone-sized screen; wasm module 637 KB |
 | 8 | Cheat codes: formats, engine, list in the menu, `.cht` import | tests per format with documented codes; each format changes a running game on its console; the published lists are read; cost inside the budget | |
 | 9 | `web` shim, page builder, measurements | Chromium: add, play, save, reload, resume; every budget | |
-| 10 | Install as an app (PWA) on phones and computers | Chromium names no reason against installing; the installed page starts and plays without a network; an update keeps games, saves and cheats; the hint on iPhone and iPad | |
-| 11 | README, final check, push | clean clone builds and passes | |
+| 10 | Install as an app (PWA) on phones and computers, name, version, icon in 8-bit style | Chromium names no reason against installing; the installed page starts and plays without a network; an update keeps games, saves and cheats; the hint on iPhone and iPad; icon looked at from 48 to 512 px, round mask included | |
+| 11 | README as a complete user guide | every function of the app is in it; every instruction followed word by word in the finished page | |
+| 12 | Final check, merge into `main`, tag `v1.0.0` | clean clone builds the same page and passes all tests | |
 
 ## Out of scope
 
