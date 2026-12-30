@@ -91,7 +91,7 @@ fn stir(mut machine: Gb, mut state: u64, writes: u64) {
     }
 }
 
-test "a loaded state equals the original in every field and stays equal" {
+test "a loaded state equals the original in every field and stays equal, and saving changes nothing" {
     let lcd_on: u64 = 0
     let mid_line: u64 = 0
     for seed in 1..400u64 {
@@ -150,7 +150,9 @@ test "a loaded state equals the original in every field and stays equal" {
             assert machine.sound.psg.divide_late != 0
         }
         assert machine != copy
+        let before = machine.clone()
         let r = chip.Sync.reader(saved(mut machine))
+        assert machine == before
         copy.sync(mut r)
         assert r.ok && r.at == r.data.len()
         // Loading marks the battery file as outdated on purpose.

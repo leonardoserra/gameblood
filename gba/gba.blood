@@ -207,11 +207,13 @@ pub fn Gba.sync(mut gba: Gba, mut s: chip.Sync) {
     gba.backup.sync(mut s)
     gba.clock.sync(mut s)
     s.bytes(mut gba.ram)
+    // Saving changes nothing, or the game would go on differently.
+    if s.saving { return }
     gba.show_port()
     gba.code = Code.unmapped()
     gba.update_waits()
     gba.bound_times()
-    gba.bound_sound(!s.saving)
+    gba.bound_sound()
     gba.busy_until = 0
     gba.plan()
 }

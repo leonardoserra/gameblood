@@ -191,7 +191,9 @@ pub fn Gb.sync(mut gb: Gb, mut s: chip.Sync) {
     s.bytes(mut gb.hram)
     s.bytes(mut gb.scratch)
     s.u8(mut gb.infrared)
-    if !s.saving { gb.clear_frame() }
+    // Saving changes nothing.
+    if s.saving { return }
+    gb.clear_frame()
     gb.schedule()
 }
 

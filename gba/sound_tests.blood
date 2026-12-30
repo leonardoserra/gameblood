@@ -444,10 +444,12 @@ test "a loaded state goes on sounding like the original" {
     let copy = boot([0xeaff_fffe])?
     machine.set_rate(48000)
     copy.set_rate(48000)
+    machine.store16(0x0400_0088, 0x240, HALF)
     listen(mut machine, 5)
     listen(mut copy, 9)
     let r = chip.Sync.reader(saved(mut machine))
     copy.sync(mut r)
+    assert copy.sound.speaker.levels == machine.sound.speaker.levels
     // The capacitor forgets the difference.
     listen(mut machine, 20)
     listen(mut copy, 20)
@@ -499,12 +501,66 @@ test "saving does not skip an edge of the sequencer" {
     assert pending > 0
 }
 
-test "saving while the sound is off does not move the edges that come later" {
+test "neither saving nor loading while the sound is off moves the edges that come later" {
     let machine = boot([0xeaff_fffe])?
+    let copy = boot([0xeaff_fffe])?
     for _ in 0..5u64 { machine.run_frame(false) }
-    saved(mut machine)
+    let r = chip.Sync.reader(saved(mut machine))
+    copy.sync(mut r)
     machine.store16(0x0400_0084, 0x80, HALF)
-    assert machine.sound.due == (machine.now & ~0x3fff) + 0x4000
+    copy.store16(0x0400_0084, 0x80, HALF)
+    assert machine.sound.due == (machine.now & ~0x3fff) + 0x4000 && copy.sound.due == machine.sound.due
+}
+
+test "a tone ends when the sound is switched off, also when a state is saved before the samples are taken" {
+    let machine = band()?
+    machine.set_rate(48000)
+    machine.run_frame(false)
+    // Channel 1 stands still at its high level.
+    machine.sound.psg.channels[0].output = 1
+    let unsaved = machine.clone()
+    machine.store16(0x0400_0084, 0, HALF)
+    unsaved.store16(0x0400_0084, 0, HALF)
+    machine.run_frame(false)
+    unsaved.run_frame(false)
+    saved(mut machine)
+    machine.catch_up_sound()
+    unsaved.catch_up_sound()
+    assert machine.sound.speaker == unsaved.sound.speaker
+}
+
+test "a damaged state whose channels lag far behind does not catch up for years" {
+    for switched_off in 0..2u64 {
+        let machine = band()?
+        machine.run_frame(false)
+        machine.now = 1 << 58
+        machine.video.line_at = machine.now
+        machine.video.due = machine.now + 100
+        if switched_off == 0 {
+            for i in 0..4u64 { machine.sound.psg.channels[i].due = 0 }
+            machine.sound.psg.now = 1 << 55
+        } else {
+            machine.io[0x084 / 2] = 0
+        }
+        let r = chip.Sync.reader(saved(mut machine))
+        let copy = band()?
+        copy.set_rate(48000)
+        copy.sync(mut r)
+        copy.run_frame(false)
+        copy.catch_up_sound()
+        assert copy.sound.psg.now == (copy.now - copy.sound.slept) >> 3
+    }
+}
+
+test "a loaded state whose sound has been off for long does not begin with a pause" {
+    let machine = boot([0xeaff_fffe])?
+    for _ in 0..20u64 { machine.run_frame(false) }
+    let copy = boot([0xeaff_fffe])?
+    copy.set_rate(48000)
+    let r = chip.Sync.reader(saved(mut machine))
+    copy.sync(mut r)
+    copy.catch_up_sound()
+    assert copy.sound.speaker.ready() < 2
 }
 
 test "the sequencer follows the clock on time, whenever the sound is switched on" {

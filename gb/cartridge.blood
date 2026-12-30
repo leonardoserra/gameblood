@@ -125,8 +125,9 @@ fn Cartridge.sync(mut c: Cartridge, mut s: chip.Sync) {
     s.u16(mut c.bank)
     s.u8(mut c.upper)
     s.bool(mut c.advanced)
+    if s.saving { return }
     // The stored battery file may be from another moment than the state.
-    if !s.saving { c.dirty = c.battery }
+    c.dirty = c.battery
     c.remap()
 }
 

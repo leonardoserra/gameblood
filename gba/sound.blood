@@ -50,8 +50,6 @@ fn Sound.silent(now: u64) -> Sound {
 }
 
 fn Gba.sync_sound(mut gba: Gba, mut s: chip.Sync) {
-    // Without power nothing brings it up to now.
-    if !gba.has_sound() && !gba.cpu.stopped { gba.sound.psg.now = gba.sound_time(gba.now) }
     gba.sound.psg.sync(mut s)
     for i in 0..2u64 {
         s.bytes(mut gba.sound.queues[i].bytes)
@@ -75,13 +73,13 @@ priv fn Queue.push(mut q: Queue, value: u8) {
     q.written += 1
 }
 
-/// After a state was loaded or saved. A damaged one must not make the sound catch up for years. Changes nothing
-/// in a sound one.
+/// After a state was loaded. A damaged one must not make the sound catch up for years. Changes nothing in a
+/// sound one.
 @overflow(wrap)
-fn Gba.bound_sound(mut gba: Gba, loaded: bool) {
+fn Gba.bound_sound(mut gba: Gba) {
     gba.sound.psg.now &= 0x01ff_ffff_ffff_ffff
     if !gba.has_sound() {
-        // Then nobody may have caught up for long, which costs nothing.
+        // Nothing plays then, and nothing brings `psg.now` up to now.
         gba.sound.psg.on = 0
     } else if !gba.cpu.stopped && gba.sound_time(gba.now) - gba.sound.psg.now > 0x1_0000 {
         gba.sound.slept = gba.now - (gba.sound.psg.now << TICK)
@@ -90,7 +88,7 @@ fn Gba.bound_sound(mut gba: Gba, loaded: bool) {
         if gba.sound.queues[i].count() > 32 { gba.sound.queues[i].read = gba.sound.queues[i].written }
     }
     gba.schedule_sound()
-    if loaded { gba.start_speaker() }
+    gba.start_speaker()
 }
 
 /// Tells the speaker the present levels.
@@ -99,7 +97,8 @@ priv fn Gba.start_speaker(mut gba: Gba) {
     gba.sound.psg.run(now, mut gba.sound.speaker)
     for i in 0..2u64 { gba.tell_queue(i, now) }
     gba.tell_bias()
-    gba.sound.speaker.settle(now)
+    // Without power `now` can be long ago, and all of that time would be heard as a pause.
+    gba.sound.speaker.settle(if gba.has_sound() || gba.cpu.stopped { now } else { gba.sound_time(gba.now) })
 }
 
 /// Samples per second and output, or 0 to emulate without sound, which is faster. Small changes of
