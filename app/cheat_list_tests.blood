@@ -1,0 +1,662 @@
+namespace app
+
+/// `count` cheats with names, the first with the value 0.
+fn many_codes(count: u64) -> str {
+    let text = ""
+    for i in 0..count { text = "${text}Cheat number $i\n01${10 + i}00C1\n" }
+    text
+}
+
+/// A phone that shows the cheats of a new game, with those of `text`.
+priv fn with_cheats(text: str) -> FakePage {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Cheats")
+    add(mut p, text)
+    p
+}
+
+/// Through the last row and the text field.
+priv fn add(mut p: FakePage, text: str) {
+    p.app.wheel(1.0e6)
+    p.tap(p.app.row(p.app.cheats.len()))
+    assert p.typing
+    p.type_text(text)
+}
+
+/// How many writes the cheats make in every frame. Each cheat of these tests makes one.
+priv fn working(p: FakePage) -> u64 { p.app.machine[0].effects.len() }
+
+priv fn hold_row(mut p: FakePage, i: u64) {
+    let row = p.app.row(i)
+    p.finger(1, 0, row.x + 20.0, row.y + 20.0)
+    p.step(0.0)
+    p.step(460.0)
+    p.finger(1, 2, row.x + 20.0, row.y + 20.0)
+    p.step(10.0)
+}
+
+/// What would come back if the page were closed now.
+priv fn kept(p: FakePage) -> Vec<Cheat> {
+    if p.stored.get_view(key("cheat", id_of(counting_rom(1, false)))) is .Some(bytes) { read_cheat_list(bytes.view_of()) } else { [] }
+}
+
+test "one code is on at once, and a tap switches it in the game and in the store" {
+    let p = with_cheats("Lives\n010900C1")
+    assert p.app.view == .Cheats && p.app.note == "1 cheat added" && !p.typing
+    assert p.app.cheats.len() == 1 && p.app.cheats[0].on && working(p) == 1
+    assert p.app.row_at(0).value == "On" && kept(p) == p.app.cheats
+    p.tap(p.app.row(0))
+    assert p.app.view == .Cheats && working(p) == 0
+    assert p.app.row_at(0).value == "Off" && !kept(p)[0].on
+}
+
+test "the menu tells how many cheats are on, and a tap beside the list leads back to it" {
+    let p = with_cheats(many_codes(3))
+    assert p.app.note == "3 cheats added" && working(p) == 0
+    assert p.app.rows()[5].label == "Cheats" && p.app.rows()[5].value == ""
+    p.tap(p.app.row(0))
+    p.tap(p.app.row(2))
+    p.tap(p.app.layout().lcd)
+    assert p.app.view == .Menu && p.app.rows()[5].value == "2 on"
+}
+
+test "the cheats are there and on after the page was closed without a word" {
+    let p = with_cheats(many_codes(3))
+    p.tap(p.app.row(1))
+    p.reload()
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.cheats.len() == 3 && p.app.cheats[1].on && working(p) == 1
+}
+
+test "a cheat that is known is kept once, whatever its name is" {
+    let p = with_cheats(many_codes(3))
+    add(mut p, "Another name\n011100C1")
+    assert p.app.cheats.len() == 3 && p.app.note == "Already in the list"
+    // It was wanted, so it is on now.
+    assert p.app.cheats[1].on && p.app.cheats[1].name == "Cheat number 1"
+    add(mut p, "A\n014400C1\nB\n014400C1")
+    assert p.app.cheats.len() == 4 && p.app.cheats[3].name == "A" && p.app.note == "1 cheat added"
+    add(mut p, many_codes(5))
+    assert p.app.cheats.len() == 6 && p.app.note == "2 cheats added" && working(p) == 2
+}
+
+test "the first problem is told and the rest is kept" {
+    let p = with_cheats("Lives\n010900C1\n0199\n019900C1\n0199")
+    assert p.app.cheats.len() == 2
+    let q = with_cheats("Lives 010900C1\nMoon 0888AAAA")
+    assert q.app.cheats.len() == 1 && q.app.note == "Line 2 is not a code for this console"
+    let r = with_cheats("hello")
+    assert r.app.cheats.len() == 0 && r.app.note == "No codes found" && r.app.view == .Cheats
+}
+
+test "a held row offers Delete, a second tap deletes" {
+    let p = with_cheats(many_codes(3))
+    p.tap(p.app.row(1))
+    hold_row(mut p, 1)
+    assert p.app.row_at(1).value == "Delete" && p.app.cheats.len() == 3 && p.app.cheats[1].on && p.wait != 1
+    p.tap(p.app.row(1))
+    assert p.app.cheats.len() == 2 && p.app.cheats[1].name == "Cheat number 2" && working(p) == 0
+    assert kept(p) == p.app.cheats && p.app.row_at(1).value == "Off"
+}
+
+test "anything else than the second tap takes Delete away and does nothing more" {
+    let p = with_cheats(many_codes(3))
+    for way in 0..6u64 {
+        let row = p.app.row(1)
+        // A right click does the same as a long press.
+        p.finger(1, 4, row.x + 9.0, row.y + 9.0)
+        p.step(1.0)
+        assert p.app.row_at(1).value == "Delete"
+        match way {
+            0 => p.tap(p.app.row(0))
+            1 => p.tap(p.app.layout().lcd)
+            2 => p.type_key("Escape")
+            // The last row has nothing to delete.
+            3 => {
+                p.tap(p.app.row(3))
+                let last = p.app.row(3)
+                p.finger(1, 4, last.x + 9.0, last.y + 9.0)
+                assert p.app.doomed.is_none()
+            }
+            4 => {
+                p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+                p.finger(1, 1, row.x + 9.0, row.y + 39.0)
+                p.finger(1, 2, row.x + 9.0, row.y + 9.0)
+                p.step(1.0)
+            }
+            _ => p.app.wheel(5.0)
+        }
+        assert p.app.view == .Cheats && p.app.row_at(1).value == "Off" && !p.typing
+        assert p.app.cheats.len() == 3 && working(p) == 0
+    }
+}
+
+test "the keyboard walks, switches, deletes and goes back" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    for _ in 0..5 { p.type_key("ArrowDown") }
+    p.type_key("Enter")
+    assert p.app.view == .Cheats && p.app.selected == 0
+    p.type_key("Enter")
+    p.type_text(many_codes(3))
+    p.type_key("ArrowDown")
+    p.type_key("Enter")
+    assert p.app.selected == 1 && p.app.cheats[1].on
+    p.type_key("Delete")
+    for _ in 0..4 { p.app.key("Delete", true) }
+    assert p.app.row_at(1).value == "Delete" && p.app.cheats.len() == 3
+    p.type_key("ArrowDown")
+    assert p.app.row_at(1).value == "On" && p.app.selected == 2
+    p.type_key("Backspace")
+    p.type_key("Enter")
+    assert p.app.cheats.len() == 2 && p.app.selected == 2
+    p.type_key("Escape")
+    assert p.app.view == .Menu && p.app.rows()[p.app.selected].label == "Cheats"
+}
+
+test "Enter in another row takes Delete away and switches nothing" {
+    let p = with_cheats(many_codes(3))
+    p.type_key("ArrowDown")
+    assert p.app.selected == 0
+    hold_row(mut p, 2)
+    p.type_key("Enter")
+    assert p.app.cheats.len() == 3 && working(p) == 0 && p.app.row_at(2).value == "Off"
+}
+
+test "a gamepad does the same" {
+    let p = with_cheats(many_codes(3))
+    for button in [13u32, 13, 0] {
+        p.app.gamepad(1 << button, 0.0, 0.0)
+        p.app.gamepad(0, 0.0, 0.0)
+        p.step(1.0)
+    }
+    assert p.app.cheats[1].on
+    for button in [8u32, 0, 1] {
+        p.app.gamepad(1 << button, 0.0, 0.0)
+        p.app.gamepad(0, 0.0, 0.0)
+        p.step(1.0)
+    }
+    assert p.app.cheats.len() == 2 && p.app.view == .Menu
+}
+
+test "a long list scrolls under the finger, glides, rests, and is found again where it was" {
+    let p = with_cheats(many_codes(40))
+    p.step(4000.0)
+    let room = p.app.room()
+    p.finger(1, 0, 100.0, room.y + 300.0)
+    for i in 1..=6u64 {
+        p.finger(1, 1, 100.0, room.y + 300.0 - i.to_f32() * 40.0)
+        p.step(16.0)
+    }
+    p.finger(1, 2, 100.0, room.y + 60.0)
+    let dragged = p.app.scroll
+    let ticks: u64 = 0
+    while ticks < 300 && (ticks == 0 || p.wait == 1) {
+        p.step(16.0)
+        ticks += 1
+    }
+    assert dragged > 200.0 && p.app.scroll > dragged && p.wait == 0 && working(p) == 0
+    let rested = p.app.scroll
+    p.type_key("Escape")
+    p.type_key("Escape")
+    p.run(5)
+    pick(mut p, "Cheats")
+    assert p.app.scroll == rested
+    p.app.wheel(1.0e9)
+    let last = p.app.row(40)
+    assert (last.y + last.h - room.y - room.h).abs() < 0.1
+    p.app.wheel(-1.0e9)
+    assert p.app.scroll == 0.0 && p.app.row(0).y == room.y
+}
+
+test "a finger that stops a gliding list neither switches nor leaves" {
+    for beside in [false, true] {
+        let p = with_cheats(many_codes(40))
+        p.app.fling = 1.0
+        p.tap(if beside { p.app.layout().lcd } else { p.app.row(3) })
+        assert p.app.view == .Cheats && working(p) == 0
+    }
+}
+
+test "the outline and new cheats scroll into sight" {
+    let p = with_cheats(many_codes(40))
+    let room = p.app.room()
+    p.type_key("ArrowUp")
+    for to in ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown"] {
+        p.type_key(to)
+        let row = p.app.row(p.app.selected)
+        assert row.y >= room.y - 0.1 && row.y + row.h <= room.y + room.h + 0.1
+    }
+    p.app.wheel(-1.0e6)
+    p.app.ask_codes()
+    p.type_text("New\n019900C1")
+    let row = p.app.row(40)
+    assert p.app.cheats[40].on && row.y + row.h <= room.y + room.h + 0.1
+}
+
+test "an open list costs nothing and one switch draws one row" {
+    let p = with_cheats(many_codes(40))
+    p.step(4000.0)
+    for _ in 0..5 {
+        p.step(1000.0)
+        assert p.wait == 0 && p.parts.len() == 0 && p.app.commands.len() == 0
+    }
+    p.tap(p.app.row(2))
+    assert p.app.cheats[2].on && p.parts.len() == 1 && p.parts[0] >> 48 <= 47
+}
+
+test "a pressed row shows it" {
+    let p = with_cheats(many_codes(3))
+    let row = p.app.row(1)
+    let at = ((row.y + 6.0).to_u64() * p.width + (row.x + row.w / 2.0).to_u64()) * 4
+    p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+    p.step(1.0)
+    assert std.bytes.load_u32_le(p.pixels, at) == FILL
+    p.finger(1, 3, row.x + 9.0, row.y + 9.0)
+    p.step(1.0)
+    assert std.bytes.load_u32_le(p.pixels, at) == BLACK
+}
+
+test "text that comes after its game was left does nothing, one that comes after a look at another page counts" {
+    let p = with_cheats("")
+    assert p.app.cheats.len() == 0 && p.app.note == ""
+    p.app.ask_codes()
+    p.app.show(false, START_MS)
+    let _ = p.obey()
+    p.app.show(true, START_MS)
+    p.type_text("010900C1")
+    // One answer for one question.
+    p.type_text("012200C1")
+    assert p.app.cheats.len() == 1
+    p.app.ask_codes()
+    pick_back(mut p)
+    p.type_text("011100C1")
+    assert p.app.view == .Library && p.app.note == "" && p.app.cheats.len() == 0 && kept(p).len() == 1
+    p.give("Beta.gb", counting_rom(2, false))
+    p.step(0.0)
+    p.run(20)
+    // Nobody has asked for this one.
+    p.type_text("011100C1")
+    assert p.app.view == .Game && p.app.cheats.len() == 0
+}
+
+/// From the cheats to the library.
+priv fn pick_back(mut p: FakePage) {
+    p.type_key("Escape")
+    pick(mut p, "Library")
+    p.run(20)
+}
+
+test "each game has its own cheats, and they go with it" {
+    let p = with_cheats("010900C1")
+    pick_back(mut p)
+    p.give("Beta.gb", counting_rom(2, false))
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.cheats.len() == 0 && working(p) == 0
+    pick(mut p, "Library")
+    p.run(20)
+    let id = id_of(counting_rom(1, false))
+    assert p.stored.contains(key("cheat", id))
+    p.app.delete(id)
+    p.step(1.0)
+    assert !p.stored.contains(key("cheat", id))
+}
+
+test "damaged cheats are no cheats, and the game runs" {
+    let good = write_cheat_list([Cheat { name: "Lives", codes: "010900C1", on: true }, Cheat { name: "Moon", codes: "011100C1", on: false }])
+    assert read_cheat_list(good).len() == 2
+    for end in 0..good.len() { assert read_cheat_list(good[..end]).len() == 0 }
+    for i in 0..good.len() {
+        let changed = good.clone()
+        changed[i] ^= 0xff
+        assert read_cheat_list(changed).len() <= 2
+    }
+    let p = with_cheats("010900C1")
+    p.stored.insert(key("cheat", p.app.id), good[..good.len() / 2].to_vec())
+    p.reload()
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && p.playing && p.app.cheats.len() == 0
+}
+
+test "cheats that found no room are stored again" {
+    let p = with_cheats("010900C1")
+    p.full = true
+    p.tap(p.app.row(0))
+    assert p.app.note.starts_with("Not saved") && kept(p)[0].on
+    p.full = false
+    p.type_key("Escape")
+    p.type_key("Escape")
+    p.run(2)
+    p.app.show(false, START_MS)
+    let _ = p.obey()
+    assert kept(p).len() == 1 && !kept(p)[0].on
+}
+
+test "a list dropped on a running game goes to it and does not end it" {
+    let p = phone_with(counting_rom(1, false))
+    p.give("whatever.cht", std.bytes.of_str(many_codes(3)))
+    p.run(5)
+    assert p.app.view == .Game && p.playing && p.app.cheats.len() == 3 && p.app.note == "3 cheats added"
+    assert kept(p).len() == 3
+}
+
+test "a list that comes while the game loads waits for it" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    p.late = true
+    p.tap(p.app.card(0))
+    p.give("whatever.cht", std.bytes.of_str(many_codes(3)))
+    p.run(2)
+    assert p.app.view == .Game && p.app.cheats.len() == 0
+    while p.pending.len() != 0 { p.deliver() }
+    p.run(2)
+    assert p.app.view == .Game && p.app.cheats.len() == 3
+}
+
+test "without an open game a list finds its game by the name" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    for name in ["Alpha (USA).cht", "alpha (usa) (GameShark).cht", "Alpha (Europe) (Game Genie).cht"] {
+        let _ = p.stored.remove(key("cheat", id_of(counting_rom(1, false))))
+        p.give(name, std.bytes.of_str(many_codes(3)))
+        p.step(0.0)
+        assert p.app.note == "3 cheats added" && kept(p).len() == 3 && p.app.view == .Library
+    }
+    p.give("Alphabet (USA).cht", std.bytes.of_str(many_codes(5)))
+    p.step(0.0)
+    assert p.app.note == "Open the game first" && kept(p).len() == 3
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.cheats.len() == 3
+}
+
+test "a list and its new game in one pick" {
+    let p = phone()
+    p.give("Alpha (USA) (GameShark).cht", std.bytes.of_str(many_codes(3)))
+    p.give("Alpha (USA).gb", counting_rom(1, false))
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.cheats.len() == 3
+}
+
+test "of two versions of a game the one with the name of the list gets it" {
+    let index = Index.empty()
+    for file in ["Alpha (Japan).gb", "Alpha (USA).gb"] {
+        index.games.push(Game { id: index.games.len(), title: "Alpha", file: file.clone(), system: .Pocket, size: 0, played: 0 })
+    }
+    assert index.game_of_list("Alpha (USA) (GameShark).cht") == .Some(1) && index.game_of_list("Alpha (Europe).cht") == .Some(0)
+    assert index.game_of_list("Beta.cht").is_none()
+}
+
+/// `count` cheats with different codes.
+priv fn long_list(count: u64) -> Vec<u8> {
+    let text: Vec<u8> = []
+    for i in 0..count {
+        text.push_bytes(std.bytes.of_str("Item number $i in the bag\n01"))
+        text.push_hex(i, 4, .Lower)
+        text.push_bytes(b"C1\n")
+    }
+    text
+}
+
+test "the longest list that is published fits, more than ten thousand cheats do not" {
+    let cheats: Vec<Cheat> = []
+    let added = add_codes(mut cheats, long_list(8035), .Pocket)
+    assert cheats.len() == 8035 && added.message == "8035 cheats added"
+    assert add_codes(mut cheats, long_list(8035), .Pocket).message == "Already in the list" && cheats.len() == 8035
+    let more = add_codes(mut cheats, long_list(10100), .Pocket)
+    assert cheats.len() == 10000 && more.message == "Too many cheats for one game" && more.first == .Some(0)
+    assert read_cheat_list(write_cheat_list(cheats)) == cheats
+}
+
+test "the text that is read and kept has an end" {
+    let few: Vec<Cheat> = []
+    for code in ["010900C1\n", "011100C1\n"] { let _ = add_codes(mut few, std.bytes.of_str(code.repeat(0xf000)), .Pocket) }
+    assert few.len() == 1
+    // One of several that found room is no cheat that came alone.
+    let _ = add_codes(mut few, std.bytes.of_str("Moon\n012200C1\nLong\n${"013300C1\n".repeat(0xf000)}"), .Pocket)
+    assert few.len() == 2 && !few[1].on
+    assert add_codes(mut few, Vec.filled<u8>(0x10_0001, 'A'), .Pocket).message == "This list is too large"
+}
+
+test "thousands of cheats cost no more than what is in sight" {
+    let spent = [0u64, 0]
+    for round in 0..2u64 {
+        let p = with_cheats("")
+        let _ = add_codes(mut p.app.cheats, long_list([60u64, 9000][round]), .Pocket)
+        // Hundreds of rows lie above and below.
+        let middle = p.app.cheats.len() / 2
+        p.app.wheel(44.0 * middle.to_f32() - 100.0)
+        p.app.selected = middle
+        let line = [0u8; 256]
+        while p.app.command(mut line) != 0 {}
+        while p.app.draw(mut p.pixels) != 0 {}
+        // Each row that is looked at has to be made.
+        let before = std.perf.heap_allocs()
+        for _ in 0..10 {
+            p.app.wheel(30.0)
+            p.app.wheel(-30.0)
+            let row = p.app.row(middle)
+            p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+            p.finger(1, 3, row.x + 9.0, row.y + 9.0)
+            p.app.key("ArrowDown", true)
+            while p.app.draw(mut p.pixels) != 0 {}
+        }
+        spent[round] = std.perf.heap_allocs() - before
+    }
+    assert spent[1] <= spent[0] + spent[0] / 5
+}
+
+test "the end of thousands of cheats is reached exactly" {
+    let p = with_cheats("")
+    p.app.ask_codes()
+    p.app.text(long_list(9000))
+    p.step(4000.0)
+    p.type_key("ArrowUp")
+    p.type_key("ArrowUp")
+    let last = p.app.row(9000)
+    let room = p.app.room()
+    assert p.app.selected == 9000 && (last.y + last.h - room.y - room.h).abs() < 0.1
+    p.tap(p.app.row(8998))
+    assert p.app.cheats[8998].on && working(p) == 1
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
+}
+
+test "a title stands above the rows, does not scroll, and leads back to the menu" {
+    for (width, height, count) in [(390u32, 844u32, 2u64), (390, 844, 40), (320, 480, 40), (568, 320, 40), (844, 390, 1), (1440, 900, 40)] {
+        let p = with_cheats(many_codes(count))
+        p.resize(width, height, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        p.step(4000.0)
+        let title = Rect { y: p.app.room().y - 44.0, ..p.app.row(0) }
+        let safe = p.app.screen.safe()
+        assert title.y >= safe.y && p.app.room().h >= 3.0 * 44.0 || count < 3
+        let seen = pixels_of(p, title, DIM)
+        assert seen > 100
+        for way in [23.0f32, 30.0, 1000.0] {
+            p.app.wheel(way)
+            p.step(1.0)
+            assert pixels_of(p, title, DIM) == seen && pixels_of(p, title, TEXT) == 0
+            let parts = p.pixels.clone()
+            p.app.mark_all()
+            p.refresh()
+            assert parts == p.pixels
+        }
+        // The outline goes from the last row to the first.
+        p.type_key("ArrowUp")
+        p.app.selected = count
+        p.type_key("ArrowDown")
+        assert p.app.selected == 0
+        p.tap(title)
+        assert p.app.view == .Menu
+    }
+}
+
+test "names lose what the font does not have" {
+    let p = with_cheats("Énergie\n010900C1")
+    assert p.app.cheats[0].name == "Energie"
+}
+
+test "a finger that was down when the view changed switches nothing" {
+    let p = with_cheats(many_codes(3))
+    let row = p.app.row(2)
+    p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+    p.type_key("Escape")
+    p.type_key("Escape")
+    p.step(500.0)
+    p.finger(1, 2, row.x + 9.0, row.y + 9.0)
+    assert p.app.view == .Game && working(p) == 0
+}
+
+test "a finger that was down before the list opened switches nothing" {
+    let p = with_cheats(many_codes(7))
+    let row = p.app.row(4)
+    p.type_key("Escape")
+    p.finger(1, 0, row.x + 60.0, row.y + 9.0)
+    assert p.app.press.target == .Row(4)
+    p.type_key("Enter")
+    p.finger(1, 2, row.x + 60.0, row.y + 9.0)
+    assert p.app.view == .Cheats && working(p) == 0
+}
+
+test "the end of the list stays at the end of a room that changes" {
+    let p = with_cheats(many_codes(40))
+    p.app.gamepad(1 << 14, 0.0, 0.0)
+    p.app.wheel(1.0e9)
+    let row = p.app.row(39)
+    p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+    p.finger(1, 3, row.x + 9.0, row.y + 9.0)
+    p.step(1.0)
+    let last = p.app.row(40)
+    let room = p.app.room()
+    assert p.app.scroll > p.app.cheats_end() && (last.y + last.h - room.y - room.h).abs() < 0.1
+}
+
+test "drawing the row that offers Delete is enough" {
+    let p = with_cheats(many_codes(3))
+    p.step(4000.0)
+    hold_row(mut p, 1)
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
+}
+
+test "a touch above a scrolled list does not hit the rows that lie there" {
+    let p = with_cheats(many_codes(40))
+    p.app.wheel(200.0)
+    let above = p.app.row(2)
+    assert above.y + above.h < p.app.room().y
+    p.tap(above)
+    assert p.app.view == .Menu && p.app.cheats.count({ cheat => cheat.on }) == 0
+}
+
+test "a row under a finger that moves away is no longer pressed" {
+    let p = with_cheats(many_codes(3))
+    let row = p.app.row(1)
+    p.step(4000.0)
+    let before = p.pixels.clone()
+    p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+    p.step(1.0)
+    p.finger(1, 1, row.x + 9.0, row.y + 29.0)
+    p.step(1.0)
+    assert p.pixels == before
+}
+
+test "a finger that rested on a card asks nothing in the game" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    let card = p.app.card(0)
+    p.finger(1, 0, card.x + 9.0, card.y + 9.0)
+    p.type_key("Enter")
+    p.run(60)
+    assert p.app.view == .Game
+}
+
+test "the cheats of a game begin at the top, wherever the library was" {
+    let p = phone()
+    for tag in 1..=20u8 { p.give("$tag.gb", counting_rom(tag, false)) }
+    p.step(0.0)
+    p.app.wheel(600.0)
+    p.step(1.0)
+    p.tap(p.app.card(8))
+    p.run(20)
+    assert p.app.view == .Game && p.app.scroll == 0.0
+}
+
+test "a list and a save dropped on a running game both arrive" {
+    let p = phone_with(counting_rom(1, false))
+    p.give("whatever.cht", std.bytes.of_str(many_codes(3)))
+    p.give("Alpha (USA).sav", Vec.filled<u8>(0x2000, 7))
+    p.step(0.0)
+    p.run(3)
+    assert kept(p).len() == 3 && stored_count(p) == 7
+}
+
+test "a list dropped on the question about a game closes it" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    p.type_key("Delete")
+    assert p.app.view == .Sheet
+    p.give("Alpha (USA).cht", std.bytes.of_str(many_codes(3)))
+    p.step(0.0)
+    assert p.app.view == .Library && kept(p).len() == 3
+}
+
+test "colour marks what is on and nothing else, and the message lies above the rows" {
+    let p = with_cheats(many_codes(2))
+    let room = p.app.room()
+    assert pixels_of(p, room, accent(.Pocket)) == 0
+    assert p.app.note_box().box.y + p.app.note_box().box.h <= room.y
+    p.tap(p.app.row(0))
+    assert pixels_of(p, room, accent(.Pocket)) > 0
+}
+
+test "a switch does not break a long name in another place" {
+    let name = "nnnnnnnnnnnnnnnnnnnn"
+    for _ in 0..12 {
+        name = "${name}i"
+        let p = with_cheats("$name\n010900C1")
+        p.step(4000.0)
+        let row = p.app.row(0)
+        let before = p.pixels.clone()
+        p.tap(row)
+        assert p.app.row_at(0).value == "Off"
+        for y in row.y.to_u64()..(row.y + row.h).to_u64() {
+            let from = (y * p.width + row.x.to_u64()) * 4
+            assert before[from..from + 290 * 4].eq(p.pixels[from..from + 290 * 4])
+        }
+    }
+}
+
+/// Pixels of a colour in a place.
+priv fn pixels_of(p: FakePage, rect: Rect, colour: u32) -> u64 {
+    let count: u64 = 0
+    for y in rect.y.to_u64()..(rect.y + rect.h).to_u64() {
+        for x in rect.x.to_u64()..(rect.x + rect.w).to_u64() {
+            if std.bytes.load_u32_le(p.pixels, (y * p.width + x) * 4) == colour { count += 1 }
+        }
+    }
+    count
+}
+
+test "a touch beside the rows or under them goes back" {
+    let p = with_cheats(many_codes(40))
+    p.resize(568, 320, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    let row = p.app.row_box(2)
+    p.tap(Rect { x: row.x - 40.0, w: 30.0, ..row })
+    assert p.app.view == .Menu
+    p.resize(390, 844, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    let last = p.app.row(7)
+    p.tap(Rect { y: last.y + last.h, ..last })
+    assert p.app.view == .Game
+}

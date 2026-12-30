@@ -58,23 +58,32 @@ fn App.add_place(app: App) -> Rect {
     Rect { x: safe.x + safe.w / 2.0 - 44.0, y: safe.y + safe.h / 2.0 - 88.0, w: 88.0, h: 88.0 }
 }
 
+fn App.scrolls(app: App) -> bool { app.view == .Library || app.view == .Cheats }
+
 fn App.scroll_to(mut app: App, to: f32) {
-    let y = std.f32.clamp(to, 0.0, app.shelf().end(app.screen, app.index.games.len()))
+    let list = app.view == .Cheats
+    let y = std.f32.clamp(to, 0.0, if list { app.cheats_end() } else { app.shelf().end(app.screen, app.index.games.len()) })
     if y == app.scroll { return }
     app.scroll = y
-    if app.view == .Library { app.mark_all() }
+    if list { app.mark(app.room()) } else if app.view == .Library { app.mark_all() }
+}
+
+/// Moves by what is missing above or below the room.
+fn App.scroll_into(mut app: App, above: f32, below: f32) {
+    if above > 0.0 { app.scroll_to(app.scroll - above) } else if below > 0.0 { app.scroll_to(app.scroll + below) }
 }
 
 pub fn App.wheel(mut app: App, delta: f32) {
-    if app.view != .Library || !delta.is_finite() { return }
+    if !app.scrolls() || !delta.is_finite() { return }
     app.fling = 0.0
+    app.spare()
     app.scroll_to(app.scroll + delta)
     app.settle()
 }
 
 /// Scrolling goes on for a while after the finger has left. Returns whether something still moves.
 fn App.glide(mut app: App, passed: f64) -> bool {
-    if app.view != .Library || passed <= 0.0 { return app.fling != 0.0 }
+    if !app.scrolls() || passed <= 0.0 { return app.fling != 0.0 }
     if app.press.active {
         // The speed of the finger, smoothed.
         app.fling = (app.fling + app.press.way / passed.to_f32()) / 2.0
@@ -91,8 +100,10 @@ fn App.glide(mut app: App, passed: f64) -> bool {
 
 priv fn App.target(app: App, x: f32, y: f32) -> Target {
     if app.view != .Library {
-        for i in 0..app.rows().len() { if app.row(i).contains(x, y) { return .Row(i) } }
-        return .Nothing
+        if !app.room().contains(x, y) { return .Nothing }
+        let first = app.row_box(0)
+        let i = std.f32.max((y - first.y) / first.h, 0.0).to_u64()
+        return if i < app.row_count() && app.row_box(i).contains(x, y) { .Row(i) } else { .Nothing }
     }
     if !app.ready { return .Nothing }
     if app.index.games.len() == 0 || add_button(app.screen).grown(6.0).contains(x, y) { return .Add }
@@ -108,24 +119,29 @@ priv fn App.target(app: App, x: f32, y: f32) -> Target {
 fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
     if phase == 0 || phase == 4 { app.import_to = .None }
     if phase == 4 {
-        if app.view == .Library && app.target(x, y) is .Card(i) { app.show_sheet(app.index.games[i].id, false) }
+        app.hold(app.target(x, y))
         return
     }
     if phase == 0 {
         if app.press.active { return }
         app.mark_selected()
         app.outline = false
-        // A finger that stops a glide chooses nothing.
-        let target = if app.fling != 0.0 { Target.Nothing } else { app.target(x, y) }
+        let target = app.target(x, y)
+        // A finger that stops a glide or takes `Delete` away chooses nothing.
+        let spares = app.doomed is .Some(i) && target != .Row(i)
+        if spares { app.spare() }
+        app.press = Press { active: true, id, x, y, target, moved: spares || app.fling != 0.0, since: NEXT_TICK, way: 0.0 }
         app.fling = 0.0
-        app.press = Press { active: true, id, x, y, target, moved: false, since: NEXT_TICK, way: 0.0 }
+        app.mark_press()
         return
     }
     if !app.press.active || app.press.id != id { return }
     if phase == 1 {
-        if app.view != .Library { return }
+        if !app.scrolls() { return }
         if !app.press.moved && std.f32.hypot(x - app.press.x, y - app.press.y) < SLOP { return }
+        if !app.press.moved { app.mark_press() }
         app.press.moved = true
+        app.spare()
         let way = app.press.y - y
         app.press.y = y
         app.press.way += way
@@ -133,6 +149,7 @@ fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
         return
     }
     let press = app.press
+    app.mark_press()
     app.press = Press.none()
     if phase != 2 || press.moved || press.target != app.target(x, y) { return }
     match press.target {
@@ -144,15 +161,32 @@ fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
     }
 }
 
-/// Opens the question for a card that is held. Returns the ms until then, 0 = nothing is held.
+/// The row under the finger changes its look.
+priv fn App.mark_press(mut app: App) { if app.press.target is .Row(i) { app.mark_row(i) } }
+
+/// What a long press or a right click does.
+priv fn App.hold(mut app: App, target: Target) {
+    match target {
+        .Card(i) => app.show_sheet(app.index.games[i].id, false)
+        .Row(i) => if app.can_doom(i) { app.doom(i) }
+        .Add | .Nothing => {}
+    }
+}
+
+/// Acts on what is held for long. Returns the ms until then, 0 = nothing is held.
 fn App.hold_press(mut app: App) -> f64 {
-    if !app.press.active || app.press.moved || app.view != .Library { return 0.0 }
-    let .Card(i) = app.press.target else { return 0.0 }
+    if !app.press.active || app.press.moved { return 0.0 }
+    match app.press.target {
+        .Card(_) => {}
+        .Row(i) => if !app.can_doom(i) { return 0.0 }
+        .Add | .Nothing => return 0.0
+    }
     if app.press.since < 0.0 { app.press.since = app.now }
     let left = app.press.since + LONG_PRESS - app.now
     if left > 0.0 { return left }
+    let target = app.press.target
     app.press = Press.none()
-    app.show_sheet(app.index.games[i].id, false)
+    app.hold(target)
     0.0
 }
 
@@ -180,7 +214,7 @@ fn App.go(mut app: App, to: Move) {
         let card = app.card(app.selected)
         let below = card.y + card.h + TITLE - app.screen.floor()
         let above = app.screen.top + GAP - card.y
-        if above > 0.0 { app.scroll_to(app.scroll - above) } else if below > 0.0 { app.scroll_to(app.scroll + below) }
+        app.scroll_into(above, below)
     }
     app.mark_selected()
 }

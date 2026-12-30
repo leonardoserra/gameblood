@@ -7,6 +7,7 @@ enum Action {
     Load
     Speed
     Sound
+    Cheats
     Restart
     Library
     Export
@@ -14,13 +15,26 @@ enum Action {
     Delete
     Replace
     Cancel
+    Switch
+    Add
+}
+
+/// How the right end of a row looks.
+@derive(Copy, Eq)
+enum Tone {
+    Dim
+    /// In the colour of the console.
+    Lit
+    /// A button in that colour.
+    Button
 }
 
 /// One line of a list: the menu, or a question over the library.
 struct Row {
     label: str
-    /// At the right end, in the dim colour.
+    /// At the right end.
     value: str
+    tone: Tone
     /// It does nothing now.
     dim: bool
     action: Action
@@ -35,15 +49,21 @@ struct Sheet {
     sure: bool
 }
 
-priv fn row(label: str, action: Action) -> Row { Row { label: label.clone(), value: "", dim: false, action } }
+priv fn row(label: str, action: Action) -> Row { Row { label: label.clone(), value: "", tone: .Dim, dim: false, action } }
 
-/// The lines of the list that is open.
+/// Rows are so high where they fit, and not much less before the menu covers the LCD.
+const ROW: f32 = 44.0
+priv const LEAST_ROW: f32 = 38.0
+priv const MENU_ROWS: u64 = 8
+
+/// The lines of the menu or a question.
 fn App.rows(app: App) -> Vec<Row> {
     if app.view == .Sheet {
         if app.sheet.replace { return [row("Replace save", .Replace), row("Cancel", .Cancel)] }
         return [row("Export save", .Export), row("Import save", .Import), row(if app.sheet.sure { "Tap again to delete" } else { "Delete" }, .Delete), row("Cancel", .Cancel)]
     }
     let stored = state_time(app.id, app.slot)
+    let on = app.cheats.count { cheat => cheat.on }
     let age = if stored is .Some(time) { age_text(app.wall().utc, time) } else { "" }
     [
         row("Resume", .Resume)
@@ -51,9 +71,29 @@ fn App.rows(app: App) -> Vec<Row> {
         Row { value: age, dim: stored.is_none(), ..row("Load", .Load) }
         Row { value: "${app.speed}x", ..row("Speed", .Speed) }
         Row { value: if app.index.sound { "On" } else { "Off" }, ..row("Sound", .Sound) }
+        Row { value: if on == 0 { "" } else { "$on on" }, ..row("Cheats", .Cheats) }
         row("Restart", .Restart)
         row("Library", .Library)
     ]
+}
+
+fn App.row_count(app: App) -> u64 {
+    match app.view {
+        .Cheats => app.cheats.len() + 1
+        // Without counting the cheats that are on.
+        .Menu => MENU_ROWS
+        _ => app.rows().len()
+    }
+}
+
+/// One line of the list that is open.
+fn App.row_at(app: App, i: u64) -> Row {
+    if app.view != .Cheats { return app.rows()[i].clone() }
+    if i == app.cheats.len() { return row("+ Add codes", .Add) }
+    let cheat: view Cheat = app.cheats[i]
+    let line = row(cheat.name, .Switch)
+    if app.doomed == .Some(i) { return Row { value: "Delete", tone: .Button, ..line } }
+    if cheat.on { Row { value: "On", tone: .Lit, ..line } } else { Row { value: "Off", ..line } }
 }
 
 priv fn age_text(now: u64, then: u64) -> str {
@@ -69,48 +109,114 @@ priv fn age_text(now: u64, then: u64) -> str {
     }
 }
 
+/// The menu has room under the LCD. Otherwise it lies on it.
+fn App.beside_lcd(app: App) -> bool { app.layout().panel.h >= LEAST_ROW * MENU_ROWS.to_f32() }
+
 /// Where the open list lies.
 fn App.room(app: App) -> Rect {
     let safe = app.screen.safe()
-    if app.view == .Menu {
-        let panel = app.layout().panel
-        return if panel.h >= 44.0 * app.rows().len().to_f32() { panel } else { safe }
+    if app.view == .Menu || app.view == .Cheats {
+        // Not all of a screen in portrait, or a long list would leave no place beside it to touch.
+        let height = std.f32.min(ROW * MENU_ROWS.to_f32(), safe.h)
+        let place = if app.beside_lcd() { app.layout().panel } else { Rect { y: safe.y + (safe.h - height) / 2.0, h: height, ..safe } }
+        if app.view == .Menu { return place }
+        // The title stands above the rows and stays there when they scroll.
+        let all = std.f32.min(ROW * (app.row_count() + 1).to_f32(), place.h)
+        return Rect { y: place.y + (place.h - all) / 2.0 + ROW, h: all - ROW, ..place }
     }
     // The title takes the first line.
-    let height = std.f32.min(44.0 * (app.rows().len() + 1).to_f32(), safe.h)
+    let height = std.f32.min(ROW * (app.rows().len() + 1).to_f32(), safe.h)
     let width = std.f32.min(safe.w - 16.0, 320.0)
     let y = if app.screen.width < 600.0 { app.screen.floor() - height } else { safe.y + (safe.h - height) / 2.0 }
     Rect { x: safe.x + (safe.w - width) / 2.0, y, w: width, h: height }
 }
 
 fn App.row(app: App, i: u64) -> Rect {
-    let count = app.rows().len()
-    if app.view == .Sheet { list_row(app.room(), count + 1, i + 1) } else { list_row(app.room(), count, i) }
+    let room = app.room()
+    let count = app.row_count()
+    match app.view {
+        .Sheet => list_row(room, 264.0, count + 1, i + 1)
+        .Cheats => {
+            // The last change of the room may leave it scrolled too far.
+            let top = room.y - std.f32.min(app.scroll, app.cheats_end())
+            cheat_row(Rect { y: top + ROW * i.to_f32(), ..room })
+        }
+        _ => list_row(room, 264.0, count, i)
+    }
+}
+
+/// A row at the top of `place`. The names are long.
+fn cheat_row(place: Rect) -> Rect { list_row(Rect { h: ROW, ..place }, 420.0, 1, 0) }
+
+/// How far the cheats scroll.
+fn App.cheats_end(app: App) -> f32 { std.f32.max(ROW * (app.cheats.len() + 1).to_f32() - app.room().h, 0.0) }
+
+/// What a row fills when it is pressed or has the outline, and where a touch hits it.
+fn App.row_box(app: App, i: u64) -> Rect {
+    let row = app.row(i)
+    Rect { x: row.x - 12.0, w: row.w + 24.0, ..row }
+}
+
+fn App.mark_row(mut app: App, i: u64) { app.mark(app.row_box(i)) }
+
+/// Scrolls to a row that is out of sight.
+fn App.show_row(mut app: App, i: u64) {
+    if app.view != .Cheats { return }
+    let row = app.row(i)
+    let room = app.room()
+    app.scroll_into(room.y - row.y, row.y + row.h - room.y - room.h)
+}
+
+/// Opens a list or the menu, or shows it anew.
+fn App.show_list(mut app: App, view: View, selected: u64) {
+    app.view = view
+    app.selected = selected
+    app.doomed = .None
+    app.fling = 0.0
+    app.press = Press.none()
+    app.mark_all()
 }
 
 fn App.go_in_list(mut app: App, to: Move) {
-    let count = app.rows().len()
+    let count = app.row_count()
+    let doomed = app.doomed
+    app.spare()
+    // In the menu the colour of a row has shown where one is.
+    let hidden = app.view == .Cheats && !app.outline
     match to {
-        .Up => app.selected = (app.selected + count - 1) % count
-        .Down => app.selected = (app.selected + 1) % count
+        .Up | .Down => if !hidden { app.selected = (app.selected + (if to == .Up { count - 1 } else { 1 })) % count }
         .Enter => {
+            // `Delete` stands in another row: this only takes it away.
+            if doomed.is_some() && doomed != .Some(app.selected) { return }
+            app.doomed = doomed
             app.choose(app.selected)
             return
         }
         .Back => {
-            if app.view == .Menu { app.resume() } else { app.close_sheet() }
+            if doomed.is_some() { return }
+            match app.view {
+                .Menu => app.resume()
+                .Cheats => app.show_list(.Menu, app.rows().find_index { row => row.action == .Cheats } ?? 0)
+                _ => app.close_sheet()
+            }
             return
         }
-        .Left | .Right | .More => return
+        .More => {
+            if !app.can_doom(app.selected) { return }
+            app.doom(app.selected)
+        }
+        .Left | .Right => return
     }
     app.outline = true
     app.mark_all()
+    app.show_row(app.selected)
 }
 
 fn App.choose(mut app: App, i: u64) {
-    let rows = app.rows()
-    if i >= rows.len() || rows[i].dim { return }
-    match rows[i].action {
+    if i >= app.row_count() { return }
+    let row = app.row_at(i)
+    if row.dim { return }
+    match row.action {
         .Resume => app.resume()
         .Save => app.save_state()
         .Load => app.load_state()
@@ -123,6 +229,10 @@ fn App.choose(mut app: App, i: u64) {
             app.store_index()
             app.mark(app.row(i))
         }
+        // Where one left it: variants are tried one after the other.
+        .Cheats => app.show_list(.Cheats, (std.f32.min(app.scroll, app.cheats_end()) / ROW).ceil().to_u64())
+        .Switch => app.press_cheat(i)
+        .Add => app.ask_codes()
         .Restart => app.restart()
         .Library => app.leave(true)
         .Export => {

@@ -8,6 +8,8 @@ enum View {
     /// The LCD and its controls, also while the game is still loading.
     Game
     Menu
+    /// The cheats of the game, in the place of the menu.
+    Cheats
 }
 
 /// For which game stored values are on their way.
@@ -17,6 +19,7 @@ enum Waiting {
     Game(u64)
     Export(u64)
     Import(u64)
+    Cheats(u64)
 }
 
 /// The card grows into the LCD, or shrinks back.
@@ -63,13 +66,14 @@ pub struct App {
     current: Vec<u8>
     incoming: Incoming
     waiting: Waiting
-    /// Saves of one pick, and the one that waits for an answer.
+    /// Saves and lists of cheats of one pick, and the content of the one that waits for an answer.
     saves: Vec<File>
     save: Vec<u8>
     /// The next save goes to this game, whatever its name is.
     import_to: Option<u64>
     added: u64
 
+    /// Of the library, or of the cheats while a game is open.
     scroll: f32
     /// Css px per ms.
     fling: f32
@@ -97,9 +101,15 @@ pub struct App {
     /// The battery memory and the state of the menu as they are stored.
     saved: Vec<u8>
     slot: Vec<u8>
+    cheats: Vec<Cheat>
+    /// The cheat whose row says `Delete`.
+    doomed: Option<u64>
+    /// The page has been asked for codes.
+    typing: bool
     /// The page could not store them.
     saved_failed: bool
     slot_failed: bool
+    cheats_failed: bool
     /// The stored `now` holds the same battery memory as `saved`. False when that is not sure.
     same_memory: bool
     /// Everything of the game is stored as it is at this moment.
@@ -158,8 +168,12 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         speed: 1
         saved: []
         slot: []
+        cheats: []
+        doomed: .None
+        typing: false
         saved_failed: false
         slot_failed: false
+        cheats_failed: false
         same_memory: false
         all_stored: false
         fresh: []

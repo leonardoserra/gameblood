@@ -102,10 +102,10 @@ A person pastes codes, as printed in a magazine or on a web page, and switches e
   - Program codes change the one copy of the cartridge in memory when a cheat is switched on, and the old bytes come back when it is switched off. The Game Genie compares every single read instead, which would slow down every instruction. On cartridges with banks, each bank that holds the expected old byte is changed, which gives the same result.
   - Switching a cheat translates its text into a flat list once. A frame only walks that list.
 - **How it looks**
-  - One more line in the menu, `Cheats`, opens a list: a name and `On` or `Off` per cheat, and `+ Add codes`.
+  - One more line in the menu, `Cheats`, opens a list: a name and `On` or `Off` per cheat, and `+ Add codes`. A longer press on a cheat offers `Delete`.
   - `+ Add codes` opens a text field, so a phone's own keyboard and paste work. It takes one code or a whole list, a line without a code names the cheat after it, and it reads the `.cht` lists of RetroArch as text or as a file.
   - A single new cheat is on at once. A pasted list starts switched off, because lists often hold variants that exclude each other.
-  - A line that is no valid code for this console is named in a message, and the rest is kept.
+  - A cheat with a line that is no valid code for this console is left out, because half a cheat can do harm. The message names the line, and the other cheats are kept.
 - **Proof before building**, on the published lists of the libretro database
   - Game Genie: 10,432 of 10,479 addresses land in the cartridge, as the documented layout demands.
   - Advance encryptions: the GameShark v1 formula turns published codes into neighbouring addresses, the v3 formula into lines that hold the game's own ID, and the CodeBreaker formula gives the known result for a code taken from the real device's program.

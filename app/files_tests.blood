@@ -82,6 +82,7 @@ fn said(file: File) -> str {
             .Advance => "advance"
         }
         .Save => "save"
+        .Cheats => "cheats"
         .Bad(message) => message.clone()
     }
 }

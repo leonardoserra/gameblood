@@ -6,6 +6,8 @@ priv const LARGEST_ARCHIVE: u64 = 0x400_0000
 pub enum Content {
     Game { system: System }
     Save
+    /// A list of RetroArch.
+    Cheats
     /// The message is ready to be shown.
     Bad { message: str }
 }
@@ -34,6 +36,7 @@ priv fn judge(move name: str, move data: Vec<u8>) -> File {
     if data.len() == 0 { return bad(name, "This file is empty") }
     if data.len() > LARGEST_GAME { return bad(name, "This file is too large") }
     let kind = extension(name)
+    if is_cheat_list(name) { return File { name, content: .Cheats, data } }
     // Any bytes can be a saved game.
     if is_save(kind) { return File { name, content: .Save, data } }
     // The checksum of a Game Boy header is one byte. Under a foreign name the size of whole banks has to fit too.
@@ -53,6 +56,8 @@ priv fn judge(move name: str, move data: Vec<u8>) -> File {
 }
 
 priv fn is_game(kind: str) -> bool { kind == "gb" || kind == "gbc" || kind == "gba" }
+
+fn is_cheat_list(name: str) -> bool { extension(name) == "cht" }
 
 /// RetroArch calls the same file `.srm`.
 priv fn is_save(kind: str) -> bool { kind == "sav" || kind == "srm" }

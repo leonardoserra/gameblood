@@ -34,6 +34,8 @@ enum Op {
     Download
     Vibrate
     Playing
+    /// The person types or pastes a text.
+    Text
 }
 
 struct Command {
@@ -67,19 +69,22 @@ priv fn Op.number(op: Op) -> u8 {
         .Download => 5
         .Vibrate => 6
         .Playing => 7
+        .Text => 8
     }
 }
 
 fn Index.empty() -> Index { Index { version: VERSION, sound: true, games: [] } }
 
+fn unpacked<T: bind.Pack>(bytes: [u8]) -> T fails { Malformed, bind.TooLarge } {
+    let r = bind.reader(bytes)?
+    let read: T = bind.Pack.unpack(bytes, mut r)?
+    bind.finished(bytes, r)?
+    read
+}
+
 /// Empty when the bytes are damaged. The games are still in the store then, and adding one again finds its save.
 fn Index.read(bytes: [u8]) -> Index {
-    let index: Index = try {
-        let r = bind.reader(bytes)?
-        let read: Index = bind.Pack.unpack(bytes, mut r)?
-        bind.finished(bytes, r)?
-        read
-    } catch {
+    let index: Index = try { unpacked<Index>(bytes)? } catch {
         Malformed { .. } | bind.TooLarge { .. } => return Index.empty()
     }
     if index.version != VERSION { return Index.empty() }
@@ -159,7 +164,8 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
     if kind == 0 {
         if !app.ready { return }
         // One ROM in memory at a time.
-        if app.view != .Library { app.leave(false) }
+        // A list of cheats goes to the open game.
+        if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
         if total > LARGEST_ARCHIVE {
             app.say("This file is too large")
             return
@@ -197,6 +203,10 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
         .Bad(message) => app.say(message)
         // Its game may come later in the same pick.
         .Save => app.saves.push(move file)
+        .Cheats => {
+            app.saves.push(move file)
+            app.take_cheats()
+        }
         .Game(system) => {
             let id = id_of(file.data)
             let size = file.data.len()
@@ -222,21 +232,38 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
     }
 }
 
+/// Lists of cheats for the open game. While it loads they wait.
+priv fn App.take_cheats(mut app: App) {
+    if app.machine.len() == 0 { return }
+    loop {
+        let .Some(i) = app.saves.find_index { file => file.content is .Cheats } else { return }
+        let file = app.saves.remove(i) catch { NotFound {} => return }
+        app.add_cheats(file.data)
+    }
+}
+
 /// The files of one pick are all here.
 fn App.finish_adding(mut app: App) {
+    app.take_cheats()
     if app.waiting != .Nothing || app.view != .Library { return }
     if app.saves.len() != 0 {
         let file = app.saves.remove(0) catch { NotFound {} => return }
         let stem = std.text.ascii_lower_str(stem_of(file.name))
+        let codes = file.content is .Cheats
         let chosen = std.mem.replace(mut app.import_to, .None)
-        let found = if chosen is .Some(game) { app.index.find(game) } else { app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem } }
+        let found = if chosen is .Some(game) { app.index.find(game) } else if codes { app.index.game_of_list(file.name) } else { app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem } }
         let .Some(i) = found else {
             // Perhaps it just left for want of room.
-            if app.note != NO_ROOM { app.say("No game with the name of this save") }
+            if app.note != NO_ROOM { app.say(if codes { "Open the game first" } else { "No game with the name of this save" }) }
             return
         }
         let id = app.index.games[i].id
         app.save = move file.data
+        if codes {
+            app.waiting = .Cheats(id)
+            app.ask(.Load, key("cheat", id))
+            return
+        }
         // First its game says whether it fits, then the stored one is looked at. Nothing is replaced without asking.
         app.waiting = .Import(id)
         app.ask(.Load, key("rom", id))
@@ -282,10 +309,16 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
                 "sav" => app.saved = move data
                 "now" => app.arrived.state = move data
                 "slot" => app.slot = move data
+                "cheat" => app.cheats = read_cheat_list(data)
                 _ => return
             }
             app.arrived.missing -= 1
             if app.arrived.missing == 0 { app.start_game(id) }
+        }
+        .Cheats(id) => {
+            if name != key("cheat", id) { return }
+            app.waiting = .Nothing
+            if app.index.find(id) is .Some(i) { app.store_added(i, data) }
         }
         .Export(id) => {
             if name != key("sav", id) { return }
@@ -320,7 +353,7 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
 }
 
 fn App.delete(mut app: App, id: u64) {
-    for kind in ["rom", "sav", "now", "slot", "pic"] { app.ask(.Delete, key(kind, id)) }
+    for kind in ["rom", "sav", "now", "slot", "pic", "cheat"] { app.ask(.Delete, key(kind, id)) }
     app.forget(id)
 }
 
@@ -360,6 +393,7 @@ priv fn App.not_stored(mut app: App, name: str) {
         if name == key("now", app.id) { app.same_memory = false }
         if name == key("sav", app.id) { app.saved_failed = true }
         if name == key("slot", app.id) { app.slot_failed = true }
+        if name == key("cheat", app.id) { app.cheats_failed = true }
     }
     // The index fails together with the game.
     if app.note != NO_ROOM { app.say("Not saved: no room on this device") }

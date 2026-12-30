@@ -16,9 +16,8 @@ fn App.draw_view(app: App, canvas: Canvas, mut pixels: [u8]) {
                 // The game is still loading: its last frame stays.
                 if !app.started { app.draw_lcd(canvas, mut pixels) }
             }
-            .Menu => {
-                let beside = app.room() != app.screen.safe()
-                app.draw_lcd(Canvas { light: if beside { 128 } else { 44 }, ..canvas }, mut pixels)
+            .Menu | .Cheats => {
+                app.draw_lcd(Canvas { light: if app.beside_lcd() { 128 } else { 44 }, ..canvas }, mut pixels)
                 app.draw_rows(canvas, mut pixels)
             }
         }
@@ -198,19 +197,63 @@ priv fn draw_cross(canvas: Canvas, mut pixels: [u8], cross: Rect, keys: u32, tin
 
 // Lists
 
-priv fn App.draw_rows(app: App, canvas: Canvas, mut pixels: [u8]) {
-    let rows = app.rows()
-    let tint = accent(if app.view == .Menu { app.system } else { app.sheet_system() })
-    for i in 0..rows.len() {
+priv fn App.draw_rows(app: App, whole: Canvas, mut pixels: [u8]) {
+    let room = app.room()
+    // Rows that are scrolled half out of the room end at its edge.
+    let canvas = Canvas { clip: whole.clip.meet(area_of(room, whole.scale)), ..whole }
+    let tint = accent(if app.view == .Sheet { app.sheet_system() } else { app.system })
+    if app.view == .Cheats { whole.line(mut pixels, cheat_row(Rect { y: room.y - ROW, ..room }), "< Cheats", 2.0, DIM, .Left) }
+    // Only what is in sight: there may be thousands.
+    let top = app.row(0)
+    let from = std.f32.max((canvas.clip.top.to_f32() / canvas.scale - top.y) / top.h, 0.0).to_u64()
+    for i in from..app.row_count() {
         let rect = app.row(i)
-        let chosen = i == app.selected
-        if chosen && app.outline {
-            let ring = Rect { x: rect.x - 12.0, y: rect.y + 3.0, w: rect.w + 24.0, h: rect.h - 6.0 }
-            canvas.ring(mut pixels, area_of(ring, canvas.scale), 10.0, 2.0, tint)
+        let area = area_of(rect, canvas.scale)
+        if area.top >= canvas.clip.bottom { break }
+        let line = app.row_at(i)
+        let box = app.row_box(i)
+        let ring = Rect { y: box.y + 2.0, h: box.h - 4.0, ..box }
+        if app.press.active && !app.press.moved && app.press.target == .Row(i) {
+            canvas.round(mut pixels, area_of(ring, canvas.scale), 10.0, if app.view == .Sheet { CARD } else { FILL })
         }
-        canvas.line(mut pixels, rect, rows[i].label, 2.0, if rows[i].dim { DIM } else if chosen { tint } else { TEXT }, .Left)
-        canvas.line(mut pixels, rect, rows[i].value, 2.0, DIM, .Right)
+        let chosen = i == app.selected && (app.outline || app.view != .Cheats)
+        if chosen && app.outline { canvas.ring(mut pixels, area_of(ring, canvas.scale), 10.0, 2.0, tint) }
+        let button = Rect { x: rect.x + rect.w - canvas.wide(line.value) - 24.0, y: rect.y + 7.0, w: canvas.wide(line.value) + 24.0, h: rect.h - 14.0 }
+        // A switch does not break the name in another place.
+        let taken = if line.tone == .Button { button.w } else { std.f32.max(canvas.wide(line.value), canvas.wide("Off")) }
+        canvas.label(mut pixels, Rect { w: rect.w - taken - 12.0, ..rect }, line.label, if line.dim { DIM } else if chosen { tint } else { TEXT })
+        match line.tone {
+            .Dim => canvas.line(mut pixels, rect, line.value, 2.0, DIM, .Right)
+            .Lit => canvas.line(mut pixels, rect, line.value, 2.0, tint, .Right)
+            .Button => {
+                canvas.round(mut pixels, area_of(button, canvas.scale), 10.0, tint)
+                canvas.line(mut pixels, button, line.value, 2.0, BLACK, .Center)
+            }
+        }
     }
+    if app.view == .Cheats && app.cheats_end() > 0.0 {
+        let share = room.h / (room.h + app.cheats_end())
+        let row = app.row_box(0)
+        let bar = Rect { x: row.x + row.w + 5.0, y: room.y + app.scroll * share, w: 3.0, h: room.h * share }
+        canvas.round(mut pixels, area_of(bar, canvas.scale), 1.5, HINT)
+    }
+}
+
+/// Css px that a text of a row takes.
+priv fn Canvas.wide(canvas: Canvas, text: str) -> f32 { (text_width(text) * dot(2.0, canvas.scale)).to_f32() / canvas.scale }
+
+/// Smaller when it is too long, and then in two lines if it has to be.
+priv fn Canvas.label(canvas: Canvas, mut pixels: [u8], rect: Rect, text: str, colour: u32) {
+    let size: f32 = if canvas.wide(text) <= rect.w { 2.0 } else { 1.6 }
+    let first = canvas.wrapped(text, rect.w, size)[0].clone()
+    let rest = text[first.len()..].trim()
+    if rest == "" {
+        canvas.line(mut pixels, rect, first, size, colour, .Left)
+        return
+    }
+    let middle = rect.y + rect.h / 2.0
+    canvas.line(mut pixels, Rect { y: middle - 17.0, h: 17.0, ..rect }, first, size, colour, .Left)
+    canvas.line(mut pixels, Rect { y: middle, h: 17.0, ..rect }, rest, size, colour, .Left)
 }
 
 priv fn App.sheet_system(app: App) -> System {
@@ -221,7 +264,7 @@ priv fn App.draw_sheet(app: App, canvas: Canvas, mut pixels: [u8]) {
     let room = app.room()
     canvas.round(mut pixels, area_of(room.grown(4.0), canvas.scale), 14.0, FILL)
     if app.index.find(app.sheet.id) is .Some(i) {
-        canvas.line(mut pixels, list_row(room, app.rows().len() + 1, 0), app.index.games[i].title, 2.0, DIM, .Left)
+        canvas.line(mut pixels, list_row(room, 264.0, app.rows().len() + 1, 0), app.index.games[i].title, 2.0, DIM, .Left)
     }
     app.draw_rows(canvas, mut pixels)
 }
@@ -245,7 +288,11 @@ fn App.note_box(app: App) -> Note {
     let note = Note { box: NOWHERE, lines: [], line_height: 20.0, size: 1.6, space: 6.0 }
     let room = Rect { x: safe.x + 16.0, y: safe.y, w: std.f32.max(safe.w - 16.0 - right, 1.0), h: app.screen.floor() - safe.y }
     let scale = app.screen.scale
-    if app.view == .Game {
+    if (app.view == .Menu || app.view == .Cheats) && app.beside_lcd() {
+        // Not on the rows.
+        let lcd = app.layout().lcd
+        room = Rect { x: lcd.x + 8.0, w: lcd.w - 16.0, ..lcd }
+    } else if app.view == .Game {
         note = Note { line_height: 10.0, size: 1.0, space: 3.0, ..note }
         room = whole(lcd_size(app.system))
         scale = 1.0

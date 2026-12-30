@@ -170,10 +170,10 @@ priv fn side_by_side(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
     }
 }
 
-/// `count` rows of a list in the middle of `room`, 44 css px high where that fits.
-fn list_row(room: Rect, count: u64, i: u64) -> Rect {
-    let height = std.f32.min(44.0, room.h / count.to_f32())
-    let width = std.f32.min(264.0, room.w - 32.0)
+/// `count` rows of a list in the middle of `room`, 44 css px high and `widest` wide where that fits.
+fn list_row(room: Rect, widest: f32, count: u64, i: u64) -> Rect {
+    let height = std.f32.min(ROW, room.h / count.to_f32())
+    let width = std.f32.min(widest, room.w - 48.0)
     Rect { x: room.x + (room.w - width) / 2.0, y: room.y + (room.h - height * count.to_f32()) / 2.0 + height * i.to_f32(), w: width, h: height }
 }
 

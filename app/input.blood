@@ -290,7 +290,8 @@ pub fn App.key(mut app: App, code: str, down: bool) -> bool {
             "ArrowRight" => .Some(.Right)
             "Enter" | "NumpadEnter" | "KeyC" => .Some(.Enter)
             "Escape" => .Some(.Back)
-            "Delete" => .Some(.More)
+            // The key with this name on a Mac is a Backspace.
+            "Delete" | "Backspace" => .Some(.More)
             _ => .None
         }
         used = wish.is_some()
@@ -326,7 +327,7 @@ pub fn App.gamepad(mut app: App, held: u32, x: f32, y: f32) {
     if pressed != 0 && !app.keys.pad_in_use {
         app.keys.pad_in_use = true
         app.keys.pointers.clear()
-        if app.view == .Game || app.view == .Menu { app.mark_all() }
+        if app.view != .Library && app.view != .Sheet { app.mark_all() }
     }
     if app.view == .Game {
         if pressed >> 16 & 1 != 0 { app.open_menu() }

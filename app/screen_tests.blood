@@ -170,10 +170,26 @@ test "titles lose accents and are cut to their room" {
     assert short.ends_with("..") && text_width(short) <= 100 && fit("Tetris", 100) == "Tetris"
 }
 
-test "eight rows still have room on the smallest screen" {
-    for i in 0..8u64 {
-        let row = list_row(Rect { x: 0.0, y: 0.0, w: 320.0, h: 480.0 }, 8, i)
-        assert row.h >= 40.0 && row.y >= 0.0 && row.y + row.h <= 480.0
+test "all rows of the menu lie in the safe area, and the cheats leave a place to touch beside them" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    let sizes = [(320u32, 480u32, [0.0f32, 0.0, 0.0, 0.0]), (568, 320, [0.0, 0.0, 0.0, 0.0]), (667, 375, [0.0, 59.0, 21.0, 59.0]), (375, 667, [20.0, 0.0, 0.0, 0.0]), (390, 844, [59.0, 0.0, 34.0, 0.0]), (1440, 900, [0.0, 0.0, 0.0, 0.0])]
+    for i in 0..6u64 {
+        p.app.view = .Menu
+        p.app.cheats = []
+        p.resize(sizes[i].0, sizes[i].1, 1, 2.0, sizes[i].2, 0)
+        let safe = p.app.screen.safe()
+        assert p.app.row_count() == 8 && p.app.rows().len() == 8
+        for at in 0..8u64 { assert inside(p.app.row_box(at), safe) && p.app.row(at).h >= 36.0 }
+        for at in 0..100u64 { p.app.cheats.push(Cheat { name: "$at", codes: "$at", on: false }) }
+        p.app.view = .Cheats
+        // With the title above the rows.
+        let rows = p.app.room()
+        let room = Rect { y: rows.y - 44.0, h: rows.h + 44.0, ..rows }
+        assert inside(room, safe) && p.app.row(0).h == 44.0 && inside(p.app.row_box(0), rows) && rows.h >= 3.0 * 44.0
+        let row = p.app.row_box(0)
+        // Above or at the left there are 40 css px for a finger.
+        assert room.y >= 40.0 || row.x >= 40.0
     }
 }
 
@@ -258,7 +274,7 @@ test "every message fits on the LCD of every console" {
     for system in [System.Pocket, .Advance] {
         app.system = system
         let size = lcd_size(system)
-        for text in [GONE, "The saved game does not fit", "This state cannot be used", "Not saved: no room on this device"] {
+        for text in [GONE, "The saved game does not fit", "This state cannot be used", "Not saved: no room on this device", "Too many cheats for one game", "Line 1234 is not a code for this console", "Xploder codes with 0D cannot be read"] {
             app.note = text.clone()
             let note = app.note_box()
             assert note.lines.len() <= 3 && inside(note.box, Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() })

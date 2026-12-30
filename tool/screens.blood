@@ -75,11 +75,12 @@ priv fn Device.draw(device: Device, folder: str, roms: Vec<Rom>) needs { std.sys
         save(page, folder, device.name, "3-game-$system-$i")?
         page.type_key("Escape")
         save(page, folder, device.name, "5-menu-$system-$i")?
+        if i == 1 { draw_cheats(mut page, folder, device.name)? }
         page.type_key("ArrowDown")
         page.type_key("Enter")
         save(page, folder, device.name, "5-saved-$system-$i")?
         page.type_key("Escape")
-        for _ in 0..5 { page.type_key("ArrowDown") }
+        for _ in 0..6 { page.type_key("ArrowDown") }
         page.type_key("Enter")
         page.run(40)
         save(page, folder, device.name, "5-undo-$system-$i")?
@@ -103,6 +104,41 @@ priv fn Device.draw(device: Device, folder: str, roms: Vec<Rom>) needs { std.sys
         page.step(30.0)
         save(page, folder, device.name, "7-opening-$i")?
     }
+}
+
+/// From the open menu through the list of cheats and back to the menu.
+priv fn draw_cheats(mut page: app.FakePage, folder: str, device: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    for _ in 0..5 { page.type_key("ArrowDown") }
+    page.type_key("Enter")
+    page.type_key("Enter")
+    page.type_text("Infinite lives\n010911C1")
+    page.type_key("ArrowUp")
+    page.type_key("Enter")
+    page.type_text("Start with all weapons and full armor\n010112C1\nMoon jump\n010113C1\nOne hit kills\n010114C1")
+    save(page, folder, device, "5-cheats-added")?
+    page.step(4000.0)
+    page.type_key("Delete")
+    save(page, folder, device, "5-cheats-delete")?
+    page.type_key("Escape")
+    // A touch hides the outline.
+    page.finger(1, 0, 1.0, 1.0)
+    page.finger(1, 3, 1.0, 1.0)
+    page.step(10.0)
+    save(page, folder, device, "5-cheats")?
+    for _ in 0..3 { page.type_key("ArrowUp") }
+    page.type_key("Enter")
+    let many = ""
+    for i in 0..40u64 { many = "${many}Walk through walls, part ${i + 1}\n0101${i + 20}C1\n" }
+    page.type_text(many)
+    page.step(4000.0)
+    page.app.wheel(60.0)
+    page.finger(1, 0, page.app.screen.width / 2.0, page.app.screen.height * 0.6)
+    page.step(10.0)
+    save(page, folder, device, "5-cheats-many")?
+    page.finger(1, 3, 1.0, 1.0)
+    page.type_key("Escape")
+    save(page, folder, device, "5-menu-cheats")?
+    for _ in 0..5 { page.type_key("ArrowUp") }
 }
 
 priv fn save(page: app.FakePage, folder: str, device: str, screen: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {

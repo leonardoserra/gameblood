@@ -92,6 +92,14 @@ pub fn emu_close(h: u64) {
     put(h, move app)
 }
 
+/// What the person typed or pasted after command 8. Empty = cancelled.
+@export("emu_text")
+pub fn emu_text(h: u64, text: [u8]) {
+    let .Some(app) = take(h) else { return }
+    app.text(text)
+    put(h, move app)
+}
+
 /// `now_ms`: the clock of the page, which only goes forward. `queued`: sound that waits to be heard, in pairs of
 /// samples. Returns when to call again: 0 = after the next event, 1 = with the next animation frame, n = in n ms.
 @export("emu_tick")
@@ -142,7 +150,7 @@ pub fn emu_audio(h: u64, mut samples: [u8]) -> u32 {
 
 /// The next thing to do: a byte for what, the size of its value or its number in 4 bytes with the lowest first, its
 /// name. Returns the length, 0 = nothing. 1 store, 2 load, 3 delete, 4 open the file picker, 5 download, 6 vibrate
-/// (ms), 7 playing (1 or 0). All that is stored and deleted until 0 comes belongs into one transaction.
+/// (ms), 7 playing (1 or 0), 8 open a text field for codes, whose text goes to `emu_text`. All that is stored and deleted until 0 comes belongs into one transaction.
 @export("emu_command")
 pub fn emu_command(h: u64, mut out: [u8]) -> u32 {
     let .Some(app) = take(h) else { return 0 }

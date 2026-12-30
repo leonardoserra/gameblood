@@ -1,0 +1,165 @@
+namespace app
+
+/// The value under `cheat/<id>`.
+@derive(bind.Pack)
+priv struct CheatList {
+    version: u64
+    cheats: Vec<Cheat>
+}
+
+/// What came of a text with codes.
+struct Added {
+    /// Ready to be shown.
+    message: str
+    /// The first cheat of the text in the list, whether it is new or not.
+    first: Option<u64>
+}
+
+priv const CHEATS_VERSION: u64 = 1
+priv const MOST_CHEATS: u64 = 10000
+/// Bytes of names and codes that are kept for one game, and of a text that is read at all.
+priv const MOST_KEPT: u64 = 0x10_0000
+priv const LONGEST_TEXT: u64 = 0x10_0000
+
+/// Empty when the bytes are damaged.
+fn read_cheat_list(bytes: [u8]) -> Vec<Cheat> {
+    let list: CheatList = try { unpacked<CheatList>(bytes)? } catch {
+        Malformed { .. } | bind.TooLarge { .. } => return []
+    }
+    if list.version == CHEATS_VERSION { list.cheats } else { [] }
+}
+
+fn write_cheat_list(cheats: Vec<Cheat>) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    CheatList { version: CHEATS_VERSION, cheats: cheats.clone() }.pack(mut out)
+    out.view_of().to_vec()
+}
+
+/// Adds the cheats of a text. One alone is on at once. Of several none is, because lists hold variants that exclude
+/// each other.
+fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
+    if text.len() > LONGEST_TEXT { return Added { message: "This list is too large", first: .None } }
+    let read = read_cheats(std.text.from_utf8_lossy(text), system)
+    let before = cheats.len()
+    let kept: u64 = 0
+    for cheat in cheats { kept += cheat.name.len() + cheat.codes.len() }
+    let first: Option<u64> = .None
+    let several = false
+    let full = for cheat in read.cheats {
+        let place = cheats.find_index { known => known.codes == cheat.codes }
+        if place.is_none() {
+            let name = plain(cheat.name)
+            kept += name.len() + cheat.codes.len()
+            if cheats.len() == MOST_CHEATS || kept > MOST_KEPT {
+                break true
+            }
+            place = .Some(cheats.len())
+            cheats.push(Cheat { name, codes: cheat.codes.clone(), on: false })
+        }
+        if first.is_none() { first = place } else if first != place { several = true }
+    } else {
+        false
+    }
+    if first is .Some(i) && !several && !full { cheats[i].on = true }
+    let count = cheats.len() - before
+    let message = if read.problem != "" {
+        read.problem.clone()
+    } else if full {
+        "Too many cheats for one game"
+    } else if count == 0 {
+        "Already in the list"
+    } else if count == 1 {
+        "1 cheat added"
+    } else {
+        "$count cheats added"
+    }
+    Added { message, first }
+}
+
+/// The game whose name a list of cheats bears. RetroArch adds the device to it: `Tetris (World) (GameShark).cht`.
+fn Index.game_of_list(index: Index, name: str) -> Option<u64> {
+    let list = std.text.ascii_lower_str(stem_of(name))
+    let exact = index.games.find_index { game =>
+        let own = std.text.ascii_lower_str(stem_of(game.file))
+        list == own || list.starts_with("$own (")
+    }
+    if exact.is_some() { return exact }
+    let title = std.text.ascii_lower_str(plain(title_of(name)))
+    index.games.find_index { game => std.text.ascii_lower_str(game.title) == title }
+}
+
+/// The page may open its text field only while it handles the tap or key that wanted it.
+fn App.ask_codes(mut app: App) {
+    app.typing = true
+    app.tell(.Text, 0)
+}
+
+/// The person has typed or pasted this, or nothing. It may come late, when the game has been left.
+pub fn App.text(mut app: App, text: [u8]) {
+    let wanted = std.mem.replace(mut app.typing, false)
+    if !wanted || std.text.from_utf8_lossy(text).trim() == "" { return }
+    app.add_cheats(text)
+    app.settle()
+}
+
+/// For the open game.
+fn App.add_cheats(mut app: App, text: [u8]) {
+    let added = add_codes(mut app.cheats, text, app.system)
+    if added.first is .Some(i) {
+        app.use_cheats()
+        if app.view == .Cheats {
+            app.show_list(.Cheats, i)
+            app.show_row(i)
+        } else if app.view == .Menu {
+            // The number at its row.
+            app.mark_all()
+        }
+    }
+    app.say(added.message)
+}
+
+/// A list for a game that is not open.
+fn App.store_added(mut app: App, i: u64, stored: [u8]) {
+    let cheats = read_cheat_list(stored)
+    let text = std.mem.take(mut app.save)
+    let added = add_codes(mut cheats, text, app.index.games[i].system)
+    if added.first.is_some() { app.store(key("cheat", app.index.games[i].id), write_cheat_list(cheats)) }
+    app.say(added.message)
+}
+
+/// After any change to the list of the open game.
+priv fn App.use_cheats(mut app: App) {
+    app.machine[0].set_cheats(app.cheats)
+    app.store_cheats()
+}
+
+fn App.store_cheats(mut app: App) {
+    app.cheats_failed = false
+    app.store(key("cheat", app.id), write_cheat_list(app.cheats))
+}
+
+/// Switches a cheat, or deletes it when its row says so.
+fn App.press_cheat(mut app: App, i: u64) {
+    if app.doomed == .Some(i) {
+        let _ = app.cheats.remove(i) catch { NotFound {} => return }
+        app.show_list(.Cheats, i)
+    } else {
+        app.cheats[i].on = !app.cheats[i].on
+        app.mark_row(i)
+    }
+    app.use_cheats()
+}
+
+fn App.can_doom(app: App, i: u64) -> bool { app.view == .Cheats && i < app.cheats.len() }
+
+/// The row of a cheat offers to delete it.
+fn App.doom(mut app: App, i: u64) {
+    app.spare()
+    app.doomed = .Some(i)
+    app.mark_row(i)
+}
+
+fn App.spare(mut app: App) {
+    if app.doomed is .Some(i) { app.mark_row(i) }
+    app.doomed = .None
+}

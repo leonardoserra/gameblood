@@ -17,6 +17,8 @@ pub struct FakePage {
     pub downloads: Vec<(str, Vec<u8>)>
     pub picks: u32
     pub vibrations: u32
+    /// The text field is open.
+    pub typing: bool
     pub playing: bool
     /// Parts that the last `step` drew, and pairs of samples that it got.
     pub parts: Vec<u64>
@@ -36,7 +38,7 @@ pub const START_MS: f64 = 1_800_000_000_000.0
 pub fn FakePage.new() -> FakePage {
     FakePage {
         app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
-        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, pending: [], frames: 0
+        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, pending: [], frames: 0
     }
 }
 
@@ -53,6 +55,7 @@ pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, rat
 pub fn FakePage.reload(mut p: FakePage) {
     p.app = App.new(START_MS + p.now, 60)
     p.playing = false
+    p.typing = false
     p.pending.clear()
     let screen = [p.width.to_u32(), p.height.to_u32()]
     p.app.resize(screen[0], screen[1], 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
@@ -121,7 +124,8 @@ pub fn FakePage.obey(mut p: FakePage) -> Vec<str> {
                 p.downloads.push((move name, move value))
             }
             6 => p.vibrations += 1
-            _ => p.playing = total != 0
+            7 => p.playing = total != 0
+            _ => p.typing = true
         }
     }
     for name in failed { p.app.receive(3, name, 0) }
@@ -177,6 +181,13 @@ pub fn FakePage.tap(mut p: FakePage, rect: Rect) {
     p.finger(1, 0, x, y)
     p.step(10.0)
     p.finger(1, 2, x, y)
+    p.step(10.0)
+}
+
+/// The person closes the text field with this text.
+pub fn FakePage.type_text(mut p: FakePage, text: str) {
+    p.typing = false
+    p.app.text(std.bytes.of_str(text))
     p.step(10.0)
 }
 

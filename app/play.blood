@@ -44,13 +44,14 @@ fn App.open(mut app: App, i: u64) {
     app.import_to = .None
     app.moved()
     app.fling = 0.0
+    app.press = Press.none()
     app.speed = 1
     app.started = false
     app.lcd_new = false
     app.keys.mute()
     app.waiting = .Game(app.id)
-    app.arrived.missing = 4
-    for kind in ["rom", "sav", "now", "slot"] { app.ask(.Load, key(kind, app.id)) }
+    app.arrived.missing = 5
+    for kind in ["rom", "sav", "now", "slot", "cheat"] { app.ask(.Load, key(kind, app.id)) }
     app.mark_all()
 }
 
@@ -72,6 +73,8 @@ fn App.start_game(mut app: App, id: u64) {
     }
     if opened.save_refused { app.say("The saved game does not fit") }
     app.machine.push(move opened.machine)
+    app.machine[0].set_cheats(app.cheats)
+    app.scroll = 0.0
     app.system = app.machine[0].system()
     app.written_first = 0.0
 }
@@ -95,6 +98,7 @@ fn App.save_all(mut app: App) {
     if app.store_save(now) { app.all_stored = false }
     if app.slot_failed { app.store(key("slot", app.id), app.slot.clone()) }
     app.slot_failed = false
+    if app.cheats_failed { app.store_cheats() }
     if app.all_stored { return }
     app.all_stored = true
     app.store_now(now)
@@ -158,6 +162,9 @@ fn App.leave(mut app: App, animated: bool) {
     app.arrived = Arrived { rom: [], state: [], missing: 0 }
     app.saved = []
     app.slot = []
+    app.cheats = []
+    app.doomed = .None
+    app.typing = false
     app.waiting = .Nothing
     app.view = .Library
     app.fling = 0.0
@@ -216,11 +223,8 @@ fn App.open_menu(mut app: App) {
     app.say("")
     app.save_all()
     app.keys.leave_game()
-    app.press = Press.none()
-    app.view = .Menu
-    app.selected = 0
     app.outline = false
-    app.mark_all()
+    app.show_list(.Menu, 0)
 }
 
 fn App.resume(mut app: App) {
