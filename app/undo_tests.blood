@@ -142,7 +142,7 @@ test "a message lies on the LCD of a game that stands still, with a gamepad too,
         assert p.app.view == .Menu && lcd_clean(p) && p.app.picture == before
         pick(mut p, "Load")
         tap_undo(mut p)
-        assert lcd_clean(p) && p.app.keys.pad_in_use
+        assert lcd_clean(p) && !p.app.keys.pad_in_use
     }
 }
 

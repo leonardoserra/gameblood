@@ -29,6 +29,9 @@ fn draw_screens(folder: str, paths: [str]) needs { std.sys.Fs, std.sys.Stdio } f
         Device { name: "phone-notch", width: 844, height: 390, scale: 2, insets: [0.0, 59.0, 21.0, 59.0], kind: 0 }
         Device { name: "tablet", width: 820, height: 1180, scale: 2, insets: [24.0, 0.0, 20.0, 0.0], kind: 0 }
         Device { name: "desktop", width: 1440, height: 900, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 1 }
+        Device { name: "window", width: 1024, height: 768, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 1 }
+        Device { name: "window-tall", width: 653, height: 841, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 1 }
+        Device { name: "window-small", width: 500, height: 500, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 1 }
         Device { name: "small", width: 320, height: 480, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 0 }
     ]
     for device in devices { device.draw(folder, roms)? }
@@ -36,9 +39,11 @@ fn draw_screens(folder: str, paths: [str]) needs { std.sys.Fs, std.sys.Stdio } f
 
 priv fn Device.draw(device: Device, folder: str, roms: Vec<Rom>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
     let page = app.FakePage.new()
-    page.resize(device.width, device.height, device.scale, device.insets, if device.kind == 0 { 2 } else { device.kind })
+    page.resize(device.width, device.height, device.scale, device.scale.to_f32(), device.insets, if device.kind == 0 { 2 } else { device.kind })
     save(page, folder, device.name, "1-empty")?
-    page.resize(device.width, device.height, device.scale, device.insets, device.kind)
+    page.type_key("ArrowDown")
+    save(page, folder, device.name, "1-empty-keys")?
+    page.resize(device.width, device.height, device.scale, device.scale.to_f32(), device.insets, device.kind)
     for i in 0..roms.len() {
         page.give(roms[i].name, roms[i].data)
         page.step(0.0)

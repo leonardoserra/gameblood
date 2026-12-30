@@ -161,3 +161,70 @@ test "the menu key opens the menu" {
     p.tap(p.app.layout().menu)
     assert p.app.view == .Menu
 }
+
+test "the first touch ends the use of a gamepad in every view" {
+    for view in 0..3u64 {
+        let p = phone_with(counting_rom(1, false))
+        p.app.gamepad(1 << 16, 0.0, 0.0)
+        p.app.gamepad(0, 0.0, 0.0)
+        assert p.app.view == .Menu && p.app.keys.pad_in_use
+        if view == 0 {
+            // The touch also does what it hits.
+            p.tap(p.app.row(0))
+        } else {
+            for _ in 0..2 {
+                p.app.gamepad(1 << 12, 0.0, 0.0)
+                p.app.gamepad(0, 0.0, 0.0)
+                if p.app.rows()[p.app.selected].label == "Library" { break }
+            }
+            p.app.gamepad(1, 0.0, 0.0)
+            p.app.gamepad(0, 0.0, 0.0)
+            p.run(20)
+            if view == 1 {
+                p.tap(p.app.card(0))
+            } else {
+                p.app.gamepad(1 << 8, 0.0, 0.0)
+                p.app.gamepad(0, 0.0, 0.0)
+                assert p.app.view == .Sheet && p.app.keys.pad_in_use
+                p.tap(p.app.row(3))
+                assert p.app.view == .Library
+                p.tap(p.app.card(0))
+            }
+        }
+        p.run(20)
+        assert p.app.view == .Game && !p.app.keys.pad_in_use && p.app.layout().a.w > 0.0
+    }
+}
+
+test "the second tap of a double tap on a card does not reach the game" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    let at = p.app.layout()
+    let (x, y) = middle(at.a)
+    p.tap(p.app.card(0))
+    assert p.app.motion is .Some(_)
+    p.finger(2, 0, x, y)
+    p.run(20)
+    assert p.app.motion is .None && felt(mut p) == 0
+    p.finger(2, 1, x + 1.0, y)
+    assert felt(mut p) == 0
+    p.finger(2, 2, x, y)
+    p.finger(2, 0, x, y)
+    assert felt(mut p) == A
+}
+
+test "everywhere between A and B a thumb presses both" {
+    for (width, height) in [(390.0f32, 844.0f32), (320.0, 480.0), (844.0, 390.0), (1024.0, 768.0)] {
+        let s = Screen { width, height, scale: 1.0, ratio: 1.0, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: false, in_safari: false }
+        let at = layout(s, lcd_size(.Color), false)
+        let (ax, ay) = middle(at.a)
+        let (bx, by) = middle(at.b)
+        let edge = at.a.w / 2.0 / std.f32.hypot(ax - bx, ay - by)
+        for i in 0..=20u64 {
+            let t = std.f32.lerp(edge, 1.0 - edge, i.to_f32() / 20.0)
+            assert buttons_at(at, std.f32.lerp(bx, ax, t), std.f32.lerp(by, ay, t)).0 == A | B
+        }
+        assert buttons_at(at, ax, ay).0 == A && buttons_at(at, bx, by).0 == B
+    }
+}

@@ -32,7 +32,7 @@ priv fn keypad_rom(tag: u8) -> Vec<u8> {
 /// A phone in portrait whose library is empty.
 priv fn phone() -> FakePage {
     let p = FakePage.new()
-    p.resize(390, 844, 1, [59.0, 0.0, 34.0, 0.0], 0)
+    p.resize(390, 844, 1, 1.0, [59.0, 0.0, 34.0, 0.0], 0)
     p
 }
 

@@ -1,0 +1,73 @@
+namespace app
+
+/// One thing that a person, the page or the store does. Most of them hit something.
+priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
+    // A game that loads mostly gets there.
+    if p.pending.len() != 0 && r.below(4) < (if p.app.waiting == .Nothing { 1 } else { 3 }) {
+        p.deliver()
+        p.step([16.0f64, 200.0][r.below(2)])
+        return
+    }
+    let codes = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyC", "Enter", "Escape", "Delete", "Delete"]
+    match r.below(16) {
+        0 | 1 | 2 | 3 => {
+            let rect = match p.app.view {
+                .Library => if r.below(4) == 0 { p.app.add_place() } else { p.app.card(r.below(p.app.index.games.len() + 1)) }
+                .Game => {
+                    let at = p.app.layout()
+                    [at.cross, at.a, at.b, at.start, at.menu][r.below(5)]
+                }
+                _ => p.app.row(r.below(p.app.rows().len()))
+            }
+            let id = r.below(2).to_u32()
+            p.finger(id, 0, rect.x + rect.w * r.unit_f32(), rect.y + rect.h * r.unit_f32())
+            if r.below(3) == 0 { p.finger(id, 1, rect.x, rect.y + 60.0) }
+            if r.below(4) != 0 { p.finger(id, 2, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) }
+        }
+        4 | 5 | 6 | 7 => {
+            let code = codes[r.below(9)]
+            p.app.key(code, true)
+            p.app.key(code, false)
+        }
+        8 => {
+            p.app.gamepad(1 << r.below(17).to_u32(), 0.0, 0.0)
+            p.app.gamepad(0, 0.0, 0.0)
+        }
+        9 => p.app.wheel(r.range_f32(-300.0, 300.0))
+        10 => {
+            let (width, height) = [(320u32, 480u32), (480, 320), (300, 500), (320, 480)][r.below(4)]
+            p.resize(width, height, 1, [1.0f32, 1.3125, 1.5, 1.75][r.below(4)], [0.0, 0.0, 0.0, 0.0], r.below(3).to_u32())
+        }
+        11 => {
+            p.give("G$tag.gb", counting_rom(tag, tag % 2 == 0))
+            if r.below(2) == 0 { p.give("H$tag.gb", counting_rom(tag + 100, false)) }
+            if r.below(4) == 0 { p.give("G$tag.sav", Vec.filled<u8>(0x2000, tag)) }
+        }
+        12 => {
+            // The covers come once more, perhaps behind a question.
+            p.reload()
+            p.deliver()
+            if r.below(2) == 0 { p.app.key("Delete", true) }
+        }
+        _ => p.step([16.0f64, 40.0, 200.0, 470.0][r.below(4)])
+    }
+    p.step(16.0)
+}
+
+test "whatever happens, drawing only what changed leaves nothing old on the screen" {
+    for seed in 0..12u64 {
+        let r = std.rand.seeded(seed)
+        let p = FakePage.new()
+        p.resize(320, 480, 1, 1.3125, [0.0, 0.0, 0.0, 0.0], 0)
+        p.late = true
+        p.deliver()
+        for step in 0..80u64 {
+            anything(mut p, mut r, step.to_u8())
+            let parts = p.pixels.clone()
+            p.app.mark_all()
+            while p.app.draw(mut p.pixels) != 0 {}
+            let same = parts == p.pixels
+            assert "seed $seed step $step $same" == "seed $seed step $step true"
+        }
+    }
+}

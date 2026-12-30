@@ -216,6 +216,8 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
             app.added += 1
             app.fresh.push(id)
             app.store_index()
+            // Every card has moved.
+            app.mark_all()
         }
     }
 }

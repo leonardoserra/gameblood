@@ -55,10 +55,7 @@ priv fn App.draw_lcd(app: App, canvas: Canvas, mut pixels: [u8]) {
 priv fn App.draw_library(app: App, canvas: Canvas, mut pixels: [u8]) {
     if !app.ready { return }
     let count = app.index.games.len()
-    if count == 0 {
-        app.draw_empty(canvas, mut pixels)
-        return
-    }
+    if count == 0 { app.draw_empty(canvas, mut pixels) }
     let bottom = canvas.clip.bottom.to_f32() / canvas.scale
     let top = canvas.clip.top.to_f32() / canvas.scale
     for i in 0..count {
@@ -67,8 +64,8 @@ priv fn App.draw_library(app: App, canvas: Canvas, mut pixels: [u8]) {
         if card.y + card.h + TITLE < top { continue }
         app.draw_card(canvas, mut pixels, i, card)
     }
-    let add = add_button(app.screen)
-    if app.outline && app.selected == count { draw_outline(canvas, mut pixels, add, 28.0, accent(.Color)) }
+    let add = app.add_place()
+    if app.outline && app.selected == count { draw_outline(canvas, mut pixels, add, add.w / 2.0, accent(.Color)) }
     draw_plus(canvas, mut pixels, add)
 }
 
@@ -77,8 +74,11 @@ priv fn App.draw_card(app: App, canvas: Canvas, mut pixels: [u8], i: u64, card: 
     let tint = accent(game.system)
     let area = area_of(card, canvas.scale)
     let size = lcd_size(game.system)
+    // It is on its way between the shelf and the LCD.
+    let away = app.motion is .Some(_) && game.id == app.id
     let known = app.covers.find_index { cover => cover.id == game.id }
-    if known is .Some(c) && app.covers[c].pixels.len() == size.width * size.height {
+    if away {
+    } else if known is .Some(c) && app.covers[c].pixels.len() == size.width * size.height {
         canvas.picture(mut pixels, area, app.covers[c].pixels, size, crop(size, card))
         canvas.cut_corners(mut pixels, area, 10.0)
     } else {
@@ -116,7 +116,6 @@ priv fn draw_plus(canvas: Canvas, mut pixels: [u8], round: Rect) {
 priv fn App.draw_empty(app: App, canvas: Canvas, mut pixels: [u8]) {
     let safe = app.screen.safe()
     let middle = safe.y + safe.h / 2.0
-    draw_plus(canvas, mut pixels, Rect { x: safe.x + safe.w / 2.0 - 44.0, y: middle - 88.0, w: 88.0, h: 88.0 })
     canvas.line(mut pixels, Rect { y: middle + 24.0, h: 24.0, ..safe }, "Add a game", 2.0, TEXT, .Center)
     canvas.line(mut pixels, Rect { y: middle + 56.0, h: 20.0, ..safe }, "GB  GBC  GBA  ZIP", 1.6, DIM, .Center)
     if !app.screen.in_safari { return }
@@ -163,7 +162,7 @@ priv fn App.draw_controls(app: App, canvas: Canvas, mut pixels: [u8]) {
         canvas.round(mut pixels, area_of(rect, canvas.scale), rect.h / 2.0, if on { tint } else { FILL })
         canvas.line(mut pixels, rect, control.label, control.size, if on { BLACK } else { DIM }, .Center)
         if hints {
-            canvas.line(mut pixels, Rect { x: rect.x - 10.0, y: rect.y + rect.h + 4.0, w: rect.w + 20.0, h: 16.0 }, control.hint, 2.0, HINT, .Center)
+            canvas.line(mut pixels, hint_place(rect), control.hint, 2.0, HINT, .Center)
         }
     }
     for i in 0..3u64 {

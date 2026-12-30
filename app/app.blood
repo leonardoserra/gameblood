@@ -115,7 +115,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         visible: true
         now: 0.0
         wall_offset: 0.0
-        wall_ms: .Some(unix_ms)
+        wall_ms: if unix_ms.is_finite() { .Some(unix_ms) } else { .None }
         zone: zone.to_i64()
         ready: false
         index: Index.empty()
@@ -164,7 +164,10 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
     app
 }
 
-priv fn sane(x: f32, low: f32, high: f32) -> f32 { if x.is_nan() { low } else { std.f32.clamp(x, low, high) } }
+/// Infinity from the page would never leave a sum again.
+fn finite(x: f32) -> f32 { if x.is_finite() { x } else { 0.0 } }
+
+priv fn sane(x: f32, low: f32, high: f32) -> f32 { std.f32.clamp(finite(x), low, high) }
 
 /// `columns` and `rows` are the pixels of the buffer, `scale` of them make a css px. The insets of the safe area in
 /// css px: top, right, bottom, left. `kind`: 0 touch device, 1 desktop, 2 iPhone or iPad in a browser tab.
@@ -193,7 +196,7 @@ pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32,
 
 /// The page comes into sight or is hidden. Hidden pages may be closed without a word.
 pub fn App.show(mut app: App, visible: bool, unix_ms: f64) {
-    app.wall_ms = .Some(unix_ms)
+    if unix_ms.is_finite() { app.wall_ms = .Some(unix_ms) }
     app.visible = visible
     app.keys.release()
     app.press = Press.none()
@@ -212,7 +215,7 @@ fn App.wall(app: App) -> Now {
 /// frame of the display, n = in n ms.
 pub fn App.tick(mut app: App, now: f64, queued: u32, sample_rate: u32) -> u32 {
     let passed: f64 = 0.0
-    if now > app.now {
+    if now > app.now && now.is_finite() {
         passed = now - app.now
         app.now = now
     }

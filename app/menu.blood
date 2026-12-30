@@ -90,7 +90,6 @@ fn App.row(app: App, i: u64) -> Rect {
 
 fn App.go_in_list(mut app: App, to: Move) {
     let count = app.rows().len()
-    app.mark_selected()
     match to {
         .Up => app.selected = (app.selected + count - 1) % count
         .Down => app.selected = (app.selected + 1) % count

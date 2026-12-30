@@ -57,8 +57,8 @@ enum Move {
 priv const CHORD: f64 = 600.0
 /// The touch zone, as a multiple of what is drawn.
 priv const ZONE: f32 = 1.35
-/// So near both A and B a thumb presses both. Their zones alone just touch each other.
-priv const ZONE_BOTH: f32 = 1.6
+/// So near both A and B a thumb presses both: everywhere between them.
+priv const ZONE_BOTH: f32 = 1.8
 
 fn Keys.none() -> Keys {
     Keys {
@@ -189,13 +189,23 @@ priv fn cross_keys(cross: Rect, x: f32, y: f32) -> u32 {
 
 /// `phase`: 0 down, 1 move, 2 up, 3 cancelled, 4 right click. `across` and `down` in pixels of the buffer.
 pub fn App.pointer(mut app: App, id: u32, phase: u32, touch: bool, across: f32, down: f32) {
-    if across.is_nan() || down.is_nan() || !app.visible { return }
+    if !across.is_finite() || !down.is_finite() || !app.visible { return }
     let x = across / app.screen.scale
     let y = down / app.screen.scale
-    if app.view == .Game {
-        app.thumb(id, phase, touch, x, y)
-    } else {
+    let game = app.view == .Game
+    let bare = app.keys.pad_in_use
+    if !game {
         app.touch_list(id, phase, x, y)
+    } else if !bare {
+        app.thumb(id, phase, touch, x, y)
+    } else if phase == 0 && app.undo_zone().contains(x, y) {
+        app.take_back()
+    }
+    // In the game the first touch brings the controls back and nothing else. A list may move then, so there the finger
+    // lifts first.
+    if bare && (if game { phase == 0 } else { phase >= 2 }) {
+        app.keys.pad_in_use = false
+        app.mark_all()
     }
     app.settle()
 }
@@ -209,12 +219,8 @@ priv fn App.thumb(mut app: App, id: u32, phase: u32, touch: bool, x: f32, y: f32
             return
         }
         if place is .Some(i) { app.keys.pointers.swap_remove(i) catch { NotFound {} => return } }
-        if app.keys.pad_in_use {
-            // This touch only brings the controls back.
-            app.keys.pad_in_use = false
-            app.mark_all()
-            return
-        }
+        // The second tap of a double tap on the card.
+        if app.motion is .Some(_) { return }
         let at = app.layout()
         let (keys, near) = buttons_at(at, x, y)
         let menu = reach(at.menu, x, y)
@@ -308,10 +314,12 @@ pub fn App.gamepad(mut app: App, held: u32, x: f32, y: f32) {
     if !app.visible { return }
     // The stick counts as the cross.
     let buttons = held
-    if x < -0.5 { buttons |= 1 << 14 }
-    if x > 0.5 { buttons |= 1 << 15 }
-    if y < -0.5 { buttons |= 1 << 12 }
-    if y > 0.5 { buttons |= 1 << 13 }
+    let across = finite(x)
+    let down = finite(y)
+    if across < -0.5 { buttons |= 1 << 14 }
+    if across > 0.5 { buttons |= 1 << 15 }
+    if down < -0.5 { buttons |= 1 << 12 }
+    if down > 0.5 { buttons |= 1 << 13 }
     let pressed = buttons & ~app.keys.pad_buttons
     if buttons == app.keys.pad_buttons { return }
     app.keys.pad_buttons = buttons

@@ -35,6 +35,17 @@ test "nothing overlaps or leaves the safe area on any size of screen" {
                                 assert inside(parts[i], s.safe())
                                 for j in i + 1..9 { assert !overlap(parts[i], parts[j]) }
                             }
+                            if keys {
+                                // The names of the keys, as wide as their letters.
+                                for (i, text) in [(2u64, "C"), (3, "X"), (4, "S"), (5, "D"), (6, "Bksp"), (7, "Enter"), (8, "Esc")] {
+                                    if parts[i].w == 0.0 { continue }
+                                    let place = hint_place(parts[i])
+                                    let w = 2.0 * text_width(text).to_f32()
+                                    let name = Rect { x: place.x + (place.w - w) / 2.0, w, ..place }
+                                    assert inside(name, s.safe())
+                                    for part in parts { assert !overlap(name, part) }
+                                }
+                            }
                             app.screen = s
                             app.system = system
                             app.note = "Restarted"
@@ -185,6 +196,62 @@ test "pictures are scaled inside their area and any numbers from the page are su
     assert p.app.tick(-5.0, 0xffff_ffff, 0xffff_ffff) <= 1
 }
 
+test "endless numbers from the page do not stay" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    for bad in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY] {
+        p.finger(1, 0, 100.0, 300.0)
+        for y in [bad, 280.0, -bad, 200.0] {
+            p.finger(1, 1, 100.0, y)
+            p.step(16.0)
+        }
+        p.finger(1, 2, 100.0, 200.0)
+        p.app.wheel(bad)
+        p.run(200)
+        assert p.app.scroll.is_finite() && p.app.fling == 0.0 && p.wait == 0
+        p.app.gamepad(0, bad, bad)
+        assert p.app.keys.pad_buttons == 0
+    }
+    p.app.show(true, std.f64.INFINITY)
+    let _ = p.app.tick(std.f64.INFINITY, 0, 0)
+    p.step(16.0)
+    assert p.app.now == p.now && p.app.wall().utc < 2_000_000_000
+}
+
+test "the plus of an empty library shows where the keys are" {
+    let p = phone()
+    let before = p.pixels.clone()
+    p.type_key("ArrowDown")
+    let parts = p.pixels.clone()
+    assert parts != before
+    // The ring above the large plus in the middle.
+    assert std.bytes.load_u32_le(parts, (((59 + 810) / 2 - 88 - 3) * 390 + 195) * 4) != BLACK
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
+    p.type_key("Enter")
+    assert p.picks == 1
+}
+
+test "a message of three lines leaves nothing behind" {
+    let p = phone_with(counting_rom(1, false))
+    p.resize(320, 480, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    pick(mut p, "Library")
+    p.run(30)
+    let before = p.pixels.clone()
+    p.app.say(GONE)
+    p.step(16.0)
+    assert p.app.note_box().lines.len() >= 3 && p.pixels != before
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
+    p.step(5000.0)
+    p.step(5000.0)
+    assert p.app.note == "" && p.pixels == before
+}
+
 test "every message fits on the LCD of every console" {
     let app = App.new(START_MS, 0)
     app.view = .Game
@@ -197,4 +264,22 @@ test "every message fits on the LCD of every console" {
             assert note.lines.len() <= 3 && inside(note.box, Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() })
         }
     }
+}
+
+test "a game that loads slowly leaves no edge of its last frame around the LCD" {
+    let p = phone_with(counting_rom(1, false))
+    p.resize(320, 480, 1, 1.3125, [0.0, 0.0, 0.0, 0.0], 0)
+    pick(mut p, "Library")
+    p.run(30)
+    p.late = true
+    p.tap(p.app.card(0))
+    p.run(30)
+    let waiting = p.pixels.clone()
+    while p.pending.len() != 0 { p.deliver() }
+    p.run(3)
+    assert p.app.started && p.pixels != waiting
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
 }

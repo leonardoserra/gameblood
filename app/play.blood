@@ -173,6 +173,8 @@ fn App.play(mut app: App, queued: u32, sample_rate: u32) {
 
 /// Keeps the frame if it differs from the last one.
 priv fn App.look(mut app: App) {
+    // The last frame lies in the buffer of the interface until now, and its edge would stick out under the LCD.
+    if !app.started { app.mark(app.layout().lcd) }
     if app.started && app.machine[0].frame().eq(app.picture) { return }
     let size = app.machine[0].frame().len()
     if app.picture.len() != size { app.picture = Vec.filled<u16>(size, 0) }

@@ -86,7 +86,8 @@ fn layout(s: Screen, size: Size, bare: bool) -> Layout {
             panel: NOWHERE
         }
     }
-    let least = LEAST_HEIGHT + (if shoulders { SHOULDER + GAP } else { 0.0 })
+    let hint = s.hint()
+    let least = LEAST_HEIGHT + 2.0 * hint + (if shoulders { SHOULDER + GAP + hint } else { 0.0 })
     let floor = s.floor()
     let above = Rect { h: std.f32.max(floor - safe.y - least, 1.0), ..safe }
     let beside = Rect { x: safe.x + LEAST_PANEL, w: std.f32.max(safe.w - 2.0 * LEAST_PANEL, 1.0), ..safe }
@@ -95,6 +96,11 @@ fn layout(s: Screen, size: Size, bare: bool) -> Layout {
     if portrait { stacked(s, lcd_in(s, size, above, true), shoulders) } else { side_by_side(s, lcd_in(s, size, beside, false), shoulders) }
 }
 
+/// The room that the name of a key needs under its control.
+priv fn Screen.hint(s: Screen) -> f32 { if s.keys { 22.0 } else { 0.0 } }
+
+fn hint_place(control: Rect) -> Rect { Rect { x: control.x - 10.0, y: control.y + control.h + 4.0, w: control.w + 20.0, h: 16.0 } }
+
 /// Portrait: the controls under the LCD.
 priv fn stacked(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
     let safe = s.safe()
@@ -102,11 +108,12 @@ priv fn stacked(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
     let under = lcd.y + lcd.h
     let floor = s.floor()
     let side = if s.width < 350.0 { GAP } else { 16.0 }
-    let tight = floor - under < 260.0
-    let row = floor - PILL / 2.0 - (if tight { 0.0 } else { 16.0 })
+    let hint = s.hint()
+    let tight = floor - under < 260.0 + 3.0 * hint
+    let row = floor - PILL / 2.0 - std.f32.max(hint, if tight { 0.0 } else { 16.0 })
     let shoulder = under + (if tight { GAP } else { 16.0 })
-    let top = if shoulders { shoulder + SHOULDER } else { under } + GAP
-    let bottom = row - PILL / 2.0 - GAP
+    let top = if shoulders { shoulder + SHOULDER + hint } else { under } + GAP
+    let bottom = row - PILL / 2.0 - GAP - hint
     let k = std.f32.clamp(std.f32.min((safe.w - 2.0 * side - 24.0) / 310.0, (bottom - top) / 150.0), 0.8, 1.0)
     let cross = 150.0 * k
     let button = std.f32.max(74.0 * k, 60.0)
@@ -114,6 +121,7 @@ priv fn stacked(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
     let y = std.f32.clamp(under + (floor - under) * (if shoulders { 0.47 } else { 0.42 }), top + half, std.f32.max(bottom - half, top + half))
     let a = right - side - 4.0 * k - button / 2.0
     let middle = safe.x + safe.w / 2.0
+    let pill = if s.keys { 88.0 } else { 72.0 }
     Layout {
         lcd
         cross: round_at(safe.x + side + 6.0 * k + half, y, cross, cross)
@@ -121,8 +129,8 @@ priv fn stacked(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
         b: round_at(a - 86.0 * k, y + 28.0 * k, button, button)
         l: if shoulders { Rect { x: safe.x + side, y: shoulder, w: 104.0, h: SHOULDER } } else { NOWHERE }
         r: if shoulders { Rect { x: right - side - 104.0, y: shoulder, w: 104.0, h: SHOULDER } } else { NOWHERE }
-        select: round_at(middle - 76.0, row, 72.0, PILL)
-        start: round_at(middle + 76.0, row, 72.0, PILL)
+        select: round_at(middle - 40.0 - pill / 2.0, row, pill, PILL)
+        start: round_at(middle + 40.0 + pill / 2.0, row, pill, PILL)
         menu: round_at(middle, row, 40.0, PILL)
         panel: Rect { x: safe.x, y: under, w: safe.w, h: floor - under }
     }
@@ -138,8 +146,7 @@ priv fn side_by_side(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
     let right_middle = right - wide / 2.0
     let cross = std.f32.clamp(wide - 12.0, 120.0, 150.0)
     let button = std.f32.clamp((wide - 6.0) / 2.1, 60.0, 74.0)
-    // The hints need room under the controls.
-    let hint = if s.keys { 22.0 } else { 0.0 }
+    let hint = s.hint()
     let row = floor - PILL / 2.0 - hint
     let shoulder = safe.y + (if s.height < 500.0 { GAP } else { 16.0 })
     let top = if shoulders { shoulder + SHOULDER } else { safe.y } + GAP + hint

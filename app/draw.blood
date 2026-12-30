@@ -270,6 +270,10 @@ fn Canvas.picture(canvas: Canvas, mut pixels: [u8], area: Area, picture: [u16], 
     // From sums of 5 bits x 256 x 256 to 8 bits: 255 / 31 x 256.
     let gain = 2106 * canvas.light >> 8
     let bytes = (seen.right - seen.left).to_u64() * 4
+    let start = from_x + (seen.left - area.left).to_u64() * step_x
+    let columns = Vec.from_fn((seen.right - seen.left).to_u64()) { i => share(start + i * step_x, step_x, size.width) }
+    // The rows that one row of pixels covers, added up: red, green and blue in 21 bits each.
+    let line = Vec.filled<u64>(size.width, 0)
     let before = Share { first: 0, last: 1, begin: 0, middle: 0 }
     for y in seen.top..seen.bottom {
         let rows = share(from_y + (y - area.top).to_u64() * step_y, step_y, size.height)
@@ -279,26 +283,22 @@ fn Canvas.picture(canvas: Canvas, mut pixels: [u8], area: Area, picture: [u16], 
             continue
         }
         before = rows
-        let from = from_x + (seen.left - area.left).to_u64() * step_x
-        while at < canvas.offset(seen.left, y) + bytes {
-            let columns = share(from, step_x, size.width)
-            let red: u32 = 0
-            let green: u32 = 0
-            let blue: u32 = 0
+        for i in columns[0].first..=columns[columns.len() - 1].last {
+            let sum: u64 = 0
             for j in rows.first..=rows.last {
-                let weight = rows.weight(j)
-                for i in columns.first..=columns.last {
-                    let part = weight * columns.weight(i)
-                    let x = picture[j * size.width + i].to_u32()
-                    red += (x & 0x1f) * part
-                    green += ((x >> 5) & 0x1f) * part
-                    blue += ((x >> 10) & 0x1f) * part
-                }
+                let x = picture[j * size.width + i].to_u64()
+                sum += (x & 0x1f | (x & 0x3e0) << 16 | (x & 0x7c00) << 32) * rows.weight(j).to_u64()
             }
-            let rgb = ((red >> 8) * gain >> 16) | ((green >> 8) * gain >> 8 & 0xff00) | ((blue >> 8) * gain & 0xff_0000)
-            std.bytes.store_u32_le_slice(mut pixels, at, BLACK | rgb)
+            line[i] = sum
+        }
+        for column in columns {
+            let sum: u64 = 0
+            for i in column.first..=column.last { sum += line[i] * column.weight(i).to_u64() }
+            let red = (sum >> 8).to_u32() & 0x1fff
+            let green = (sum >> 29).to_u32() & 0x1fff
+            let blue = (sum >> 50).to_u32()
+            std.bytes.store_u32_le_slice(mut pixels, at, BLACK | (red * gain >> 16) | (green * gain >> 8 & 0xff00) | (blue * gain & 0xff_0000))
             at += 4
-            from += step_x
         }
     }
 }

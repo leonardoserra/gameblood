@@ -24,6 +24,9 @@ pub struct FakePage {
     sound: Vec<u8>
     /// The device has no room left.
     pub full: bool
+    /// Values are on their way until `deliver`.
+    pub late: bool
+    pub pending: Vec<str>
     /// Frames of the LCD so far.
     pub frames: u32
 }
@@ -33,16 +36,16 @@ pub const START_MS: f64 = 1_800_000_000_000.0
 pub fn FakePage.new() -> FakePage {
     FakePage {
         app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
-        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, frames: 0
+        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, pending: [], frames: 0
     }
 }
 
-/// Sizes and insets in css px.
-pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, insets: [f32; 4], kind: u32) {
+/// Sizes and insets in css px. `ratio`: pixels of the device per css px, where the buffer has `scale`.
+pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, ratio: f32, insets: [f32; 4], kind: u32) {
     p.width = (width * scale).to_u64()
     p.height = (height * scale).to_u64()
     p.pixels = Vec.filled<u8>(p.width * p.height * 4, 0)
-    p.app.resize(width * scale, height * scale, scale.to_f32(), scale.to_f32(), insets, kind)
+    p.app.resize(width * scale, height * scale, scale.to_f32(), ratio, insets, kind)
     p.step(0.0)
 }
 
@@ -50,6 +53,7 @@ pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, ins
 pub fn FakePage.reload(mut p: FakePage) {
     p.app = App.new(START_MS + p.now, 60)
     p.playing = false
+    p.pending.clear()
     let screen = [p.width.to_u32(), p.height.to_u32()]
     p.app.resize(screen[0], screen[1], 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
     p.step(0.0)
@@ -81,6 +85,10 @@ pub fn FakePage.refresh(mut p: FakePage) {
     p.heard += p.app.audio(mut p.sound)
     let answers = p.obey()
     if answers.len() == 0 { return }
+    if p.late {
+        for name in answers { p.pending.push(name.clone()) }
+        return
+    }
     for name in answers { p.answer(name) }
     p.wait = p.app.tick(p.now, 2400, 48000)
     p.refresh()
@@ -125,6 +133,12 @@ priv fn FakePage.fetch(p: FakePage, total: u32) -> Vec<u8> {
     let at: u64 = 0
     while at < value.len() { at += p.app.data(at.to_u32(), mut value[at..]).to_u64() }
     value
+}
+
+/// The first value that is on its way arrives.
+pub fn FakePage.deliver(mut p: FakePage) {
+    let name = p.pending.remove(0) catch { NotFound {} => return }
+    p.answer(name)
 }
 
 /// Gives a stored value to the app.

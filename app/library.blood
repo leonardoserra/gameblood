@@ -51,6 +51,13 @@ fn App.card(app: App, i: u64) -> Rect {
     Rect { y: cover.y - app.scroll, ..cover }
 }
 
+/// The round button, large in the middle while there is no game.
+fn App.add_place(app: App) -> Rect {
+    if app.index.games.len() != 0 { return add_button(app.screen) }
+    let safe = app.screen.safe()
+    Rect { x: safe.x + safe.w / 2.0 - 44.0, y: safe.y + safe.h / 2.0 - 88.0, w: 88.0, h: 88.0 }
+}
+
 fn App.scroll_to(mut app: App, to: f32) {
     let y = std.f32.clamp(to, 0.0, app.shelf().end(app.screen, app.index.games.len()))
     if y == app.scroll { return }
@@ -59,7 +66,7 @@ fn App.scroll_to(mut app: App, to: f32) {
 }
 
 pub fn App.wheel(mut app: App, delta: f32) {
-    if app.view != .Library || delta.is_nan() { return }
+    if app.view != .Library || !delta.is_finite() { return }
     app.fling = 0.0
     app.scroll_to(app.scroll + delta)
     app.settle()
@@ -156,7 +163,7 @@ fn App.go(mut app: App, to: Move) {
         app.go_in_list(to)
         return
     }
-    if !app.ready { return }
+    if !app.ready || to == .Back { return }
     let count = app.index.games.len()
     // The outline shows where one is before it moves.
     let hidden = !app.outline
@@ -166,7 +173,7 @@ fn App.go(mut app: App, to: Move) {
     match to {
         .Enter => if app.selected == count { app.ask(.Pick, "") } else { app.open(app.selected) }
         .More => if app.selected < count { app.show_sheet(app.index.games[app.selected].id, false) }
-        .Back => return
+        .Back => {}
         .Up | .Down | .Left | .Right => if !hidden { app.selected = app.neighbour(to) }
     }
     if app.view == .Library && app.selected < count {
@@ -213,12 +220,15 @@ priv fn gap(a: f32, a_size: f32, b: f32, b_size: f32) -> f32 { std.f32.max(std.f
 
 fn App.mark_selected(mut app: App) {
     if !app.outline { return }
-    let rect = if app.view != .Library {
-        app.row(app.selected)
-    } else if app.selected < app.index.games.len() {
+    if app.view != .Library {
+        // Behind a question a card has an outline too.
+        app.mark_all()
+        return
+    }
+    let rect = if app.selected < app.index.games.len() {
         app.card(app.selected)
     } else {
-        add_button(app.screen)
+        app.add_place()
     }
     app.mark(rect.grown(6.0))
 }
@@ -253,7 +263,7 @@ fn App.take_cover(mut app: App, name: str, data: [u8]) {
         if data.len() == size.width * size.height * 2 {
             app.covers[i].pixels = Vec.from_fn(data.len() / 2) { at => std.bytes.load_u16_le(data, at * 2) & 0x7fff }
         }
-        if app.view == .Library { app.mark(app.card(place)) }
+        if app.view == .Library || app.view == .Sheet { app.mark(app.card(place)) }
         return
     }
 }
