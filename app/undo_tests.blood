@@ -8,7 +8,7 @@ priv fn tap_undo(mut p: FakePage) {
 /// Whether the LCD of the page shows the frame of the game and nothing else.
 priv fn lcd_clean(p: FakePage) -> bool {
     let frame = Vec.filled<u8>(240 * 160 * 4, 0)
-    p.app.machine[0].write_rgba(mut frame)
+    write_colours(p.app.picture, mut frame)
     let size = p.app.picture.len() * 4
     frame[..size].eq(p.lcd[..size])
 }
@@ -74,6 +74,10 @@ test "undo of Load takes back what the game has stored since" {
     let other = counted(p)
     p.run(70)
     assert other != count && p.stored.get_view(key("sav", id)) is .Some(now) && now[0] == other
+    // Once more: what counts is the first value that was replaced.
+    hold_a(mut p, 2)
+    p.run(70)
+    assert p.stored.get_view(key("sav", id)) is .Some(third) && third[0] != other && third[0] != count
     tap_undo(mut p)
     assert counted(p) == count
     assert p.stored.get_view(key("sav", id)) is .Some(back) && back[0] == count
@@ -158,4 +162,70 @@ test "undo of Load forgets a save that did not exist at that moment" {
     assert p.stored.contains(key("sav", id)) && counted(p) != fresh
     tap_undo(mut p)
     assert !p.stored.contains(key("sav", id)) && p.app.saved.len() == 0 && counted(p) == fresh
+}
+
+/// Takes a row of the open menu as a gamepad does.
+priv fn pad_pick(mut p: FakePage, label: str) {
+    for button in [16u32, 13, 13, 13, 13, 13, 13] {
+        if p.app.view == .Menu && p.app.rows()[p.app.selected].label == label { break }
+        p.app.gamepad(1 << button, 0.0, 0.0)
+        p.app.gamepad(0, 0.0, 0.0)
+    }
+    p.app.gamepad(1, 0.0, 0.0)
+    p.app.gamepad(0, 0.0, 0.0)
+    p.step(1.0)
+}
+
+test "a tap on Undo works while a gamepad is in use" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 3)
+    pick(mut p, "Save")
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pad_pick(mut p, "Load")
+    assert p.app.note == "Loaded" && p.app.keys.pad_in_use && counted(p) != count
+    tap_undo(mut p)
+    assert counted(p) == count && p.app.note == "" && !p.app.keys.pad_in_use
+}
+
+/// Every tick from now on has to show the picture of the game, which stands still.
+priv fn stays_whole(mut p: FakePage, ms: f64, ticks: u64) {
+    for _ in 0..ticks {
+        p.step(ms)
+        p.app.say("")
+        let _ = p.app.lcd(mut p.lcd)
+        assert lcd_clean(p)
+    }
+}
+
+test "the LCD shows a still game after Load, Restart and Undo on fast displays" {
+    for (ms, label) in [(8.3f64, "Load"), (6.9, "Load"), (8.3, "Restart"), (6.9, "Restart")] {
+        for ticks in 40..44u64 {
+            let p = phone_with(counting_rom(1, true))
+            pick(mut p, "Save")
+            p.run(30)
+            let still = p.app.picture.clone()
+            // Not the white that a machine shows before its first frame.
+            assert still[0] != 0x7fff
+            pick(mut p, label)
+            stays_whole(mut p, ms, ticks)
+            pick(mut p, label)
+            for _ in 0..ticks { p.step(ms) }
+            let zone = p.app.undo_zone()
+            p.finger(1, 0, zone.x + 9.0, zone.y + 9.0)
+            stays_whole(mut p, ms, 10)
+            assert p.app.picture == still
+        }
+    }
+}
+
+test "a message that came in the menu lies on the LCD of a still game" {
+    let p = phone_with(counting_rom(1, false))
+    p.run(30)
+    p.type_key("Escape")
+    p.app.receive(3, "index", 0)
+    p.step(1.0)
+    p.type_key("Escape")
+    p.run(3)
+    assert p.app.view == .Game && p.app.note != "" && !lcd_clean(p)
 }

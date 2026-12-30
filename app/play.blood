@@ -42,8 +42,6 @@ fn App.open(mut app: App, i: u64) {
     app.view = .Game
     app.say("")
     app.import_to = .None
-    app.saved_failed = false
-    app.slot_failed = false
     app.moved()
     app.fling = 0.0
     app.speed = 1
@@ -227,6 +225,8 @@ fn App.open_menu(mut app: App) {
 
 fn App.resume(mut app: App) {
     app.view = .Game
+    // A message may have come in the menu.
+    app.lcd_new = app.started
     app.keys.mute()
     app.mark_all()
 }

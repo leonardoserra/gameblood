@@ -228,3 +228,134 @@ test "everywhere between A and B a thumb presses both" {
         assert buttons_at(at, ax, ay).0 == A && buttons_at(at, bx, by).0 == B
     }
 }
+
+/// A library with one game that was there before, and a device without room.
+priv fn full_library() -> FakePage {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    p.reload()
+    p.full = true
+    p
+}
+
+test "a finger that rests on a card is forgotten when a game leaves the library" {
+    for held in 0..3u64 {
+        let p = full_library()
+        // The news of the failure comes later than the finger.
+        for tag in 2..4u8 {
+            let rom = counting_rom(tag, false)
+            p.app.receive(0, "New $tag.gb", rom.len().to_u32())
+            p.app.chunk(rom)
+            p.app.received()
+        }
+        let (x, y) = middle(p.app.card(held))
+        p.finger(1, 0, x, y)
+        p.step(10.0)
+        assert p.app.index.games.len() == 1 && !p.app.press.active
+        p.step(1000.0)
+        assert p.app.view == .Library
+        p.finger(1, 2, x, y)
+        p.step(1000.0)
+        assert p.app.view == .Library
+    }
+}
+
+test "a finger that rests on a card is forgotten when a game comes" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    let (x, y) = middle(p.app.card(0))
+    p.finger(1, 0, x, y)
+    p.give("Beta.gb", counting_rom(2, false))
+    p.give("Gamma.gb", counting_rom(3, false))
+    p.finger(1, 2, x, y)
+    p.step(1000.0)
+    assert p.app.view == .Library && p.app.index.games.len() == 3
+}
+
+test "the same new game picked twice leaves a full device" {
+    let p = full_library()
+    let rom = counting_rom(2, false)
+    for _ in 0..2 {
+        p.app.receive(0, "Beta.gb", rom.len().to_u32())
+        p.app.chunk(rom)
+        p.app.received()
+    }
+    p.step(1.0)
+    p.run(5)
+    assert p.app.index.games.len() == 1 && p.app.index.games[0].title == "Alpha"
+    assert p.app.view == .Library && p.app.note == "No room for this game"
+    // One that was there before stays, whatever becomes of its file.
+    p.give("Alpha (USA).gb", counting_rom(1, false))
+    p.step(1.0)
+    assert p.app.index.games.len() == 1
+}
+
+test "a new game that was deleted is stored when it comes again" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    pick(mut p, "Library")
+    p.run(30)
+    p.type_key("Delete")
+    pick(mut p, "Delete")
+    pick(mut p, "Tap again to delete")
+    assert p.app.index.games.len() == 0 && !p.stored.contains(key("rom", id))
+    p.give("Alpha.gb", counting_rom(1, false))
+    p.run(30)
+    assert p.stored.contains(key("rom", id)) && p.app.view == .Game
+}
+
+test "a new game and its save on a full device say one thing" {
+    let save = Vec.filled<u8>(8192, 7)
+    // The news of the failure comes after the save, before it, or between two saves.
+    for way in 0..3u64 {
+        let p = full_library()
+        let rom = counting_rom(2, false)
+        if way == 2 { p.give("Beta.sav", save) }
+        p.app.receive(0, "Beta.gb", rom.len().to_u32())
+        p.app.chunk(rom)
+        p.app.received()
+        if way == 1 { p.obey() }
+        p.app.receive(0, "Beta.sav", save.len().to_u32())
+        p.app.chunk(save)
+        p.app.received()
+        for _ in 0..5 {
+            p.step(1.0)
+            assert p.app.note == "No room for this game"
+        }
+        assert p.app.waiting == .Nothing && p.app.save.len() == 0 && p.app.saves.len() == 0 && p.app.view == .Library
+    }
+}
+
+test "a game that found no room is left while it opens" {
+    let p = full_library()
+    p.late = true
+    let rom = counting_rom(2, false)
+    p.app.receive(0, "Beta.gb", rom.len().to_u32())
+    p.app.chunk(rom)
+    p.app.received()
+    let _ = p.app.tick(p.now, 2400, 48000)
+    assert p.app.view == .Game
+    p.step(16.0)
+    assert p.app.view == .Library && p.app.note == "No room for this game" && p.app.index.games.len() == 1
+    p.run(30)
+    while p.pending.len() != 0 { p.deliver() }
+    p.run(5)
+    assert p.app.view == .Library && p.app.machine.len() == 0 && p.app.waiting == .Nothing
+}
+
+test "another game that is opened ends the choice of Import save" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    p.type_key("Delete")
+    pick(mut p, "Import save")
+    // Only a ROM is picked. It opens, and a save that comes later goes by its name.
+    p.give("Beta.gb", counting_rom(2, false))
+    p.run(30)
+    assert p.app.view == .Game && p.app.index.games[0].title == "Beta"
+    p.give("march.sav", Vec.filled<u8>(8192, 7))
+    p.step(1.0)
+    assert p.app.note == "No game with the name of this save" && p.app.waiting == .Nothing
+}

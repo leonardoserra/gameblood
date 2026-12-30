@@ -334,7 +334,8 @@ pub fn App.lcd(mut app: App, mut pixels: [u8]) -> u32 {
     let size = lcd_size(app.system)
     if !app.lcd_new || app.machine.len() == 0 || pixels.len() < size.width * size.height * 4 { return 0 }
     app.lcd_new = false
-    app.machine[0].write_rgba(mut pixels)
+    // Not from the machine: after a state was read it has no frame until it runs.
+    write_colours(app.picture, mut pixels)
     let all = Area { left: 0, top: 0, right: size.width.to_i32(), bottom: size.height.to_i32() }
     if app.view == .Game { app.draw_note(Canvas { width: all.right, clip: all, scale: 1.0, light: 256 }, mut pixels) }
     (size.width << 16 | size.height).to_u32()

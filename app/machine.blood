@@ -121,15 +121,7 @@ priv fn Machine.tint(mut m: Machine) {
 /// 15-bit colours, red in the low bits, in the order of the screen.
 pub fn Machine.frame(m: Machine) -> [u16] { if m.boy.len() != 0 { m.boy[0].frame[..] } else { m.advance[0].frame[..] } }
 
-@overflow(wrap)
-pub fn Machine.write_rgba(m: Machine, mut out: [u8]) {
-    let frame = m.frame()
-    for i in 0..frame.len() {
-        let wide = frame[i].to_u32()
-        let spread = ((wide & 0x1f) << 3) | ((wide & 0x3e0) << 6) | ((wide & 0x7c00) << 9)
-        std.bytes.store_u32_le_slice(mut out, i * 4, 0xff00_0000 | spread | ((spread >> 5) & 0x0007_0707))
-    }
-}
+pub fn Machine.write_rgba(m: Machine, mut out: [u8]) { write_colours(m.frame(), mut out) }
 
 /// A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512. Opposite directions cancel out:
 /// a real D-pad cannot press both, and some games break.

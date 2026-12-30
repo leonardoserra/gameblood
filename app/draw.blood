@@ -211,6 +211,16 @@ enum Align {
     Right
 }
 
+/// 15-bit colours as RGBA.
+@overflow(wrap)
+fn write_colours(colours: [u16], mut out: [u8]) {
+    for i in 0..colours.len() {
+        let wide = colours[i].to_u32()
+        let spread = ((wide & 0x1f) << 3) | ((wide & 0x3e0) << 6) | ((wide & 0x7c00) << 9)
+        std.bytes.store_u32_le_slice(mut out, i * 4, 0xff00_0000 | spread | ((spread >> 5) & 0x0007_0707))
+    }
+}
+
 /// Whole pixels of a dot that is `size` css px large.
 fn dot(size: f32, scale: f32) -> i32 { std.num.max((size * scale).round().to_i32(), 1) }
 

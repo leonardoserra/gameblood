@@ -200,10 +200,10 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
         .Game(system) => {
             let id = id_of(file.data)
             let size = file.data.len()
-            // Stored even when the game is known: this brings back a ROM that got lost.
-            app.store(key("rom", id), move file.data)
+            // Stored even when the game is known: this brings back a ROM that got lost. One that is new since the start
+            // was stored already, and only once may that fail.
+            if !app.fresh.contains(id) { app.store(key("rom", id), move file.data) }
             if app.index.find(id) is .Some(_) {
-                app.fresh.retain { known => known != id }
                 app.say("Already in the library")
                 return
             }
@@ -213,7 +213,8 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
             app.added += 1
             app.fresh.push(id)
             app.store_index()
-            // Every card has moved.
+            // Every card has moved, also from under a finger.
+            app.press = Press.none()
             app.mark_all()
         }
     }
@@ -228,7 +229,8 @@ fn App.finish_adding(mut app: App) {
         let chosen = std.mem.replace(mut app.import_to, .None)
         let found = if chosen is .Some(game) { app.index.find(game) } else { app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem } }
         let .Some(i) = found else {
-            app.say("No game with the name of this save")
+            // Perhaps it just left for want of room.
+            if app.note != NO_ROOM { app.say("No game with the name of this save") }
             return
         }
         let id = app.index.games[i].id
@@ -265,6 +267,8 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
         app.take_cover(name, data)
         return
     }
+    // Its file is gone, so adding it again stores it again.
+    if kind == "rom" && data.len() == 0 { app.fresh.retain { id => name != key("rom", id) } }
     match app.waiting {
         .Nothing => return
         .Game(id) => {
@@ -321,6 +325,13 @@ priv fn App.forget(mut app: App, id: u64) {
     let .Some(i) = app.index.find(id) else { return }
     let _ = app.index.games.remove(i) catch { NotFound {} => return }
     app.covers.retain { cover => cover.id != id }
+    app.fresh.retain { known => known != id }
+    // The finger rests on another card now, or on none.
+    app.press = Press.none()
+    if app.waiting == .Import(id) {
+        app.waiting = .Nothing
+        app.save = []
+    }
     app.store_index()
     app.mark_all()
 }
@@ -330,7 +341,7 @@ priv const NO_ROOM: str = "No room for this game"
 /// The device is full, or the browser forbids it. The page tells it of every value of a transaction that failed.
 priv fn App.not_stored(mut app: App, name: str) {
     if app.fresh.find_index({ id => name == key("rom", id) }) is .Some(i) {
-        let id = app.fresh.remove(i) catch { NotFound {} => return }
+        let id = app.fresh[i]
         // It may be on its way into the game view, or be asked about.
         if app.view != .Library && id == (if app.view == .Sheet { app.sheet.id } else { app.id }) { app.leave(false) }
         // It must not open another one in its place.
