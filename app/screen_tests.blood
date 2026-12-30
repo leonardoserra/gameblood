@@ -168,6 +168,26 @@ test "titles lose accents and are cut to their room" {
     let long = "Super Jacked Up Tomato Face Johnson"
     let short = fit(long, 100)
     assert short.ends_with("..") && text_width(short) <= 100 && fit("Tetris", 100) == "Tetris"
+    // As many letters as there is room for
+    let word = "MoonHarborRescueTeam"
+    for width in 20..text_width(word) {
+        let cut = fit(word, width)
+        assert text_width(cut) <= width && text_width(word[..cut.len() - 1]) + 6 > width
+    }
+}
+
+test "stored titles are drawn whatever they are" {
+    for title in ["a\u{e9}", "", "\u{65e5}", "b".repeat(20000)] {
+        let p = phone_with(counting_rom(1, false))
+        pick(mut p, "Library")
+        p.run(20)
+        p.app.index.games[0].title = title.clone()
+        p.stored.insert("index", p.app.index.write())
+        let _ = p.stored.remove(key("pic", id_of(counting_rom(1, false))))
+        p.reload()
+        p.run(2)
+        assert p.app.index.games[0].title == plain(title) && p.app.covers.len() == 1
+    }
 }
 
 test "all rows of the menu lie in the safe area, and the cheats leave a place to touch beside them" {

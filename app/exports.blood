@@ -92,7 +92,7 @@ pub fn emu_close(h: u64) {
     put(h, move app)
 }
 
-/// What the person typed or pasted after command 8. Empty = cancelled.
+/// What the person typed or pasted, once after each command 8. Empty = cancelled, or there is no text field.
 @export("emu_text")
 pub fn emu_text(h: u64, text: [u8]) {
     let .Some(app) = take(h) else { return }

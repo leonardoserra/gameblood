@@ -62,6 +62,8 @@ fn App.scrolls(app: App) -> bool { app.view == .Library || app.view == .Cheats }
 
 fn App.scroll_to(mut app: App, to: f32) {
     let list = app.view == .Cheats
+    // The place in the cheats, which are not in front.
+    if app.machine.len() != 0 && !list { return }
     let y = std.f32.clamp(to, 0.0, if list { app.cheats_end() } else { app.shelf().end(app.screen, app.index.games.len()) })
     if y == app.scroll { return }
     app.scroll = y
@@ -119,6 +121,9 @@ priv fn App.target(app: App, x: f32, y: f32) -> Target {
 fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
     if phase == 0 || phase == 4 { app.import_to = .None }
     if phase == 4 {
+        // It may come while the finger is down, and lifting it must not count as the second tap.
+        app.mark_press()
+        app.press = Press.none()
         app.hold(app.target(x, y))
         return
     }

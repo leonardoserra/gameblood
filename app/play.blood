@@ -159,13 +159,13 @@ fn App.leave(mut app: App, animated: bool) {
         if animated { app.motion = .Some(Motion { opening: false, since: NEXT_TICK, card: app.card(0), at: 1.0 }) }
     }
     app.machine.clear()
-    app.arrived = Arrived { rom: [], state: [], missing: 0 }
+    app.arrived = Arrived { rom: [], state: [], missing: app.arrived.missing }
     app.saved = []
     app.slot = []
     app.cheats = []
     app.doomed = .None
     app.typing = false
-    app.waiting = .Nothing
+    app.waiting = if app.waiting is .Game(id) { .Left(id) } else { .Nothing }
     app.view = .Library
     app.fling = 0.0
     app.press = Press.none()

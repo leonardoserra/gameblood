@@ -17,6 +17,9 @@ enum View {
 enum Waiting {
     Nothing
     Game(u64)
+    /// The game was left while it loaded. Later questions wait until all of its values have come, or they would get
+    /// old answers.
+    Left(u64)
     Export(u64)
     Import(u64)
     Cheats(u64)
@@ -71,6 +74,8 @@ pub struct App {
     save: Vec<u8>
     /// The next save goes to this game, whatever its name is.
     import_to: Option<u64>
+    /// The game that files of this pick have ended.
+    dropped_on: Option<u64>
     added: u64
 
     /// Of the library, or of the cheats while a game is open.
@@ -148,6 +153,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         saves: []
         save: []
         import_to: .None
+        dropped_on: .None
         added: 0
         scroll: 0.0
         fling: 0.0
@@ -296,6 +302,8 @@ fn App.settle(mut app: App) {
             app.machine[0].wake(now)
         }
     }
+    // The room or the list may have become smaller.
+    if app.view == .Cheats { app.scroll_to(app.scroll) }
     if app.visible && app.ready && (app.view == .Library || app.view == .Sheet) { app.find_covers() }
 }
 

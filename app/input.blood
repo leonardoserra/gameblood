@@ -324,6 +324,8 @@ pub fn App.gamepad(mut app: App, held: u32, x: f32, y: f32) {
     let pressed = buttons & ~app.keys.pad_buttons
     if buttons == app.keys.pad_buttons { return }
     app.keys.pad_buttons = buttons
+    // The text field lies over all.
+    if app.typing { return }
     if pressed != 0 && !app.keys.pad_in_use {
         app.keys.pad_in_use = true
         app.keys.pointers.clear()

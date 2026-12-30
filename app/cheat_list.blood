@@ -13,6 +13,8 @@ struct Added {
     message: str
     /// The first cheat of the text in the list, whether it is new or not.
     first: Option<u64>
+    /// The list is not what it was.
+    changed: bool
 }
 
 priv const CHEATS_VERSION: u64 = 1
@@ -26,7 +28,11 @@ fn read_cheat_list(bytes: [u8]) -> Vec<Cheat> {
     let list: CheatList = try { unpacked<CheatList>(bytes)? } catch {
         Malformed { .. } | bind.TooLarge { .. } => return []
     }
-    if list.version == CHEATS_VERSION { list.cheats } else { [] }
+    if list.version != CHEATS_VERSION { return [] }
+    let cheats = list.cheats
+    // They are drawn as they are.
+    for i in 0..cheats.len() { cheats[i].name = shortened(plain(cheats[i].name).trim()) }
+    cheats
 }
 
 fn write_cheat_list(cheats: Vec<Cheat>) -> Vec<u8> {
@@ -38,7 +44,7 @@ fn write_cheat_list(cheats: Vec<Cheat>) -> Vec<u8> {
 /// Adds the cheats of a text. One alone is on at once. Of several none is, because lists hold variants that exclude
 /// each other.
 fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
-    if text.len() > LONGEST_TEXT { return Added { message: "This list is too large", first: .None } }
+    if text.len() > LONGEST_TEXT { return Added { message: "This list is too large", first: .None, changed: false } }
     let read = read_cheats(std.text.from_utf8_lossy(text), system)
     let before = cheats.len()
     let kept: u64 = 0
@@ -60,8 +66,12 @@ fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
     } else {
         false
     }
-    if first is .Some(i) && !several && !full { cheats[i].on = true }
     let count = cheats.len() - before
+    let changed = count != 0
+    if first is .Some(i) && !several && !full && !cheats[i].on {
+        cheats[i].on = true
+        changed = true
+    }
     let message = if read.problem != "" {
         read.problem.clone()
     } else if full {
@@ -73,23 +83,30 @@ fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
     } else {
         "$count cheats added"
     }
-    Added { message, first }
+    Added { message, first, changed }
 }
 
 /// The game whose name a list of cheats bears. RetroArch adds the device to it: `Tetris (World) (GameShark).cht`.
 fn Index.game_of_list(index: Index, name: str) -> Option<u64> {
     let list = std.text.ascii_lower_str(stem_of(name))
-    let exact = index.games.find_index { game =>
-        let own = std.text.ascii_lower_str(stem_of(game.file))
-        list == own || list.starts_with("$own (")
+    let best: Option<u64> = .None
+    let longest: u64 = 0
+    for i in 0..index.games.len() {
+        let own = std.text.ascii_lower_str(stem_of(index.games[i].file))
+        if own.len() > longest && (list == own || list.starts_with("$own (")) {
+            best = .Some(i)
+            longest = own.len()
+        }
     }
-    if exact.is_some() { return exact }
+    if best.is_some() { return best }
     let title = std.text.ascii_lower_str(plain(title_of(name)))
     index.games.find_index { game => std.text.ascii_lower_str(game.title) == title }
 }
 
-/// The page may open its text field only while it handles the tap or key that wanted it.
+/// The page may open its text field only while it handles the tap or key that wanted it. The news that this key was
+/// released goes to the field.
 fn App.ask_codes(mut app: App) {
+    app.keys.release()
     app.typing = true
     app.tell(.Text, 0)
 }
@@ -105,8 +122,8 @@ pub fn App.text(mut app: App, text: [u8]) {
 /// For the open game.
 fn App.add_cheats(mut app: App, text: [u8]) {
     let added = add_codes(mut app.cheats, text, app.system)
+    if added.changed { app.use_cheats() }
     if added.first is .Some(i) {
-        app.use_cheats()
         if app.view == .Cheats {
             app.show_list(.Cheats, i)
             app.show_row(i)
@@ -123,7 +140,7 @@ fn App.store_added(mut app: App, i: u64, stored: [u8]) {
     let cheats = read_cheat_list(stored)
     let text = std.mem.take(mut app.save)
     let added = add_codes(mut cheats, text, app.index.games[i].system)
-    if added.first.is_some() { app.store(key("cheat", app.index.games[i].id), write_cheat_list(cheats)) }
+    if added.changed { app.store(key("cheat", app.index.games[i].id), write_cheat_list(cheats)) }
     app.say(added.message)
 }
 

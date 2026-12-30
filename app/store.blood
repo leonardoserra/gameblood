@@ -88,6 +88,8 @@ fn Index.read(bytes: [u8]) -> Index {
         Malformed { .. } | bind.TooLarge { .. } => return Index.empty()
     }
     if index.version != VERSION { return Index.empty() }
+    // They are drawn as they are.
+    for i in 0..index.games.len() { index.games[i].title = plain(index.games[i].title) }
     index
 }
 
@@ -165,7 +167,10 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
         if !app.ready { return }
         // One ROM in memory at a time.
         // A list of cheats goes to the open game.
-        if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
+        if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) {
+            if app.view != .Sheet { app.dropped_on = .Some(app.id) }
+            app.leave(false)
+        }
         if total > LARGEST_ARCHIVE {
             app.say("This file is too large")
             return
@@ -202,11 +207,7 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
     match file.content {
         .Bad(message) => app.say(message)
         // Its game may come later in the same pick.
-        .Save => app.saves.push(move file)
-        .Cheats => {
-            app.saves.push(move file)
-            app.take_cheats()
-        }
+        .Save | .Cheats => app.saves.push(move file)
         .Game(system) => {
             let id = id_of(file.data)
             let size = file.data.len()
@@ -251,7 +252,14 @@ fn App.finish_adding(mut app: App) {
         let stem = std.text.ascii_lower_str(stem_of(file.name))
         let codes = file.content is .Cheats
         let chosen = std.mem.replace(mut app.import_to, .None)
-        let found = if chosen is .Some(game) { app.index.find(game) } else if codes { app.index.game_of_list(file.name) } else { app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem } }
+        let found = if chosen is .Some(game) {
+            app.index.find(game)
+        } else if codes {
+            let named = app.index.game_of_list(file.name)
+            if app.dropped_on is .Some(game) && named.is_none() { app.index.find(game) } else { named }
+        } else {
+            app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem }
+        }
         let .Some(i) = found else {
             // Perhaps it just left for want of room.
             if app.note != NO_ROOM { app.say(if codes { "Open the game first" } else { "No game with the name of this save" }) }
@@ -269,13 +277,21 @@ fn App.finish_adding(mut app: App) {
         app.ask(.Load, key("rom", id))
         return
     }
+    app.dropped_on = .None
     let one = app.added == 1
     app.added = 0
-    if one { app.open(0) }
+    if one {
+        // About a file that came with it.
+        let told = app.note.clone()
+        app.open(0)
+        app.say(told)
+    }
 }
 
 /// The state in `now` holds the old saved game, so it goes.
 fn App.import_save(mut app: App, id: u64) {
+    // Never nothing over a saved game
+    if app.save.len() == 0 { return }
     app.store(key("sav", id), std.mem.take(mut app.save))
     app.ask(.Delete, key("now", id))
     app.say("Save imported")
@@ -315,6 +331,11 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
             app.arrived.missing -= 1
             if app.arrived.missing == 0 { app.start_game(id) }
         }
+        .Left(id) => {
+            if name != key(kind, id) { return }
+            app.arrived.missing -= 1
+            if app.arrived.missing == 0 { app.waiting = .Nothing }
+        }
         .Cheats(id) => {
             if name != key("cheat", id) { return }
             app.waiting = .Nothing
@@ -332,6 +353,12 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
             app.commands.push(Command { op: .Download, name: "$stem.sav", data: move data, number: 0 })
         }
         .Import(id) => {
+            if app.index.find(id).is_none() {
+                // It found no room and has left.
+                app.waiting = .Nothing
+                app.save = []
+                return
+            }
             if name == key("rom", id) {
                 let now = app.wall()
                 let missing = data.len() == 0
@@ -365,10 +392,6 @@ priv fn App.forget(mut app: App, id: u64) {
     app.fresh.retain { known => known != id }
     // The finger rests on another card now, or on none.
     app.press = Press.none()
-    if app.waiting == .Import(id) {
-        app.waiting = .Nothing
-        app.save = []
-    }
     app.store_index()
     app.mark_all()
 }

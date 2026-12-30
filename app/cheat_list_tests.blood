@@ -26,6 +26,26 @@ priv fn add(mut p: FakePage, text: str) {
 /// How many writes the cheats make in every frame. Each cheat of these tests makes one.
 priv fn working(p: FakePage) -> u64 { p.app.machine[0].effects.len() }
 
+/// What is stored for a game made by `counting_rom`.
+priv fn kept_of(p: FakePage, tag: u8) -> u64 {
+    if p.stored.get_view(key("cheat", id_of(counting_rom(tag, false)))) is .Some(bytes) { read_cheat_list(bytes.view_of()).len() } else { 0 }
+}
+
+/// A library with one game that was played.
+priv fn library_of_one() -> FakePage {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    p
+}
+
+/// Everything that is on its way arrives.
+priv fn deliver_all(mut p: FakePage) {
+    p.late = false
+    while p.pending.len() != 0 { p.deliver() }
+    p.run(3)
+}
+
 priv fn hold_row(mut p: FakePage, i: u64) {
     let row = p.app.row(i)
     p.finger(1, 0, row.x + 20.0, row.y + 20.0)
@@ -385,12 +405,19 @@ test "a list and its new game in one pick" {
 }
 
 test "of two versions of a game the one with the name of the list gets it" {
-    let index = Index.empty()
-    for file in ["Alpha (Japan).gb", "Alpha (USA).gb"] {
-        index.games.push(Game { id: index.games.len(), title: "Alpha", file: file.clone(), system: .Pocket, size: 0, played: 0 })
+    // The id tells the name, whatever the order in the library.
+    for order in [[0u64, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        let index = Index.empty()
+        for id in order {
+            let file = ["Alpha.gb", "Alpha (Japan).gb", "Alpha (USA).gb"][id].clone()
+            index.games.push(Game { id, title: "Alpha", file, system: .Pocket, size: 0, played: 0 })
+        }
+        for pair in [("Alpha (USA) (GameShark).cht", 2u64), ("Alpha (Japan).cht", 1), ("Alpha (Europe).cht", 0)] {
+            let i = index.game_of_list(pair.0) ?? 99
+            assert i < 3 && index.games[i].id == pair.1
+        }
+        assert index.game_of_list("Beta.cht").is_none()
     }
-    assert index.game_of_list("Alpha (USA) (GameShark).cht") == .Some(1) && index.game_of_list("Alpha (Europe).cht") == .Some(0)
-    assert index.game_of_list("Beta.cht").is_none()
 }
 
 /// `count` cheats with different codes.
@@ -536,7 +563,7 @@ test "the end of the list stays at the end of a room that changes" {
     p.step(1.0)
     let last = p.app.row(40)
     let room = p.app.room()
-    assert p.app.scroll > p.app.cheats_end() && (last.y + last.h - room.y - room.h).abs() < 0.1
+    assert p.app.scroll == p.app.cheats_end() && (last.y + last.h - room.y - room.h).abs() < 0.1
 }
 
 test "drawing the row that offers Delete is enough" {
@@ -659,4 +686,394 @@ test "a touch beside the rows or under them goes back" {
     let last = p.app.row(7)
     p.tap(Rect { y: last.y + last.h, ..last })
     assert p.app.view == .Game
+}
+
+test "a menu of the browser that opens under the finger does not delete when it lifts" {
+    let p = with_cheats(many_codes(3))
+    for wait in [0.0f64, 400.0, 460.0] {
+        let row = p.app.row(1)
+        p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+        p.step(0.0)
+        p.step(wait)
+        p.finger(1, 4, row.x + 9.0, row.y + 9.0)
+        p.step(1.0)
+        p.finger(1, 2, row.x + 9.0, row.y + 9.0)
+        p.step(1.0)
+        assert p.app.cheats.len() == 3 && p.app.row_at(1).value == "Delete"
+        p.type_key("Escape")
+    }
+}
+
+test "a list dropped with its new game does not go to the game that runs" {
+    for list_first in [true, false] {
+        let p = phone_with(counting_rom(1, false))
+        let list = std.bytes.of_str(many_codes(3))
+        if list_first { p.give("Beta (USA) (GameShark).cht", list) }
+        p.give("Beta (USA).gb", counting_rom(2, false))
+        if !list_first { p.give("Beta (USA) (GameShark).cht", list) }
+        p.step(0.0)
+        p.run(20)
+        assert p.app.id == id_of(counting_rom(2, false)) && p.app.cheats.len() == 3
+        assert kept_of(p, 1) == 0 && kept_of(p, 2) == 3
+    }
+}
+
+test "a drop that ended a game is forgotten with its last file" {
+    let p = phone_with(counting_rom(1, false))
+    p.give("Alpha (USA).sav", Vec.filled<u8>(0x2000, 7))
+    p.step(0.0)
+    p.run(3)
+    p.give("whatever.cht", std.bytes.of_str(many_codes(3)))
+    p.run(3)
+    assert p.app.note == "Open the game first" && kept_of(p, 1) == 0
+}
+
+test "while a list or a save waits for the store, no question about a game disturbs it" {
+    for name in ["Alpha (USA).cht", "Alpha (USA).sav"] {
+        for export in [false, true] {
+            let p = library_of_one()
+            let sav = key("sav", id_of(counting_rom(1, false)))
+            p.stored.insert(sav.clone(), Vec.filled<u8>(0x2000, 9))
+            p.late = true
+            let list = name.ends_with(".cht")
+            p.give(name, if list { std.bytes.of_str(many_codes(3)) } else { Vec.filled<u8>(0x2000, 7) })
+            p.step(16.0)
+            assert p.pending.len() == 1
+            p.type_key("ArrowDown")
+            p.type_key("Delete")
+            assert p.app.view == .Library
+            p.type_key(if export { "Enter" } else { "Escape" })
+            deliver_all(mut p)
+            if list {
+                assert kept_of(p, 1) == 3 && p.app.note == "3 cheats added"
+                continue
+            }
+            assert p.app.view == .Sheet && p.app.sheet.replace && stored_count(p) == 9
+            pick(mut p, "Replace save")
+            p.run(3)
+            assert stored_count(p) == 7
+        }
+    }
+}
+
+test "an import never stores an empty save" {
+    let p = library_of_one()
+    let id = id_of(counting_rom(1, false))
+    p.app.import_save(id)
+    assert p.app.commands.len() == 0
+}
+
+test "a save that comes while old answers are on their way is judged by its game" {
+    let p = library_of_one()
+    p.late = true
+    p.tap(p.app.card(0))
+    // The ROM is here, the empty save is not.
+    let _ = p.stored.remove(key("sav", p.app.id))
+    p.deliver()
+    p.type_key("Escape")
+    assert p.app.view == .Library && p.pending.len() == 4
+    p.give("Alpha (USA).sav", [1, 2, 3])
+    p.step(16.0)
+    deliver_all(mut p)
+    assert p.app.note == "This save does not fit the game" && !p.stored.contains(key("sav", id_of(counting_rom(1, false))))
+}
+
+test "a list that comes while old answers are on their way is there when the game opens" {
+    let p = with_cheats(many_codes(3))
+    pick_back(mut p)
+    p.late = true
+    p.tap(p.app.card(0))
+    p.type_key("Escape")
+    assert p.app.view == .Library && p.pending.len() == 5
+    p.give("Alpha (USA).cht", std.bytes.of_str("Moon\n019900C1"))
+    p.step(16.0)
+    while p.pending.len() != 1 {
+        p.deliver()
+        p.step(16.0)
+        assert p.app.waiting == .Left(id_of(counting_rom(1, false)))
+    }
+    deliver_all(mut p)
+    assert kept_of(p, 1) == 4
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && p.app.cheats.len() == 4
+}
+
+test "the answer to another question is not the list" {
+    let p = with_cheats(many_codes(3))
+    pick_back(mut p)
+    p.late = true
+    p.give("Alpha (USA).cht", std.bytes.of_str("Moon\n019900C1"))
+    p.step(16.0)
+    p.app.receive(2, key("cheat", 5), 0)
+    p.app.receive(2, key("slot", id_of(counting_rom(1, false))), 0)
+    deliver_all(mut p)
+    assert kept_of(p, 1) == 4
+}
+
+test "stored names are cleaned and kept, whatever they are" {
+    let names = ["", " ", " a\u{e9}", "   \u{e9} b", "\n", "\u{65e5}\u{672c}", "\u{1f600} x", "\t\u{a0}\u{e9}", " ".repeat(5000), "a b ".repeat(5000), "b".repeat(20000)]
+    let cheats: Vec<Cheat> = []
+    for i in 0..names.len() { cheats.push(Cheat { name: names[i].clone(), codes: "01${10 + i}00C1", on: i == 2 }) }
+    let read = read_cheat_list(write_cheat_list(cheats))
+    assert read.len() == names.len() && read[2] == Cheat { name: "ae", codes: "011200C1", on: true }
+    for cheat in read { assert cheat.name.len() <= 40 && cheat.name == plain(cheat.name) && !cheat.name.starts_with(" ") }
+    let p = library_of_one()
+    p.stored.insert(key("cheat", id_of(counting_rom(1, false))), write_cheat_list(cheats))
+    p.tap(p.app.card(0))
+    p.run(20)
+    pick(mut p, "Cheats")
+    for size in [(390u32, 844u32), (320, 480), (40, 900), (1, 1), (2000, 100)] {
+        p.resize(size.0, size.1, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        for _ in names {
+            p.type_key("ArrowDown")
+            p.type_key("Delete")
+            p.type_key("Escape")
+        }
+    }
+    assert p.app.cheats.len() == names.len()
+}
+
+test "the key that opened the text field counts again after it" {
+    let p = with_cheats(many_codes(3))
+    p.type_key("ArrowDown")
+    for _ in 0..4 { if p.app.selected != 3 { p.type_key("ArrowDown") } }
+    p.app.key("Enter", true)
+    p.step(1.0)
+    assert p.typing
+    // The field gets the news that it was released.
+    p.type_text("New\n019900C1")
+    assert p.app.cheats[3].on && p.app.selected == 3
+    p.type_key("Enter")
+    assert !p.app.cheats[3].on
+    p.app.selected = 4
+    p.app.key("Enter", true)
+    p.type_text("")
+    p.type_key("Escape")
+    p.type_key("Escape")
+    p.app.key("Enter", true)
+    assert p.app.view == .Game && p.app.keys.shown == START
+}
+
+test "the first key shows where one is and does nothing else" {
+    for code in ["Enter", "ArrowUp", "ArrowDown", "Delete"] {
+        let p = with_cheats(many_codes(40))
+        p.app.wheel(900.0)
+        p.tap(p.app.row(23))
+        let place = p.app.scroll
+        assert working(p) == 1 && !p.app.outline
+        p.type_key(code)
+        // Row 21 is the first one that is whole.
+        assert p.app.outline && p.app.selected == 21 && p.app.scroll == place
+        assert working(p) == 1 && p.app.doomed.is_none()
+        p.type_key("Enter")
+        assert p.app.cheats[21].on
+    }
+}
+
+test "Enter in the row with the outline takes Delete away from another one" {
+    let p = with_cheats(many_codes(3))
+    p.type_key("ArrowDown")
+    let row = p.app.row(2)
+    p.finger(1, 4, row.x + 9.0, row.y + 9.0)
+    p.type_key("Enter")
+    assert p.app.cheats.len() == 3 && working(p) == 0 && p.app.doomed.is_none()
+    p.type_key("Enter")
+    assert p.app.cheats[0].on
+}
+
+test "a rotation in the game or the menu keeps the place in the list" {
+    for menu in [true, false] {
+        let p = with_cheats(many_codes(40))
+        p.app.wheel(600.0)
+        p.type_key("Escape")
+        if !menu { p.type_key("Escape") }
+        p.resize(844, 390, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        p.resize(390, 844, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        pick(mut p, "Cheats")
+        assert p.app.scroll == 600.0
+    }
+}
+
+test "after deleting at the end the list lies at its new end" {
+    let p = with_cheats(many_codes(40))
+    p.app.wheel(1.0e9)
+    for _ in 0..12 {
+        let last = p.app.cheats.len() - 1
+        hold_row(mut p, last)
+        p.tap(p.app.row(last))
+    }
+    assert p.app.cheats.len() == 28 && p.app.scroll == p.app.cheats_end()
+    let before = p.app.row(3).y
+    p.app.wheel(-60.0)
+    assert p.app.row(3).y == before + 60.0
+}
+
+test "only a list that changed is stored" {
+    let p = with_cheats(many_codes(3))
+    let line = [0u8; 256]
+    for text in [many_codes(3), "hello", "Lives 0199"] {
+        p.app.ask_codes()
+        while p.app.command(mut line) != 0 {}
+        p.app.text(std.bytes.of_str(text))
+        assert p.app.commands.len() == 0
+    }
+    // One alone is switched on, once.
+    for stores in [1u64, 0] {
+        p.app.ask_codes()
+        while p.app.command(mut line) != 0 {}
+        p.app.text(b"011000C1")
+        assert p.app.commands.len() == stores && p.app.cheats[0].on
+    }
+    pick_back(mut p)
+    let value = key("cheat", id_of(counting_rom(1, false)))
+    for text in ["hello", many_codes(3)] {
+        p.give("Alpha (USA).cht", std.bytes.of_str(text))
+        // It would come back.
+        p.late = true
+        p.step(1.0)
+        let good = p.stored.remove(value) ?? []
+        p.app.receive(1, value, good.len().to_u32())
+        p.app.chunk(good)
+        p.app.received()
+        p.step(1.0)
+        assert !p.stored.contains(value) && p.app.waiting == .Nothing
+        p.stored.insert(value.clone(), move good)
+        p.pending.clear()
+        p.late = false
+    }
+}
+
+test "what is wrong with a list is told in the game that came with it" {
+    let p = phone()
+    p.give("Alpha (USA).cht", b"nonsense")
+    p.give("Alpha (USA).gb", counting_rom(1, false))
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.note == "No codes found"
+    p.step(3100.0)
+    assert p.app.note == ""
+}
+
+test "a gamepad does nothing behind the text field" {
+    let p = with_cheats(many_codes(3))
+    p.app.ask_codes()
+    p.step(1.0)
+    for button in [13u32, 13, 0, 1, 1] {
+        p.app.gamepad(1 << button, 0.0, 0.0)
+        p.app.gamepad(0, 0.0, 0.0)
+        p.step(1.0)
+    }
+    assert p.app.view == .Cheats && !p.app.outline && working(p) == 0
+    // What is held when it closes was not pressed for the list.
+    p.app.gamepad(2, 0.0, 0.0)
+    p.type_text("")
+    p.app.gamepad(2, 0.0, 0.0)
+    assert p.app.view == .Cheats
+    p.app.gamepad(0, 0.0, 0.0)
+    p.app.gamepad(2, 0.0, 0.0)
+    assert p.app.view == .Menu
+}
+
+test "the first tap in the library counts after a game was left with Delete offered" {
+    let p = with_cheats(many_codes(3))
+    hold_row(mut p, 1)
+    p.give("bad.gb", b"nonsense")
+    p.step(16.0)
+    assert p.app.view == .Library
+    p.tap(p.app.card(0))
+    assert p.app.view == .Game
+}
+
+test "a right click in the menu does nothing" {
+    let p = with_cheats(many_codes(3))
+    p.type_key("Escape")
+    let row = p.app.row(1)
+    p.finger(1, 4, row.x + 9.0, row.y + 9.0)
+    p.tap(p.app.row(0))
+    assert p.app.view == .Game
+}
+
+test "a game dropped on the open list or the menu opens without its cheats" {
+    for menu in [false, true] {
+        let p = with_cheats(many_codes(3))
+        if menu { p.type_key("Escape") }
+        p.give("Beta.gb", counting_rom(2, false))
+        p.step(0.0)
+        p.run(20)
+        assert p.app.view == .Game && p.app.id == id_of(counting_rom(2, false)) && p.app.cheats.len() == 0
+        assert kept_of(p, 1) == 3 && kept_of(p, 2) == 0
+    }
+}
+
+test "a bar beside a long list shows how much of it is in sight and where" {
+    let p = with_cheats(many_codes(3))
+    let row = p.app.row_box(0)
+    let strip = Rect { x: row.x + row.w + 5.0, y: 0.0, w: 3.0, h: 844.0 }
+    assert pixels_of(p, strip, HINT) == 0
+    add(mut p, many_codes(40))
+    p.app.wheel(-1.0e6)
+    p.step(1.0)
+    let room = p.app.room()
+    let long = room.h * room.h / (41.0 * 44.0)
+    let count = pixels_of(p, strip, HINT).to_f32() / 3.0
+    assert (count - long).abs() < 3.0
+    assert pixels_of(p, Rect { y: room.y, h: long + 1.0, ..strip }, HINT) == pixels_of(p, strip, HINT)
+    p.app.wheel(1.0e6)
+    p.step(1.0)
+    assert pixels_of(p, Rect { y: room.y + room.h - long - 1.0, h: long + 1.0, ..strip }, HINT) == pixels_of(p, strip, HINT)
+}
+
+test "where the list lies on the LCD a message covers no row" {
+    for size in [(844u32, 390u32), (568, 320), (320, 480), (1440, 900), (500, 500)] {
+        let p = with_cheats(many_codes(40))
+        p.resize(size.0, size.1, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        add(mut p, "Moon\n019900C1")
+        let box = p.app.note_box().box
+        assert !p.app.beside_lcd() && box.y >= 0.0 && box.y + box.h <= p.app.room().y
+    }
+}
+
+test "a right click on a pressed row draws all that has changed" {
+    let p = with_cheats(many_codes(3))
+    p.step(4000.0)
+    let row = p.app.row(3)
+    p.finger(1, 0, row.x + 9.0, row.y + 9.0)
+    p.step(0.0)
+    p.finger(1, 4, row.x + 9.0, row.y + 9.0)
+    p.step(1.0)
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
+}
+
+test "an outline that a finger hid comes back where it was" {
+    let p = with_cheats(many_codes(40))
+    p.app.wheel(-1.0e6)
+    for _ in 0..4 { p.type_key("ArrowDown") }
+    let at = p.app.selected
+    assert at > 0
+    p.tap(p.app.row(1))
+    assert !p.app.outline
+    p.type_key("ArrowDown")
+    assert p.app.outline && p.app.selected == at
+}
+
+test "with keys the list opens with its outline in sight, also after a rotation" {
+    let p = with_cheats(many_codes(40))
+    p.type_key("ArrowDown")
+    for place in [600.0f32, 1.0e6] {
+        p.app.wheel(-1.0e6)
+        p.app.wheel(place)
+        p.type_key("Escape")
+        // Higher, so the end comes earlier.
+        p.resize(390, 1200, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        p.type_key("Enter")
+        assert p.app.view == .Cheats && p.app.outline
+        let row = p.app.row(p.app.selected)
+        let room = p.app.room()
+        assert row.y >= room.y && row.y < room.y + ROW
+        p.resize(390, 844, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    }
 }

@@ -137,9 +137,7 @@ fn App.row(app: App, i: u64) -> Rect {
     match app.view {
         .Sheet => list_row(room, 264.0, count + 1, i + 1)
         .Cheats => {
-            // The last change of the room may leave it scrolled too far.
-            let top = room.y - std.f32.min(app.scroll, app.cheats_end())
-            cheat_row(Rect { y: top + ROW * i.to_f32(), ..room })
+            cheat_row(Rect { y: room.y - app.scroll + ROW * i.to_f32(), ..room })
         }
         _ => list_row(room, 264.0, count, i)
     }
@@ -158,6 +156,9 @@ fn App.row_box(app: App, i: u64) -> Rect {
 }
 
 fn App.mark_row(mut app: App, i: u64) { app.mark(app.row_box(i)) }
+
+/// The first cheat that is not scrolled out of the room.
+priv fn App.select_in_sight(mut app: App) { app.selected = std.num.min((app.scroll / ROW).ceil().to_u64(), app.cheats.len()) }
 
 /// Scrolls to a row that is out of sight.
 fn App.show_row(mut app: App, i: u64) {
@@ -181,10 +182,18 @@ fn App.go_in_list(mut app: App, to: Move) {
     let count = app.row_count()
     let doomed = app.doomed
     app.spare()
-    // In the menu the colour of a row has shown where one is.
-    let hidden = app.view == .Cheats && !app.outline
+    // In the menu the colour of a row has shown where one is. Here the first key does it, and nothing else.
+    if app.view == .Cheats && !app.outline && to != .Back {
+        app.outline = true
+        let row = app.row(app.selected)
+        let room = app.room()
+        if row.y < room.y || row.y + row.h > room.y + room.h { app.select_in_sight() }
+        app.mark_all()
+        return
+    }
     match to {
-        .Up | .Down => if !hidden { app.selected = (app.selected + (if to == .Up { count - 1 } else { 1 })) % count }
+        .Up => app.selected = (app.selected + count - 1) % count
+        .Down => app.selected = (app.selected + 1) % count
         .Enter => {
             // `Delete` stands in another row: this only takes it away.
             if doomed.is_some() && doomed != .Some(app.selected) { return }
@@ -230,7 +239,11 @@ fn App.choose(mut app: App, i: u64) {
             app.mark(app.row(i))
         }
         // Where one left it: variants are tried one after the other.
-        .Cheats => app.show_list(.Cheats, (std.f32.min(app.scroll, app.cheats_end()) / ROW).ceil().to_u64())
+        .Cheats => {
+            app.show_list(.Cheats, 0)
+            app.scroll_to(app.scroll)
+            app.select_in_sight()
+        }
         .Switch => app.press_cheat(i)
         .Add => app.ask_codes()
         .Restart => app.restart()
@@ -263,6 +276,8 @@ fn App.choose(mut app: App, i: u64) {
 }
 
 fn App.show_sheet(mut app: App, id: u64, replace: bool) {
+    // `save` and `waiting` belong to a file that is being added or exported.
+    if app.waiting != .Nothing { return }
     app.sheet = Sheet { id, replace, sure: false }
     app.view = .Sheet
     app.say("")

@@ -271,7 +271,7 @@ priv fn Reader.finish(mut r: Reader) {
     r.found.cheats.push(Cheat { name: shortened(name), codes: move codes, on: false })
 }
 
-priv fn shortened(name: str) -> str {
+fn shortened(name: str) -> str {
     let characters: u64 = 0
     for i in 0..name.len() {
         // Not in the middle of a character

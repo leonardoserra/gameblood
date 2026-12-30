@@ -134,9 +134,15 @@ fn text_width(text: str) -> i32 {
 /// The text, or its beginning and `..` where it is wider than `width` dots.
 fn fit(text: str, width: i32) -> str {
     if text_width(text) <= width { return text.clone() }
-    let end = text.len()
-    while end > 0 && text_width(text[..end]) + 6 > width { end = text.floor_char_boundary(end - 1) }
-    let start = text[..end].trim()
+    let end: u64 = 0
+    // With the 6 dots of `..`
+    let used: i32 = 5
+    while end < text.len() {
+        used += glyph(text.byte(end)).width + 1
+        if used > width { break }
+        end += 1
+    }
+    let start = text[..text.floor_char_boundary(end)].trim()
     "$start.."
 }
 
