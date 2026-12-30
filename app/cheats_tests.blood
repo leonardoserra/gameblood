@@ -227,6 +227,48 @@ test "text behind a code is its name, unless the cheat has one and the text is i
     assert read("01FF16D0 (Lives)\n01FF17D0 (Time)", .Pocket) == "(Lives): 01FF16D0; (Time): 01FF17D0; "
 }
 
+test "a name in brackets is a name when more than a remark" {
+    for (text, found) in [
+        ("Lives\n01FF16D0\n(US) Time\n01FF17D0", "Lives: 01FF16D0; (US) Time: 01FF17D0; ")
+        ("[P1] Lives\n01FF16D0\n[P2] Lives\n01FF17D0", "[P1] Lives: 01FF16D0; [P2] Lives: 01FF17D0; ")
+        ("Lives\n01FF16D0\n[B] C [D]\n01FF17D0", "Lives: 01FF16D0; [B] C [D]: 01FF17D0; ")
+        ("Lives\n01FF16D0\nTime (US)\n01FF17D0", "Lives: 01FF16D0; Time (US): 01FF17D0; ")
+        ("Lives\n01FF16D0\n(P2 Lives\n01FF17D0", "Lives: 01FF16D0; (P2 Lives: 01FF17D0; ")
+        ("Lives\n01FF16D0\n[note]\n01FF17D0 (player 2)", "Lives: 01FF16D0/01FF17D0; ")
+    ] { assert read(text, .Pocket) == found }
+}
+
+test "marks for bold text are no digits, inside of a code they are" {
+    for (text, found) in [
+        ("**01FF16D0**", "Cheat 1: 01FF16D0; "), ("***01FF16D0*", "Cheat 1: 01FF16D0; "), ("**Lives:** `01FF16D0`", "Lives: 01FF16D0; ")
+        ("* **65535 Gold**\n01FF16D0", "65535 Gold: 01FF16D0; "), ("Jump **001-23C-19E**", "Jump: 001-23C-19E; ")
+        ("01FF16**", "Replace ?? with a value"), ("010*85D6", "Replace ?? with a value")
+    ] { assert read(text, .Pocket) == found }
+    assert read("**Lives** **32001234 0009**", .Advance) == "Lives: 32001234 0009; "
+    assert read("32001234 00**", .Advance) == "Replace ?? with a value"
+}
+
+test "a range of numbers in a name is no Game Genie code" {
+    for (text, found) in [
+        ("All Pokemon 001-149\n01FF16D0", "All Pokemon 001-149: 01FF16D0; "), ("Catch 152-251 (97-FB) 01FF16D0", "Catch 152-251: 01FF16D0; ")
+        ("001-149 01FF16D0", "001-149: 01FF16D0; ")
+        // Alone it is one.
+        ("Lives 008-688", "Lives: 008-688; "), ("Lives\n008-688\nTime\n01FF16D0", "Lives: 008-688; Time: 01FF16D0; ")
+        ("Lives 008-68A 01FF16D0", "Lives: 008-68A/01FF16D0; ")
+        ("Lives 008-6?? 01FF16D0", "Replace ?? with a value")
+    ] { assert read(text, .Pocket) == found }
+    assert read("Chips (149-222/268)\n32001234 0009", .Advance) == "Chips (149-222/268): 32001234 0009; "
+    for code in ["149-22A", "149-222-268"] { assert read("Chips $code\n32001234 0009", .Advance) == "Line 1 is not a code for this console" }
+}
+
+test "a number before a code is a name, and under a title it counts" {
+    assert read("$$9 0109E9C0\n$$99 0199E9C0", .Pocket) == "$$9: 0109E9C0; $$99: 0199E9C0; "
+    assert read("1 01094DDC\n2 01004EDC", .Pocket) == "1: 01094DDC; 2: 01004EDC; "
+    assert read("Lives\n1. 01FF16D0\n2. 01FF17D0", .Pocket) == "Lives: 01FF16D0/01FF17D0; "
+    assert read("1. 74000130 03FE\n2. 32001234 0009", .Advance) == "Cheat 1: 74000130 03FE/32001234 0009; "
+    assert read("- 01FF16D0\n• 01FF17D0\n* 01FF18D0", .Pocket) == "Cheat 1: 01FF16D0/01FF17D0/01FF18D0; "
+}
+
 test "digits that a person has to fill in are found, words are not" {
     for text in ["Lives 01NN16D0", "Lives 01zz16D0", "01??16D01", "01**16D0", "0??-16F", "cheat0_code = \"XXD+7BC+E6A\""] { assert read(text, .Pocket) == "Replace ?? with a value" }
     for text in ["32001234 ??", "32001234 ZZZZ", "33002468+00ZZ", "32001234 NN Lives"] { assert read(text, .Advance) == "Replace ?? with a value" }
@@ -268,6 +310,8 @@ test "a cheat that can do nothing alone is refused" {
     let alone = "This code does nothing alone"
     for text in ["(M)\n90173540 1263", "74000130 03FE", "D0000020 0001 72001234 0001", "1 D2001234 00000001", "08201234 00000001 00000000 40000000"] { assert read(text, .Advance) == alone }
     assert read("Lives\n32001234 0009\nButton\n74000130 03FE", .Advance) == "Lives: 32001234 0009; $alone"
+    // With a spare bit set it is more likely no code at all.
+    assert read("15201234 00000001", .Advance) == "Line 1 is not a code for this console"
     // This one decides about the cheats after it.
     assert read("C8201234 00000001", .Advance) == "Cheat 1: 3 C8201234 00000001; "
 }

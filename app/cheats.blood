@@ -126,7 +126,7 @@ priv fn Reader.read_line(mut r: Reader, line: str, number: u64) {
     for i in 0..parts.len() {
         let group = parts[i].group
         let second = half && (is_half(group) || (group.count != 0 && i != 0))
-        let first = threes || (group.shaped && group.count != 3) || (advance && group.count == 8 && i + 1 < parts.len() && is_half(parts[i + 1].group))
+        let first = threes || (group.shaped && group.count != 3 && !(advance && is_range(group))) || (advance && group.count == 8 && i + 1 < parts.len() && is_half(parts[i + 1].group))
         half = first && !second && advance && group.count != 12 && group.count != 16
         if !first && !second { continue }
         if codes.len() == 0 { from = parts[i].from }
@@ -135,14 +135,29 @@ priv fn Reader.read_line(mut r: Reader, line: str, number: u64) {
     }
     let behind = codes.len() != 0 && !has_letter(line[..from])
     let text = bare(if behind { line[to..] } else { line[..from] })
-    let remark = r.titled && (text.starts_with("(") || text.starts_with("["))
-    if !remark && (codes.len() == 0 || has_letter(text)) {
+    let remark = r.titled && (enclosed(text, "(", ")") || enclosed(text, "[", "]"))
+    // `$99 0199E9C0`. Under a title, this only counts the codes. On the Advance, a code can depend on the one before.
+    let numbered = !advance && behind && !has_letter(text) && !r.titled && parts[0].from != from
+    if numbered { text = bare(line[..from]) }
+    if !remark && (codes.len() == 0 || has_letter(text) || numbered) {
         r.finish()
         r.name = move text
         r.titled = !behind
     }
     for group in codes { r.groups.push(group) }
     r.half = half
+}
+
+/// `(US)`, but not `(US) Time`.
+priv fn enclosed(text: str, open: str, close: str) -> bool {
+    if !text.starts_with(open) { return false }
+    let at = text.find(close) catch { NotFound {} => return false }
+    at + 1 == text.len()
+}
+
+/// `001-149` is a Game Genie code and a range of numbers.
+priv fn is_range(group: Group) -> bool {
+    group.count == 6 && !group.open && [0u32, 4, 8, 12, 16, 20].all { shift => (group.digits >> shift) & 15 < 10 }
 }
 
 priv fn is_half(group: Group) -> bool { group.count == 4 || group.count == 8 }
@@ -165,7 +180,7 @@ priv fn bare(text: str) -> str {
     text[from..to].clone()
 }
 
-priv fn is_mark(byte: u8, brackets: str) -> bool { byte <= ' ' || is_one_of(byte, "+:;,-=.|/") || is_one_of(byte, brackets) }
+priv fn is_mark(byte: u8, brackets: str) -> bool { byte <= ' ' || is_one_of(byte, "+:;,-=.|/*`") || is_one_of(byte, brackets) }
 
 priv fn is_one_of(byte: u8, all: str) -> bool {
     for i in 0..all.len() { if all.byte(i) == byte { return true } }
@@ -184,7 +199,8 @@ priv fn words(line: str, number: u64, coded: bool) -> Vec<Word> {
     let bytes: [u8] = line
     let at: u64 = 0
     while at < bytes.len() {
-        if is_separator(bytes[at]) {
+        // A `*` in front makes text bold, or begins a line.
+        if is_separator(bytes[at]) || bytes[at] == '*' {
             at += 1
             continue
         }
@@ -194,7 +210,9 @@ priv fn words(line: str, number: u64, coded: bool) -> Vec<Word> {
             at += if group.count == 9 { 11 } else { 7 }
         } else {
             while at < bytes.len() && !is_separator(bytes[at]) { at += 1 }
-            group = group_of(bytes[from..at], number)
+            let end = at
+            while bytes[end - 1] == '*' && end - from != 4 && end - from != 8 { end -= 1 }
+            group = group_of(bytes[from..end], number)
             // `EXCEEDED` is a word, `ZZZZ` behind 8 digits is not.
             let half = found.len() != 0 && found[found.len() - 1].group.count == 8
             if group.open && !group.shaped && !half && !(coded && group.digits != 0) { group.count = 0 }
@@ -208,7 +226,7 @@ priv fn words(line: str, number: u64, coded: bool) -> Vec<Word> {
 /// `ABC-DEF-GHI` or `ABC-DEF` at the beginning of `text`, or a group with a count of 0.
 priv fn genie_at(text: [u8], line: u64) -> Group {
     for size in [11u64, 7] {
-        if text.len() < size || (text.len() != size && (text[size] == '-' || !is_separator(text[size]))) { continue }
+        if text.len() < size || (text.len() != size && (text[size] == '-' || !(is_separator(text[size]) || text[size] == '*'))) { continue }
         let digits: Vec<u8> = []
         for i in 0..size { if i & 3 != 3 { digits.push(text[i]) } else if text[i] != '-' { digits.push(' ') } }
         let group = group_of(digits, line)
@@ -257,6 +275,12 @@ priv fn Reader.finish(mut r: Reader) {
     r.titled = false
     r.half = false
     if groups.len() == 0 { return }
+    if groups.any({ group => group.count == 8 }) {
+        // Nobody mixes the codes of two devices in one cheat: this is `Pokemon 001-149`.
+        for group in groups { if is_range(group) { name = "$name ${hex(group.digits >> 12, 3)}-${hex(group.digits & 0xfff, 3)}" } }
+        groups = [group for group in groups if !is_range(group)]
+        name = name.trim().clone()
+    }
     let codes = r.read_codes(groups) catch {
         Problem { message } => {
             if r.found.problem == "" { r.found.problem = message }
