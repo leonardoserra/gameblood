@@ -280,7 +280,7 @@ fn App.show_sheet(mut app: App, id: u64, replace: bool) {
     if app.waiting != .Nothing { return }
     app.sheet = Sheet { id, replace, sure: false }
     app.view = .Sheet
-    app.say("")
+    app.report("", false)
     app.fling = 0.0
     app.press = Press.none()
     // Not on what cannot be taken back.

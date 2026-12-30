@@ -445,7 +445,7 @@ test "the longest list that is published fits, more than ten thousand cheats do 
     assert cheats.len() == 8035 && added.message == "8035 cheats added"
     assert add_codes(mut cheats, long_list(8035), .Pocket).message == "Already in the list" && cheats.len() == 8035
     let more = add_codes(mut cheats, long_list(10100), .Pocket)
-    assert cheats.len() == 10000 && more.message == "Too many cheats for one game" && more.first == .Some(0)
+    assert cheats.len() == 10000 && more.message == "Too many cheats for one game" && more.problem && more.first == .Some(0)
     assert read_cheat_list(write_cheat_list(cheats)) == cheats
 }
 
@@ -456,7 +456,8 @@ test "the text that is read and kept has an end" {
     // One of several that found room is no cheat that came alone.
     let _ = add_codes(mut few, std.bytes.of_str("Moon\n012200C1\nLong\n${"013300C1\n".repeat(0xf000)}"), .Pocket)
     assert few.len() == 2 && !few[1].on
-    assert add_codes(mut few, Vec.filled<u8>(0x10_0001, 'A'), .Pocket).message == "This list is too large"
+    let large = add_codes(mut few, Vec.filled<u8>(0x10_0001, 'A'), .Pocket)
+    assert large.message == "This list is too large" && large.problem
 }
 
 test "thousands of cheats cost no more than what is in sight" {
@@ -1140,4 +1141,154 @@ test "with keys the list opens with its outline in sight, also after a rotation"
         assert row.y >= room.y && row.y < room.y + ROW
         p.resize(390, 844, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
     }
+}
+
+/// What a file of this name holds here.
+priv fn content(name: str) -> Vec<u8> {
+    if name.ends_with(".cht") { return std.bytes.of_str(many_codes(3)) }
+    if name.ends_with(".sav") { return Vec.filled<u8>(0x2000, 7) }
+    if name == "G1.gb" { counting_rom(1, false) } else { std.bytes.of_str("nonsense") }
+}
+
+test "good news about one file does not hide a problem with another one of the pick" {
+    for bad in ["nobody.cht", "nobody.sav", "broken.gb", "large.gb"] {
+        for bad_first in [true, false] {
+            for good in ["G1.cht", "G1.sav", "G1.gb"] {
+                let p = library_of_two()
+                for name in if bad_first { [bad.clone(), good.clone()] } else { [good.clone(), bad.clone()] } {
+                    if name == "large.gb" { p.app.receive(0, name, 0xffff_ffff) } else { p.give(name, content(name)) }
+                }
+                p.step(0.0)
+                p.run(3)
+                let told = match bad {
+                    "nobody.cht" => "Open the game first"
+                    "nobody.sav" => "No game with the name of this save"
+                    "broken.gb" => "Not a Game Boy file"
+                    _ => "This file is too large"
+                }
+                assert p.app.note == told
+                assert good == "G1.gb" || p.stored.contains(key(if good == "G1.cht" { "cheat" } else { "sav" }, id_of(counting_rom(1, false))))
+                // The next pick is judged alone.
+                p.give("G2.cht", std.bytes.of_str(many_codes(3)))
+                p.step(0.0)
+                p.run(1)
+                assert p.app.note == "3 cheats added"
+            }
+        }
+    }
+}
+
+test "the last problem of a pick is told" {
+    let p = library_of_two()
+    p.give("nobody.cht", std.bytes.of_str(many_codes(3)))
+    p.give("G1.cht", std.bytes.of_str("Lives 010900C1\nMoon 0888AAAA"))
+    p.give("G2.sav", [1, 2, 3])
+    p.give("G2.cht", std.bytes.of_str(many_codes(3)))
+    p.step(0.0)
+    p.run(3)
+    assert p.app.note == "This save does not fit the game" && kept_of(p, 2) == 3
+}
+
+test "a list with a problem dropped on the running game is told of, whatever comes after it" {
+    let p = with_cheats("Moon\n019900C1")
+    for _ in 0..2 {
+        p.give("one.cht", std.bytes.of_str("Lives 010900C1\nMoon 0888AAAA"))
+        p.give("two.cht", std.bytes.of_str(many_codes(3)))
+        p.step(0.0)
+        assert p.app.note == "Line 2 is not a code for this console" && p.app.cheats.len() == 5
+    }
+    // Pasted text is no part of the pick, nor is the next list.
+    add(mut p, "Sun\n019800C1")
+    assert p.app.note == "1 cheat added"
+    p.give("one.cht", std.bytes.of_str("Lives 010900C1\nMoon 0888AAAA"))
+    p.step(0.0)
+    p.give("two.cht", std.bytes.of_str("Star\n019700C1"))
+    p.step(0.0)
+    assert p.app.note == "1 cheat added"
+    p.give("one.cht", std.bytes.of_str("Lives 010900C1\nMoon 0888AAAA"))
+    p.step(0.0)
+    p.type_key("Escape")
+    p.tap(p.app.row(1))
+    assert p.app.note == "Saved"
+}
+
+test "a file that ends the running game does not hide the problem before it" {
+    let p = phone_with(counting_rom(1, false))
+    p.app.receive(0, "large.cht", 0xffff_ffff)
+    p.give("Alpha (USA).sav", Vec.filled<u8>(0x2000, 7))
+    p.step(0.0)
+    p.run(3)
+    assert p.app.note == "This file is too large" && p.app.view == .Library
+}
+
+test "the question about a save leaves the problem with another file on the screen" {
+    let p = library_of_one()
+    p.stored.insert(key("sav", id_of(counting_rom(1, false))), Vec.filled<u8>(0x2000, 9))
+    p.give("broken.gb", [1, 2, 3])
+    p.give("Alpha (USA).sav", Vec.filled<u8>(0x2000, 7))
+    p.step(0.0)
+    p.run(3)
+    assert p.app.view == .Sheet && p.app.sheet.replace && p.app.note == "Not a Game Boy file"
+    // Not on `Cancel`
+    let box = p.app.note_box().box
+    assert box.y >= 0.0 && box.y + box.h <= p.app.room().y
+    pick(mut p, "Replace save")
+    assert p.app.note == "Save imported"
+}
+
+test "a problem beside one new game is told in that game" {
+    for bad in ["nobody.cht", "nobody.sav", "broken.gb"] {
+        let p = phone()
+        p.give(bad, [1, 2, 3])
+        p.give("G1.gb", counting_rom(1, false))
+        p.give("G1.cht", std.bytes.of_str(many_codes(3)))
+        p.step(0.0)
+        p.run(20)
+        assert p.app.view == .Game && p.app.cheats.len() == 3 && p.app.note != "" && p.app.note != "3 cheats added"
+        p.give("G1.cht", std.bytes.of_str("Sun\n019800C1"))
+        p.step(0.0)
+        assert p.app.note == "1 cheat added"
+    }
+}
+
+test "no other problem of the pick hides that a game found no room, and the next pick does" {
+    let p = library_of_two()
+    p.full = true
+    p.give("New.gb", counting_rom(3, false))
+    for name in ["nobody.cht", "broken.gb", "G1.gb"] { p.give(name, content(name)) }
+    p.step(0.0)
+    p.run(3)
+    assert p.app.note == "No room for this game" && p.app.index.games.len() == 2
+    p.full = false
+    p.give("nobody.cht", std.bytes.of_str(many_codes(3)))
+    p.step(0.0)
+    assert p.app.note == "Open the game first"
+}
+
+test "behind a question the pick goes on, and its problem stays while it is on the screen" {
+    for wait in [10.0f64, 3100.0] {
+        let p = library_of_two()
+        p.stored.insert(key("sav", id_of(counting_rom(1, false))), Vec.filled<u8>(0x2000, 9))
+        for name in ["broken.gb", "G1.sav", "G2.cht"] { p.give(name, content(name)) }
+        p.step(0.0)
+        p.run(3)
+        assert p.app.view == .Sheet && p.app.note == "Not a Game Boy file"
+        p.step(wait)
+        p.type_key("Escape")
+        p.run(3)
+        assert kept_of(p, 2) == 3 && p.app.note == if wait > 3000.0 { "3 cheats added" } else { "Not a Game Boy file" }
+    }
+}
+
+test "a list that found no room is told of, although the next one did" {
+    let p = library_of_two()
+    p.late = true
+    for name in ["G1.cht", "G2.cht"] { p.give(name, content(name)) }
+    p.step(0.0)
+    p.full = true
+    p.deliver()
+    p.step(16.0)
+    p.full = false
+    deliver_all(mut p)
+    assert kept_of(p, 1) == 0 && kept_of(p, 2) == 3 && p.app.note == "Not saved: no room on this device"
 }

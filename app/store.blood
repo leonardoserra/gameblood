@@ -169,7 +169,7 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
         // A list of cheats goes to the open game.
         if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
         if total > LARGEST_ARCHIVE {
-            app.say("This file is too large")
+            app.report("This file is too large", true)
             return
         }
     }
@@ -202,7 +202,7 @@ pub fn App.received(mut app: App) {
 priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
     let file = read_file(name, move data)
     match file.content {
-        .Bad(message) => app.say(message)
+        .Bad(message) => app.report(message, true)
         // Its game may come later in the same pick.
         .Save | .Cheats => app.saves.push(move file)
         .Game(system) => {
@@ -214,7 +214,7 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
             if gone { app.gone = .None }
             if gone || !app.fresh.contains(id) { app.store(key("rom", id), move file.data) }
             if app.index.find(id) is .Some(_) {
-                app.say("Already in the library")
+                app.report("Already in the library", false)
                 return
             }
             let title = plain(title_of(file.name))
@@ -261,8 +261,7 @@ fn App.finish_adding(mut app: App) {
             app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem }
         }
         let .Some(i) = found else {
-            // Perhaps it just left for want of room.
-            if app.note != NO_ROOM { app.say(if codes { "Open the game first" } else { "No game with the name of this save" }) }
+            app.report(if codes { "Open the game first" } else { "No game with the name of this save" }, true)
             continue
         }
         let id = app.index.games[i].id
@@ -293,7 +292,7 @@ fn App.import_save(mut app: App, id: u64) {
     if app.save.len() == 0 { return }
     app.store(key("sav", id), std.mem.take(mut app.save))
     app.ask(.Delete, key("now", id))
-    app.say("Save imported")
+    app.report("Save imported", false)
 }
 
 /// A stored value has come, empty when there is none.
@@ -368,7 +367,7 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
                 }
                 app.waiting = .Nothing
                 app.save = []
-                app.say(if missing { GONE } else { "This save does not fit the game" })
+                app.report(if missing { GONE } else { "This save does not fit the game" }, true)
                 return
             }
             if name != key("sav", id) { return }
@@ -407,7 +406,7 @@ priv fn App.not_stored(mut app: App, name: str) {
         app.added = std.num.max(app.added, 1) - 1
         app.forget(id)
         app.scroll_to(app.scroll)
-        app.say(NO_ROOM)
+        app.report(NO_ROOM, true)
         return
     }
     if app.machine.len() != 0 {
@@ -418,5 +417,5 @@ priv fn App.not_stored(mut app: App, name: str) {
         if name == key("cheat", app.id) { app.cheats_failed = true }
     }
     // The index fails together with the game.
-    if app.note != NO_ROOM { app.say("Not saved: no room on this device") }
+    if app.note != NO_ROOM { app.report("Not saved: no room on this device", true) }
 }

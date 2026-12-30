@@ -292,8 +292,8 @@ fn App.note_box(app: App) -> Note {
         // Not on the rows.
         let lcd = app.layout().lcd
         room = Rect { x: lcd.x + 8.0, w: lcd.w - 16.0, ..lcd }
-    } else if app.view == .Cheats {
-        // On the title and not on the row that is new.
+    } else if app.view == .Cheats || app.view == .Sheet {
+        // On the title of the cheats and not on the row that is new, or above the question.
         room = Rect { h: app.room().y - safe.y, ..room }
     } else if app.view == .Game {
         note = Note { line_height: 10.0, size: 1.0, space: 3.0, ..note }

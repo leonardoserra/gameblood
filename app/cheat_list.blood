@@ -11,6 +11,7 @@ priv struct CheatList {
 struct Added {
     /// Ready to be shown.
     message: str
+    problem: bool
     /// The first cheat of the text in the list, whether it is new or not.
     first: Option<u64>
     /// The list is not what it was.
@@ -44,7 +45,7 @@ fn write_cheat_list(cheats: Vec<Cheat>) -> Vec<u8> {
 /// Adds the cheats of a text. One alone is on at once. Of several none is, because lists hold variants that exclude
 /// each other.
 fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
-    if text.len() > LONGEST_TEXT { return Added { message: "This list is too large", first: .None, changed: false } }
+    if text.len() > LONGEST_TEXT { return Added { message: "This list is too large", problem: true, first: .None, changed: false } }
     let read = read_cheats(std.text.from_utf8_lossy(text), system)
     let before = cheats.len()
     let kept: u64 = 0
@@ -83,7 +84,7 @@ fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
     } else {
         "$count cheats added"
     }
-    Added { message, first, changed }
+    Added { message, problem: full || read.problem != "", first, changed }
 }
 
 /// The game whose name a list of cheats bears. RetroArch adds the device to it: `Tetris (World) (GameShark).cht`.
@@ -132,7 +133,7 @@ fn App.add_cheats(mut app: App, text: [u8]) {
             app.mark_all()
         }
     }
-    app.say(added.message)
+    app.report(added.message, added.problem)
 }
 
 /// A list for a game that is not open.
@@ -141,7 +142,7 @@ fn App.store_added(mut app: App, i: u64, stored: [u8]) {
     let text = std.mem.take(mut app.save)
     let added = add_codes(mut cheats, text, app.index.games[i].system)
     if added.changed { app.store(key("cheat", app.index.games[i].id), write_cheat_list(cheats)) }
-    app.say(added.message)
+    app.report(added.message, added.problem)
 }
 
 /// After any change to the list of the open game.

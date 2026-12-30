@@ -62,6 +62,8 @@ pub struct App {
     motion: Option<Motion>
     note: str
     note_since: f64
+    /// The message tells of a problem with a pick that is not finished.
+    trouble: bool
     undo: Undo
     dirty: Vec<Area>
     commands: Vec<Command>
@@ -142,6 +144,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         motion: .None
         note: ""
         note_since: NEXT_TICK
+        trouble: false
         undo: Undo.none()
         dirty: Vec.with_capacity<Area>(16)
         commands: []
@@ -251,6 +254,7 @@ pub fn App.tick(mut app: App, now: f64, queued: u32, sample_rate: u32) -> u32 {
     }
     if !app.visible { return 0 }
     app.finish_adding()
+    if app.saves.len() == 0 && app.waiting == .Nothing { app.trouble = false }
     app.move_on()
     let gliding = app.glide(passed)
     app.settle()
@@ -310,7 +314,15 @@ fn App.say(mut app: App, text: str) {
     app.note = text.clone()
     app.note_since = NEXT_TICK
     app.undo = Undo.none()
+    app.trouble = false
     app.mark_note()
+}
+
+/// What came of a file. Until the pick is finished, a problem stays for the person to see, unless another one follows.
+fn App.report(mut app: App, text: str, problem: bool) {
+    if app.trouble && (!problem || app.note == NO_ROOM) { return }
+    app.say(text)
+    app.trouble = problem
 }
 
 fn App.screen_area(app: App) -> Area { area_of(Rect { x: 0.0, y: 0.0, w: app.screen.width, h: app.screen.height }, app.screen.scale) }
