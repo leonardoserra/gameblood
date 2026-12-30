@@ -1,0 +1,240 @@
+namespace app
+
+/// Names and codes as they are stored, or the problem.
+priv fn read(text: str, system: System) -> str {
+    let found = read_cheats(text, system)
+    let out = ""
+    for cheat in found.cheats { out.push("${cheat.name}: ${cheat.codes.trim().replace("\n", "/")}; ") }
+    out.push(found.problem)
+    out
+}
+
+fn code_line(a: u32, b: u32, width: u64) -> str { "${hex(a.to_u64(), 8)} ${hex(b.to_u64(), width)}" }
+
+/// `decrypt` forwards
+@overflow(wrap)
+fn encrypt(line: Line, seeds: [u32; 4]) -> Line {
+    let a = line.a
+    let b = line.b
+    let sum: u32 = 0
+    for _ in 0..32u64 {
+        sum += 0x9e37_79b9
+        a += ((b << 4) + seeds[0]) ^ (b + sum) ^ ((b >> 5) + seeds[1])
+        b += ((a << 4) + seeds[2]) ^ (a + sum) ^ ((a >> 5) + seeds[3])
+    }
+    Line { a, b }
+}
+
+/// `Key.decrypt` forwards
+priv fn Key.encrypt(key: Key, line: Line) -> Line {
+    let code = ((line.a.to_u64() << 16) | line.b.to_u64()) ^ key.low ^ key.last
+    for shift in [8u32, 16, 32] { code ^= code >> shift }
+    code ^= key.high
+    for shift in [8u32, 16, 32] { code ^= (code << shift) & 0xffff_ffff_ffff }
+    code ^= key.first
+    for i in 0..48u64 {
+        let one = place(i)
+        let other = place(key.order[i].to_u64())
+        if ((code >> one) ^ (code >> other)) & 1 != 0 { code ^= (1 << one) | (1 << other) }
+    }
+    Line { a: (code >> 16).to_u32(), b: (code & 0xffff).to_u32() }
+}
+
+test "a GameShark code of the Game Boy is taken for memory and high registers and for the banks that exist" {
+    for code in ["010938C1", "00FF00A0", "01FFFFDF", "010080FF", "010000FE", "01FFFEFF", "800100A0", "8F0100BF", "900100D0", "970100D0"] {
+        assert read(code, .Color) == "Cheat 1: $code; "
+        assert read(code, .Pocket) == "Cheat 1: $code; "
+    }
+    // The program, video memory, a repeat of the work RAM, IE, and banks that no console has
+    for code in ["0109FF7F", "01090000", "01090080", "0109FF9F", "010900E0", "0109FFFD", "0109FFFF", "020900C0", "7F0900C0", "980900D0", "A00900C0"] {
+        assert read(code, .Color) == "Line 1 is not a code for this console"
+    }
+}
+
+test "a Game Genie code holds the new byte, the address and the old byte" {
+    // GI is the old byte XOR BA, rotated left by 2. Infinite lives: DEC A or DEC (HL) becomes NOP.
+    for case in [(0x3du8, "001-23C-19E"), (0x35, "001-23C-3FE"), (0x00, "001-23C-E6A")] {
+        let p = Program.new()
+        for word in words(case.1, 1) { p.add_boy_code(word.group.digits, word.group.count)? }
+        let c = p.changes[0]
+        assert c.at == 0x3123 && c.value == 0 && c.old == .Some(case.0)
+    }
+    let p = Program.new()
+    p.add_boy_code(0xfa_4c1b, 6)?
+    assert p.changes[0].at == 0x44c1 && p.changes[0].value == 0xfa && p.changes[0].old == .None
+}
+
+test "a Game Genie code outside of the program is refused" {
+    assert read("001-237", .Pocket) == "Line 1 is not a code for this console"
+    assert read("001-238", .Pocket) == "Cheat 1: 001-238; "
+}
+
+test "the parts of a Game Genie code may be separated like codes" {
+    assert read("Lives\n003+7E8+B3A", .Pocket) == "Lives: 003-7E8-B3A; "
+    assert read("003 7E8", .Pocket) == "Cheat 1: 003-7E8; "
+    assert read("003 7E8 B3A 004 7E8 B3A", .Pocket) == "Cheat 1: 003-7E8-B3A/004-7E8-B3A; "
+    assert read("Level 100\n01FF00C0", .Pocket) == "Level 100: 01FF00C0; "
+}
+
+test "known codes of each cipher of the Advance are read" {
+    // Two pairs whose plain form is known, and a line in the same version: 8 bits at 02000608
+    assert read("8212A4CD CA2569BD", .Advance) == "Cheat 1: 1 2202DE90 09010902; "
+    assert read("4DB57560 4994570B", .Advance) == "Cheat 1: 3 00200608 0000007F; "
+    assert read("90173540 1263\nC8AD366D 81F1", .Advance) == "Cheat 1: 3202566A 0001; "
+}
+
+test "codes come out as they went into each cipher" {
+    let r = std.rand.seeded(8)
+    for _ in 0..2000u64 {
+        let a = r.next().to_u32()
+        let line = Line { a, b: r.next().to_u32() }
+        for seeds in [SEEDS_1, SEEDS_3] {
+            let back = decrypt(encrypt(line, seeds), seeds)
+            assert back.a == line.a && back.b == line.b
+        }
+        let key = Key.new(Line { a: 0x9000_0000 | (r.next().to_u32() & 0x0fff_ffff), b: r.next().to_u32() & 0xffff })
+        let back = key.decrypt(key.encrypt(Line { a, b: line.b & 0xffff }))
+        assert back.a == a && back.b == line.b & 0xffff
+    }
+}
+
+test "encrypted and plain codes of both versions with 8 and 8 digits are told apart" {
+    let r = std.rand.seeded(9)
+    for _ in 0..300u64 {
+        let offset = r.below(0x10000).to_u32() * 4
+        // Two writes of a word: one code would do for most, but not for all.
+        let one = [Line { a: 0x2200_0000 | offset, b: r.next().to_u32() }, Line { a: 0x0200_0000 | offset, b: r.below(256).to_u32() }]
+        let three = [Line { a: 0x0420_0000 | offset, b: r.next().to_u32() }, Line { a: 0x0020_0000 | offset, b: r.below(256).to_u32() }]
+        for case in [(one, SEEDS_1, "1 "), (three, SEEDS_3, "3 ")] {
+            let plain = ""
+            let hidden = ""
+            let stored = ""
+            for line in case.0 {
+                let e = encrypt(line, case.1)
+                plain.push("${code_line(line.a, line.b, 8)}+")
+                hidden.push("${code_line(e.a, e.b, 8)}+")
+                stored.push("${case.2}${code_line(line.a, line.b, 8)}\n")
+            }
+            assert read_cheats(plain, .Advance).cheats[0].codes == stored
+            assert read_cheats(hidden, .Advance).cheats[0].codes == stored
+        }
+    }
+}
+
+test "addresses in the mirrors of a memory are taken, but only if nothing else fits" {
+    let mirror = encrypt(Line { a: 0x022b_1234, b: 9 }, SEEDS_3)
+    assert read(code_line(mirror.a, mirror.b, 8), .Advance) == "Cheat 1: 3 022B1234 00000009; "
+    let r = std.rand.seeded(10)
+    let mirrored: u64 = 0
+    for _ in 0..4000u64 {
+        // Decrypted as version 3, a code of version 1 names a mirror by chance.
+        let line = Line { a: 0x0200_0000 | r.below(0x4_0000).to_u32(), b: r.below(256).to_u32() }
+        let e = encrypt(line, SEEDS_1)
+        if (try compile(.Replay3, [decrypt(e, SEEDS_3)], false)).is_ok() { mirrored += 1 }
+        if (try compile(.Replay3, [decrypt(e, SEEDS_3)], true)).is_ok() { continue }
+        assert read(code_line(e.a, e.b, 8), .Advance) == "Cheat 1: 1 ${code_line(line.a, line.b, 8)}; "
+    }
+    assert mirrored > 10
+}
+
+test "a line with a key serves the cheats after it, plain ones included" {
+    let key = Key.new(Line { a: 0x930c_fe0e, b: 0x61a7 })
+    let lives = key.encrypt(Line { a: 0x3200_1234, b: 9 })
+    let gold = key.encrypt(Line { a: 0x8200_5678, b: 999 })
+    let hook = key.encrypt(Line { a: 0x1004_f754, b: 7 })
+    let list = "Must be on\n930CFE0E61A7 ${code_line(hook.a, hook.b, 4)}\nLives\n${code_line(lives.a, lives.b, 4)}\nPlain\n33001234 0005\nGold\n${code_line(gold.a, gold.b, 4)}"
+    assert read(list, .Advance) == "Lives: 32001234 0009; Plain: 33001234 0005; Gold: 82005678 03E7; "
+}
+
+test "separators, line breaks, case and a dollar sign in codes mean nothing" {
+    let code = "Cheat 1: 010938C1/01FF00D0; "
+    for text in ["010938C1+01FF00D0", "010938c1\n01ff00d0", "$010938C1; $01FF00D0", "  010938C1:01FF00D0\r\n\r\n", "010938C1,\t01FF00D0\n\n"] { assert read(text, .Color) == code }
+    let advance = "Cheat 1: 32001234 0009/82005678 03E7; "
+    for text in ["32001234 0009 82005678 03E7", "320012340009\n8200567803E7", "32001234\n0009\n82005678:03e7", "32001234+0009+82005678+03E7"] { assert read(text, .Advance) == advance }
+    assert read("8212A4CDCA2569BD", .Advance) == "Cheat 1: 1 2202DE90 09010902; "
+}
+
+test "a name stands before its codes, on their line or on its own, or behind them" {
+    assert read("Infinite lives 010938C1", .Pocket) == "Infinite lives: 010938C1; "
+    assert read("Infinite lives: 010938C1", .Pocket) == "Infinite lives: 010938C1; "
+    assert read("010938C1 - Infinite lives", .Pocket) == "Infinite lives: 010938C1; "
+    assert read("Infinite lives\n\n010938C1 (player 1)\n010939C1 (player 2)", .Pocket) == "Infinite lives: 010938C1; (player 2): 010939C1; "
+    assert read("One\n010938C1\n010939C1\nTwo\n01093AC1", .Pocket) == "One: 010938C1/010939C1; Two: 01093AC1; "
+    assert read("One 010938C1\nTwo 010939C1\n01093AC1", .Pocket) == "One: 010938C1; Two: 010939C1/01093AC1; "
+}
+
+test "numbers in a name are no codes" {
+    assert read("Have 9999 32001234 0009", .Advance) == "Have 9999: 32001234 0009; "
+    assert read("Money 99999999\n32001234 0009", .Advance) == "Money 99999999: 32001234 0009; "
+    assert read("Year 2006\n32001234 0009\nStage 1000000\n32001234 0008", .Advance) == "Year 2006: 32001234 0009; Stage 1000000: 32001234 0008; "
+}
+
+test "a name is cut at 40 characters, not in the middle of one" {
+    let name = ""
+    for _ in 0..41u64 { name.push("é") }
+    let found = read_cheats("$name\n010938C1", .Pocket)
+    assert found.cheats[0].name.len() == 80
+}
+
+test "a list of RetroArch is read by its numbers, whatever order its lines have" {
+    let list = """
+        cheats = 4
+
+        cheat0_desc = "Lives 010900C0"
+        cheat0_code = "010938C1+010939C1"
+        cheat0_enable = true
+
+        cheat1_code = "01093AC1"
+        cheat1_desc = "The "L" key"
+        cheat2_desc = ""
+        cheat2_code = "01093BC1"
+        cheat3_desc = "Empty"
+        cheat3_code = ""
+        cheat4_desc = "Cut off"
+        cheat4_code = "01093CC1
+        """
+    assert read(list, .Pocket) == "Lives 010900C0: 010938C1/010939C1; The \"L\" key: 01093AC1; Cheat 3: 01093BC1; Cut off: 01093CC1; "
+}
+
+test "a problem names the line, and the other cheats are kept" {
+    assert read("One 010938C1\nTwo\n010939C1\n01090040\nThree 01093AC1", .Pocket) == "One: 010938C1; Three: 01093AC1; Line 4 is not a code for this console"
+    assert read("cheat0_desc = \"A\"\ncheat0_code = \"N/A\"\ncheat1_code = \"010938C1\"", .Pocket) == "Cheat 1: 010938C1; Line 2 is not a code for this console"
+    // Codes of another console, a digit too many, a half that is missing
+    assert read("32001234 0009", .Pocket) == "Line 1 is not a code for this console"
+    assert read("010938C1", .Advance) == "Line 1 is not a code for this console"
+    assert read("001-23C-19E", .Advance) == "Line 1 is not a code for this console"
+    assert read("320012345 0009", .Advance) == "Line 1 is not a code for this console"
+    assert read("Lives\n32001234 0009\n82001234", .Advance) == "Line 3 is not a code for this console"
+    assert read("32001234 0009 2202DE90 09010902", .Advance) == "Line 1 is not a code for this console"
+}
+
+test "what cannot work is explained" {
+    assert read("0D24206E", .Pocket) == "Xploder codes with 0D cannot be read"
+    assert read("$0C24206E", .Pocket) == "Xploder codes with 0C cannot be read"
+    assert read("8C243F2A", .Color) == "Xploder codes with 8C cannot be read"
+    assert read("Gold 01??38C1", .Pocket) == "Replace ?? with a value"
+    assert read("Gold\n32001234 00XX", .Advance) == "Replace ?? with a value"
+    assert read("8A112345 00000001", .Advance) == "This code needs the device's button"
+    assert read("00000000 12200000 00000001 00000000", .Advance) == "This code needs the device's button"
+    assert read("80F00000 00000010", .Advance) == "This code needs the device's button"
+    assert read("00000000 08001000", .Advance) == "This code only slows the game down"
+    assert read("DEADFACE 00001234 6CDF6CC7 DC1F9E61", .Advance) == "Codes after DEADFACE cannot be read"
+    let dead = encrypt(Line { a: 0xdead_face, b: 0x1234 }, SEEDS_3)
+    assert read("${code_line(dead.a, dead.b, 8)} 6CDF6CC7 DC1F9E61", .Advance) == "Codes after DEADFACE cannot be read"
+}
+
+test "codes that only start a device are left out" {
+    let start = "Must be on\n000084F5 000A 100193C0 0007"
+    assert read(start, .Advance) == "This code is not needed here"
+    assert read("$start\nLives\n32001234 0009", .Advance) == "Lives: 32001234 0009; "
+    assert read("C4000600 00008401 44525042 001DC0DE", .Advance) == "This code is not needed here"
+    assert read("F8017F8C 00000101 45383841 001DC0DE", .Advance) == "This code is not needed here"
+    assert read("", .Advance) == "No codes found"
+    assert read("Hello", .Pocket) == "No codes found"
+}
+
+test "a code with more work than a frame can bear is refused" {
+    assert read("0020 0000", .Advance) == "No codes found"
+    assert read("00200000 00FFFF01", .Advance) == "Cheat 1: 3 00200000 00FFFF01; "
+    assert read("00200000 01000001", .Advance) == "Line 1 is not a code for this console"
+}

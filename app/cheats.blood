@@ -1,0 +1,480 @@
+namespace app
+
+/// One cheat of a game.
+@derive(Eq, bind.Pack)
+pub struct Cheat {
+    pub name: str
+    /// Its codes in the form that the engine reads: checked, decrypted, one per line. Only `cheats.blood` looks inside.
+    pub codes: str
+    pub on: bool
+}
+
+/// What a text holds.
+pub struct ReadCheats {
+    /// All of them switched off, in the order of the text.
+    pub cheats: Vec<Cheat>
+    /// The first problem, ready to be shown. Empty when every line was understood.
+    pub problem: str
+}
+
+/// Hex digits without a gap. `ABC-DEF` counts as 6 digits, `ABC-DEF-GHI` as 9.
+@derive(Copy)
+priv struct Group {
+    digits: u64
+    /// 0: no code at all. `ODD`: digits, but no code has that many.
+    count: u64
+    /// The person has to fill in some digits.
+    open: bool
+    /// Number of the line in the text.
+    line: u64
+}
+
+priv const ODD: u64 = 99
+
+/// A part of a line between separators.
+@derive(Copy)
+priv struct Word {
+    from: u64
+    to: u64
+    group: Group
+}
+
+/// The cheat that is being read, and what came before it.
+priv struct Reader {
+    system: System
+    found: ReadCheats
+    /// Codes were understood that only start a device or name a game.
+    needless: bool
+    /// Of the Xploder and CodeBreaker for the Advance: one line sets it for all that follow.
+    key: Option<Key>
+    name: str
+    groups: Vec<Group>
+    /// An Advance code waits for its second half.
+    half: bool
+}
+
+priv const NAME_LENGTH: u64 = 40
+
+/// Reads codes as they were printed in magazines, whole lists, and the `.cht` lists of RetroArch.
+pub fn read_cheats(text: str, system: System) -> ReadCheats {
+    let r = Reader { system, found: ReadCheats { cheats: [], problem: "" }, needless: false, key: .None, name: "", groups: [], half: false }
+    let lines = text.lines()
+    let listed = false
+    for line in lines { if entry_of(line) is .Some(_) { listed = true } }
+    let index = ""
+    for i in 0..lines.len() {
+        if !listed {
+            r.read_line(lines[i], i + 1)
+            continue
+        }
+        let .Some(entry) = entry_of(lines[i]) else { continue }
+        if entry.index != index {
+            r.finish()
+            index = entry.index.clone()
+        }
+        match entry.field {
+            "desc" => r.name = entry.value.trim()
+            "code" => for word in words(entry.value, i + 1) { r.groups.push(word.group) }
+            _ => {}
+        }
+    }
+    r.finish()
+    if r.found.cheats.len() == 0 && r.found.problem == "" {
+        r.found.problem = if r.needless { "This code is not needed here" } else { "No codes found" }
+    }
+    move r.found
+}
+
+/// `cheat12_desc = "Infinite lives"`
+priv struct Entry {
+    index: str
+    field: str
+    value: str
+}
+
+priv fn entry_of(line: str) -> Option<Entry> {
+    let text = line.trim()
+    if !text.starts_with("cheat") { return .None }
+    let at: u64 = 5
+    while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' { at += 1 }
+    if at == 5 || at == text.len() || text.byte(at) != '_' { return .None }
+    let equals = text.find("=") catch { NotFound {} => return .None }
+    if equals < at { return .None }
+    let from = equals + 1
+    while from < text.len() && text.byte(from) <= ' ' { from += 1 }
+    if from < text.len() && text.byte(from) == '"' { from += 1 }
+    let to = if text.len() > from && text.ends_with("\"") { text.len() - 1 } else { text.len() }
+    .Some(Entry { index: text[5..at].clone(), field: text[at + 1..equals].trim().clone(), value: text[from..to].clone() })
+}
+
+/// A line of a text that a person typed or copied: a name, codes, or both.
+priv fn Reader.read_line(mut r: Reader, line: str, number: u64) {
+    let parts = words(line, number)
+    if parts.len() == 0 { return }
+    let only_digits = true
+    for part in parts { if part.group.count == 0 { only_digits = false } }
+    // Codes stand at the beginning or at the end of the line.
+    let half = r.half
+    let leading: u64 = 0
+    let trailing: u64 = 0
+    for i in 0..parts.len() {
+        let count = parts[i].group.count
+        let code = count != 0 && (count != 4 || half) && ((count != 3 && count != ODD) || (only_digits && parts.len() != 1))
+        half = code && !half && r.system == .Advance && (count == 8 || count == ODD)
+        trailing = if code { trailing + 1 } else { 0 }
+        if code && leading == i { leading += 1 }
+    }
+    // Half a code behind words is a number in a name.
+    let from = if trailing != 0 && (trailing == parts.len() || !half) { parts.len() - trailing } else { 0 }
+    let to = if from != 0 || trailing == parts.len() { parts.len() } else { leading }
+    let rest = if from != 0 { line[..parts[from].from] } else if to != parts.len() { line[parts[to].from..] } else { "" }
+    // Behind the first code of a cheat that has its name already stands a remark.
+    if rest != "" && !(from == 0 && to != 0 && r.name != "" && r.groups.len() == 0) {
+        r.finish()
+        r.name = bare(rest)
+    }
+    for part in parts[from..to] { r.groups.push(part.group) }
+    r.half = half && to == parts.len()
+}
+
+/// A name without what separates it from the code.
+priv fn bare(text: str) -> str {
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && is_mark(text.byte(from)) { from += 1 }
+    while to > from && is_mark(text.byte(to - 1)) { to -= 1 }
+    text[from..to].clone()
+}
+
+priv fn is_mark(byte: u8) -> bool { is_separator(byte) || byte == '-' || byte == '=' }
+
+priv fn is_separator(byte: u8) -> bool { byte <= ' ' || byte == '+' || byte == ':' || byte == ';' || byte == ',' }
+
+priv fn words(line: str, number: u64) -> Vec<Word> {
+    let found: Vec<Word> = []
+    let bytes: [u8] = line
+    let at: u64 = 0
+    while at < bytes.len() {
+        let from = at
+        while at < bytes.len() && !is_separator(bytes[at]) { at += 1 }
+        if at != from { found.push(Word { from, to: at, group: group_of(bytes[from..at], number) }) }
+        at += 1
+    }
+    found
+}
+
+@overflow(wrap)
+priv fn group_of(word: [u8], line: u64) -> Group {
+    let none = Group { digits: 0, count: 0, open: false, line }
+    let text = if word[0] == '$' { word[1..] } else { word }
+    let genie = (text.len() == 7 || text.len() == 11) && text[3] == '-'
+    let group = none
+    let decimal = false
+    for i in 0..text.len() {
+        let byte = text[i]
+        if genie && i & 3 == 3 {
+            if byte != '-' { return none }
+            continue
+        }
+        let digit: u8 = match byte {
+            '?' | '*' | 'X' | 'x' | 'Y' | 'y' => {
+                group.open = true
+                0
+            }
+            _ => std.enc.HEX_VALUES[byte]
+        }
+        if digit > 15 { return none }
+        if byte <= '9' { decimal = true }
+        group.digits = (group.digits << 4) | digit.to_u64()
+        group.count += 1
+    }
+    if genie || group.count == 3 || group.count == 4 || group.count == 8 || group.count == 12 || group.count == 16 { return group }
+    group.count = if group.count >= 7 && decimal { ODD } else { 0 }
+    group
+}
+
+/// The current cheat is complete.
+priv fn Reader.finish(mut r: Reader) {
+    let name = std.mem.take(mut r.name)
+    let groups = std.mem.take(mut r.groups)
+    r.half = false
+    if groups.len() == 0 { return }
+    let codes = r.read_codes(groups) catch {
+        Problem { message } => {
+            if r.found.problem == "" { r.found.problem = message }
+            return
+        }
+    }
+    if codes == "" {
+        r.needless = true
+        return
+    }
+    if name == "" { name = "Cheat ${r.found.cheats.len() + 1}" }
+    r.found.cheats.push(Cheat { name: shortened(name), codes: move codes, on: false })
+}
+
+priv fn shortened(name: str) -> str {
+    let characters: u64 = 0
+    for i in 0..name.len() {
+        // Not in the middle of a character
+        if name.byte(i) & 0xc0 != 0x80 {
+            if characters == NAME_LENGTH { return name[..i].clone() }
+            characters += 1
+        }
+    }
+    name.clone()
+}
+
+priv struct Problem { message: str }
+
+priv fn not_a_code(line: u64) -> Problem { Problem { message: "Line $line is not a code for this console" } }
+
+/// The text for `Cheat.codes`. Empty: the codes do nothing that is needed here.
+priv fn Reader.read_codes(mut r: Reader, groups: [Group]) -> str fails { Problem } {
+    for group in groups { if group.open { fail Problem { message: "Replace ?? with a value" } } }
+    if r.system == .Advance { return r.read_advance(groups)? }
+    let codes = ""
+    let p = Program.new()
+    for group in joined(groups) {
+        let start = group.digits >> 24
+        if group.count == 8 && (start == 0x0d || start == 0x0c || start == 0x8c) {
+            fail Problem { message: "Xploder codes with ${hex(start, 2)} cannot be read" }
+        }
+        p.add_boy_code(group.digits, group.count) catch { BadCode {} => fail not_a_code(group.line) }
+        let digits = hex(group.digits, group.count)
+        codes.push(match group.count {
+            8 => digits.clone()
+            6 => "${digits[..3]}-${digits[3..]}"
+            _ => "${digits[..3]}-${digits[3..6]}-${digits[6..]}"
+        })
+        codes.push("\n")
+    }
+    codes
+}
+
+/// Some lists separate the parts of a Game Genie code like codes: `ABC+DEF+GHI`.
+priv fn joined(groups: [Group]) -> Vec<Group> {
+    let found: Vec<Group> = []
+    let parts: u64 = 0
+    for i in 0..groups.len() {
+        if groups[i].count != 3 {
+            found.push(groups[i])
+            continue
+        }
+        if i == 0 || groups[i - 1].count != 3 {
+            let end = i
+            while end < groups.len() && groups[end].count == 3 { end += 1 }
+            parts = if (end - i) % 3 == 0 { 3 } else { 2 }
+        }
+        let missing = i != 0 && groups[i - 1].count == 3 && found[found.len() - 1].count < 3 * parts
+        if missing {
+            let last = found.len() - 1
+            found[last].digits = (found[last].digits << 12) | groups[i].digits
+            found[last].count += 3
+        } else {
+            found.push(groups[i])
+        }
+    }
+    found
+}
+
+priv fn hex(x: u64, width: u64) -> str {
+    let digits: Vec<u8> = []
+    digits.push_hex(x, width, .Upper)
+    std.text.from_utf8_lossy(digits)
+}
+
+priv fn Reader.read_advance(mut r: Reader, groups: [Group]) -> str fails { Problem } {
+    let lines: Vec<Line> = []
+    let numbers: Vec<u64> = []
+    // Digits of the second half: 4 or 8, the same in all lines.
+    let width: u64 = 0
+    let i: u64 = 0
+    while i < groups.len() {
+        let group = groups[i]
+        let size: u64 = 0
+        let code = group.digits
+        if group.count == 8 && i + 1 < groups.len() {
+            size = groups[i + 1].count
+            i += 1
+            code = if size == 4 { (code << 16) | groups[i].digits } else { (code << 32) | (groups[i].digits & 0xffff_ffff) }
+        } else if group.count == 12 || group.count == 16 {
+            size = group.count - 8
+        }
+        if width == 0 { width = size }
+        if size != width || !(size == 4 || size == 8) { fail not_a_code(group.line) }
+        lines.push(if size == 4 { Line { a: (code >> 16).to_u32(), b: (code & 0xffff).to_u32() } } else { Line { a: (code >> 32).to_u32(), b: code.to_u32() } })
+        numbers.push(group.line)
+        i += 1
+    }
+    let read = try { if width == 4 { r.read_breaker(lines)? } else { read_replay(lines)? } } catch { BadLine { at } => fail not_a_code(numbers[std.num.min(at, numbers.len() - 1)]) }
+    if read.program.refusal != "" { fail Problem { message: read.program.refusal.clone() } }
+    if read.program.effects.len() == 0 && read.program.changes.len() == 0 { return "" }
+    let codes = ""
+    for line in read.lines {
+        codes.push(match read.form {
+            .Breaker => "${hex(line.a.to_u64(), 8)} ${hex(line.b.to_u64(), 4)}\n"
+            .Replay1 => "1 ${hex(line.a.to_u64(), 8)} ${hex(line.b.to_u64(), 8)}\n"
+            .Replay3 => "3 ${hex(line.a.to_u64(), 8)} ${hex(line.b.to_u64(), 8)}\n"
+        })
+    }
+    codes
+}
+
+/// Decrypted lines and what they mean.
+priv struct Read {
+    form: Form
+    lines: Vec<Line>
+    program: Program
+}
+
+/// Lists keep the line with the key in their first cheat, which the device needs before all others. So a key serves
+/// all that follows. Some lists mix in plain codes, and an encrypted code can look like another key.
+priv fn Reader.read_breaker(mut r: Reader, lines: [Line]) -> Read fails { BadLine } {
+    if r.key is .Some(key) {
+        let decrypted = [key.decrypt(line) for line in lines]
+        if (try compile(.Breaker, decrypted, true)).ok() is .Some(program) { return Read { form: .Breaker, lines: move decrypted, program: move program } }
+    }
+    let plain: Vec<Line> = []
+    let own: Option<Key> = .None
+    for line in lines {
+        if own is .Some(key) {
+            plain.push(key.decrypt(line))
+        } else if line.a >> 28 == 9 {
+            own = .Some(Key.new(line))
+        } else {
+            plain.push(line)
+        }
+    }
+    if plain.len() == 0 && r.key.is_some() { fail BadLine { at: 0 } }
+    let program = compile(.Breaker, plain, own.is_some())?
+    if own.is_some() { r.key = own }
+    Read { form: .Breaker, lines: move plain, program: move program }
+}
+
+/// The device's version and whether it is encrypted follow from what gives valid codes in every line. Addresses
+/// in the mirrors of a memory work, and a few published codes use them, but by chance they are 64 times as likely.
+priv fn read_replay(lines: [Line]) -> Read fails { BadLine } {
+    let furthest: u64 = 0
+    for strict in [true, false] {
+        for way in 0..4u64 {
+            let form: Form = if way & 1 == 0 { .Replay3 } else { .Replay1 }
+            let decrypted = if way < 2 { [decrypt(line, if way == 0 { SEEDS_3 } else { SEEDS_1 }) for line in lines] } else { lines.to_vec() }
+            let program = compile(form, decrypted, strict) catch {
+                BadLine { at } => {
+                    furthest = std.num.max(furthest, at)
+                    continue
+                }
+            }
+            return Read { form, lines: move decrypted, program: move program }
+        }
+    }
+    fail BadLine { at: furthest }
+}
+
+/// What a stored cheat does. Stored text can be damaged.
+fn Cheat.program(cheat: Cheat, system: System) -> Program fails { BadLine } {
+    let program = Program.new()
+    let form: Form = .Breaker
+    let lines: Vec<Line> = []
+    for line in cheat.codes.lines() {
+        let groups = words(line, 0)
+        if system != .Advance {
+            for word in groups { program.add_boy_code(word.group.digits, word.group.count) catch { BadCode {} => fail BadLine { at: 0 } } }
+            continue
+        }
+        if groups.len() < 2 { fail BadLine { at: 0 } }
+        if line.starts_with("1 ") { form = .Replay1 }
+        if line.starts_with("3 ") { form = .Replay3 }
+        lines.push(Line { a: groups[groups.len() - 2].group.digits.to_u32(), b: groups[groups.len() - 1].group.digits.to_u32() })
+    }
+    if system == .Advance { program = compile(form, lines, false)? }
+    program
+}
+
+/// GBATEK: the seeds of GameShark and Action Replay version 1 and 2, and of version 3.
+priv const SEEDS_1: [u32; 4] = [0x09f4_fbbd, 0x9681_884a, 0x3520_27e9, 0xf3de_e5a7]
+priv const SEEDS_3: [u32; 4] = [0x7aa9_648f, 0x7fae_6994, 0xc0ef_aad5, 0x4271_2c57]
+
+/// The cipher known as TEA, backwards.
+@overflow(wrap)
+priv fn decrypt(line: Line, seeds: [u32; 4]) -> Line {
+    let a = line.a
+    let b = line.b
+    let sum: u32 = 0xc6ef_3720
+    for _ in 0..32u64 {
+        b -= ((a << 4) + seeds[2]) ^ (a + sum) ^ ((a >> 5) + seeds[3])
+        a -= ((b << 4) + seeds[0]) ^ (b + sum) ^ ((b >> 5) + seeds[1])
+        sum -= 0x9e37_79b9
+    }
+    Line { a, b }
+}
+
+/// GBATEK "Codebreaker Encryption", for codes as numbers of 48 bits.
+struct Key {
+    /// Bit `i` changes places with bit `order[i]`.
+    order: [u8; 48]
+    first: u64
+    last: u64
+    low: u64
+    high: u64
+}
+
+@derive(Copy)
+priv struct Random { state: u32 }
+
+@overflow(wrap)
+priv fn Random.bits(mut r: Random) -> u64 {
+    r.state = r.state * 0x41c6_4e6d + 0x3039
+    (r.state >> 16).to_u64()
+}
+
+priv fn Random.next(mut r: Random) -> u64 {
+    let high = r.bits() & 3
+    let middle = r.bits() & 0x7fff
+    (high << 30) | (middle << 15) | (r.bits() & 0x7fff)
+}
+
+/// 48 bits. GBATEK does not say that the last 16 are in use as well.
+priv fn Random.mask(mut r: Random, rounds: u32) -> u64 {
+    for _ in 0..rounds { r.state = r.next().to_u32() }
+    let high = r.next()
+    (high << 16) | (r.next() & 0xffff)
+}
+
+/// `line` is a code of type 9.
+@overflow(wrap)
+fn Key.new(line: Line) -> Key {
+    let order: [u8; 48] = [0; 48]
+    for i in 0..48u64 { order[i] = i.to_u8() }
+    let random = Random { state: (line.b & 0xff) ^ 0x1111 }
+    for _ in 0..0x50u64 {
+        let i = random.next() % 48
+        let j = random.next() % 48
+        let old = order[i]
+        order[i] = order[j]
+        order[j] = old
+    }
+    random.state = 0x4efa_d1c3
+    let last = random.mask((line.a >> 24) & 0xf)
+    random.state = 0xf254 ^ (line.b >> 8)
+    let first = random.mask(line.b >> 8)
+    Key { order, first, last, low: (line.a & 0xff).to_u64() * 0x0101_0101_0101, high: ((line.a >> 8) & 0xff).to_u64() * 0x0101_0101_0101 }
+}
+
+fn Key.decrypt(key: Key, line: Line) -> Line {
+    let code = (line.a.to_u64() << 16) | line.b.to_u64()
+    for step in 0..48u64 {
+        let i = 47 - step
+        let one = place(i)
+        let other = place(key.order[i].to_u64())
+        if ((code >> one) ^ (code >> other)) & 1 != 0 { code ^= (1 << one) | (1 << other) }
+    }
+    code ^= key.first
+    code ^= ((code << 8) & 0xffff_ffff_ffff) ^ key.high
+    code ^= (code >> 8) ^ key.low ^ key.last
+    Line { a: (code >> 16).to_u32(), b: (code & 0xffff).to_u32() }
+}
+
+/// The key counts bits from the highest byte of a code on, inside a byte from the lowest bit.
+fn place(i: u64) -> u64 { 40 - (i & 0x38) + (i & 7) }

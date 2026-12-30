@@ -26,6 +26,9 @@ pub struct Machine {
     priv keys: u32
     /// Wall time at the machine's time 0, in its clock units. Only for the clock in a Game Boy cartridge.
     priv start: u64
+    /// What the cheats do in every frame, and what they have changed in the program.
+    priv effects: Vec<Effect>
+    priv patches: Vec<Patch>
 }
 
 pub struct Opened {
@@ -42,7 +45,7 @@ priv const SHADES: [u16; 4] = [0x6f9c, 0x4a94, 0x296a, 0x0862]
 /// The console follows from the content of the ROM. Reserve `gba.padded_size` bytes before filling `rom`, or two
 /// copies are in memory while it grows.
 pub fn Machine.new(move rom: Vec<u8>) -> Machine fails { Refused } {
-    let m = Machine { boy: [], advance: [], unsaved: false, keys: 0, start: 0 }
+    let m = Machine { boy: [], advance: [], unsaved: false, keys: 0, start: 0, effects: [], patches: [] }
     if is_advance(rom) {
         m.advance.push(gba.Gba.new(move rom) catch { gba.BadSize {} => fail Refused { message: "This file is too large" } })
         return m
@@ -66,9 +69,16 @@ pub fn Machine.open(move rom: Vec<u8>, id: u64, save: [u8], state: [u8], now: No
     Opened { machine: move m, resumed, save_refused }
 }
 
-/// Switches the console off and on, with the stored save. If `save_changed`, store that one first.
+/// Switches the console off and on, with the stored save. If `save_changed`, store that one first. The cheats
+/// go on working.
 pub fn Machine.restart(move m: Machine, save: [u8], now: Now) -> Machine fails { Refused } {
+    m.show_patches(false)
+    let effects = std.mem.take(mut m.effects)
+    let patches = std.mem.take(mut m.patches)
     let opened = Machine.open(m.take_rom(), 0, save, [], now)?
+    opened.machine.effects = move effects
+    opened.machine.patches = move patches
+    opened.machine.show_patches(true)
     move opened.machine
 }
 
@@ -104,11 +114,13 @@ pub fn Machine.height(m: Machine) -> u32 { if m.boy.len() != 0 { gb.HEIGHT.to_u3
 pub fn Machine.run_frame(mut m: Machine, draw: bool) -> f64 {
     if m.boy.len() == 0 {
         m.advance[0].run_frame(draw)
+        m.run_cheats()
         return 1.0
     }
     let start = m.boy[0].now
     m.boy[0].run_frame(draw)
     m.tint()
+    m.run_cheats()
     (m.boy[0].now - start).to_f64() / gb.FRAME.to_f64()
 }
 

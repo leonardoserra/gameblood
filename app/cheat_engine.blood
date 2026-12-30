@@ -1,0 +1,522 @@
+namespace app
+
+/// How the lines of an Advance code are to be read.
+@derive(Copy, Eq)
+enum Form {
+    /// Xploder and CodeBreaker: 8 and 4 digits.
+    Breaker
+    /// GameShark and Action Replay version 1 and 2: 8 and 8 digits.
+    Replay1
+    Replay3
+}
+
+/// A line of an Advance code.
+@derive(Copy)
+struct Line {
+    a: u32
+    b: u32
+}
+
+@derive(Copy)
+struct BadCode {}
+
+/// The code in the line at this position is not valid.
+@derive(Copy)
+struct BadLine { at: u64 }
+
+@derive(Copy, Eq)
+priv enum Does {
+    /// `count` times, each time `stride` further and with a value that is higher by `growth`.
+    Write
+    /// To the address that the memory holds, plus `stride`.
+    WriteAt
+    Add
+    Or
+    And
+    /// The others are conditions. If one does not hold, the next `count` effects are left out.
+    Equal
+    NotEqual
+    SignedLess
+    SignedMore
+    Less
+    More
+    AnyBit
+    NoBit
+    Never
+}
+
+/// One of the effects that every frame takes.
+@derive(Copy)
+struct Effect {
+    does: Does
+    /// Bytes: 1, 2 or 4.
+    size: u32
+    /// On a Game Boy, bits 16 to 23 hold the bank: see `gb.Gb.poke`.
+    at: u32
+    value: u32
+    count: u32 = 1
+    stride: u32 = 0
+    growth: u32 = 0
+}
+
+/// New bytes for the game program.
+@derive(Copy)
+struct Change {
+    /// An address on a Game Boy, an offset in the ROM on an Advance.
+    at: u32
+    value: u32
+    /// The byte that has to be there before, on a Game Boy. None: any.
+    old: Option<u8>
+}
+
+/// A byte that a cheat has replaced in the ROM.
+@derive(Copy)
+struct Patch {
+    at: u64
+    old: u8
+    new: u8
+}
+
+/// A condition for the next `codes` codes. Only when all are read it is known how many effects they take.
+@derive(Copy)
+priv struct Condition {
+    effect: u64
+    /// Number of the first code that depends on it.
+    code: u64
+    codes: u64
+}
+
+/// The most memory writes and effects in one frame. No published code comes near.
+priv const MOST_WORK: u64 = 0x1_0000
+
+/// What the codes of one cheat do.
+struct Program {
+    effects: Vec<Effect>
+    changes: Vec<Change>
+    /// The codes are valid but need something that does not exist here. Ready to be shown.
+    refusal: str
+    work: u64
+    /// Addresses in the mirrors of a memory are not accepted.
+    priv strict: bool
+    /// By code: its first effect.
+    priv starts: Vec<u64>
+    priv conditions: Vec<Condition>
+    /// Steps that leave out everything up to the next ELSE or ENDIF.
+    priv blocks: Vec<u64>
+}
+
+fn Program.new() -> Program {
+    Program { effects: [], changes: [], refusal: "", work: 0, strict: false, starts: [], conditions: [], blocks: [] }
+}
+
+/// `TTVVLLHH` of a GameShark, or 6 or 9 digits of a Game Genie: `ABCDEF`, `ABCDEFGHI`. GI is the old byte, XOR
+/// BA, rotated left by 2.
+fn Program.add_boy_code(mut p: Program, digits: u64, count: u64) fails { BadCode } {
+    if count == 8 {
+        let bank = (digits >> 24).to_u32()
+        let at = (((digits & 0xff) << 8) | ((digits >> 8) & 0xff)).to_u32()
+        if !(bank < 2 || bank & 0xf0 == 0x80 || bank & 0xf8 == 0x90) || !((at >= 0xa000 && at < 0xe000) || (at >= 0xfe00 && at < 0xffff)) { fail BadCode {} }
+        p.push(Effect { does: .Write, size: 1, at: (bank << 16) | at, value: ((digits >> 16) & 0xff).to_u32() })
+        return
+    }
+    if count != 6 && count != 9 { fail BadCode {} }
+    let code = (if count == 9 { digits >> 12 } else { digits }).to_u32()
+    let at = (((code & 0xf) << 12) | ((code >> 4) & 0xfff)) ^ 0xf000
+    if at >= 0x8000 { fail BadCode {} }
+    let last = (((digits >> 4) & 0xf0) | (digits & 0xf)).to_u8()
+    p.changes.push(Change { at, value: (code >> 16) & 0xff, old: if count == 9 { .Some(((last >> 2) | ((last & 3) << 6)) ^ 0xba) } else { .None } })
+}
+
+priv fn Program.push(mut p: Program, effect: Effect) {
+    p.effects.push(effect)
+    p.work += if effect.does == .Write { std.num.max(effect.count, 1).to_u64() } else { 1 }
+}
+
+/// Fails if a line does not belong to a valid code of that kind.
+fn compile(form: Form, lines: [Line], strict: bool) -> Program fails { BadLine } {
+    let p = Program.new()
+    p.strict = strict
+    let i: u64 = 0
+    while i < lines.len() && p.refusal == "" {
+        p.starts.push(p.effects.len())
+        let line = lines[i]
+        // The ID of a game, for all devices with 8 and 8 digits
+        let used = if form != .Breaker && line.b == 0x001d_c0de { 1 } else {
+            try {
+                match form {
+                    .Breaker => p.add_breaker(line, lines[i + 1..])?
+                    .Replay1 => p.add_replay1(line, lines[i + 1..])?
+                    .Replay3 => p.add_replay3(line, lines[i + 1..])?
+                }
+            } catch { BadCode {} => fail BadLine { at: i } }
+        }
+        i += used
+        if p.work > MOST_WORK { fail BadLine { at: i - used } }
+    }
+    p.starts.push(p.effects.len())
+    p.end_blocks()
+    for c in p.conditions {
+        let end = p.starts[std.num.min(c.code + c.codes, p.starts.len() - 1)]
+        p.effects[c.effect].count = (end - c.effect - 1).to_u32()
+    }
+    p
+}
+
+priv fn check(valid: bool) fails { BadCode } { if !valid { fail BadCode {} } }
+
+/// Whether a code can mean this address.
+priv fn Program.has(p: Program, at: u32, size: u32) -> bool {
+    let offset = at & 0xff_ffff
+    if p.strict && at & (size - 1) != 0 { return false }
+    match at >> 24 {
+        2 => !p.strict || offset < 0x4_0000
+        3 => !p.strict || offset < 0x8000
+        4 | 5 | 7 => offset < 0x400
+        6 => offset < 0x1_8000
+        _ => false
+    }
+}
+
+priv fn Program.write(mut p: Program, at: u32, value: u32, size: u32) fails { BadCode } {
+    check(p.has(at, size))?
+    p.push(Effect { does: .Write, size, at, value })
+}
+
+/// `codes`: how many of the next codes depend on it.
+priv fn Program.condition(mut p: Program, does: Does, at: u32, value: u32, size: u32, codes: u64) fails { BadCode } {
+    check(p.has(at, size))?
+    p.conditions.push(Condition { effect: p.effects.len(), code: p.starts.len(), codes })
+    p.push(Effect { does, size, at, value })
+}
+
+/// ELSE or ENDIF
+priv fn Program.end_blocks(mut p: Program) {
+    for effect in std.mem.take(mut p.blocks) { p.effects[effect].count = (p.effects.len() - effect - 1).to_u32() }
+}
+
+/// Adds the code that begins with `line`. Returns how many lines it has. GBATEK "Codebreaker Codes".
+priv fn Program.add_breaker(mut p: Program, line: Line, more: [Line]) -> u64 fails { BadCode } {
+    let at = line.a & 0x0fff_ffff
+    let value = line.b
+    match line.a >> 28 {
+        // The checksum of the game, and where the device hooks in
+        0 => check(at < 0x1_0000 && value < 0x10)?
+        1 => check(value < 0x10)?
+        2 => p.change(.Or, at, value, 2)?
+        3 => p.write(at, value & 0xff, 1)?
+        4 => {
+            check(more.len() >= 1 && p.has(at, 2) && more[0].a & 0xffff != 0)?
+            p.push(Effect { does: .Write, size: 2, at, value, count: more[0].a & 0xffff, stride: more[0].b, growth: more[0].a >> 16 })
+            return 2
+        }
+        5 => {
+            // GBATEK says bytes, but the published codes count halfwords. Each line holds three.
+            let size = value.to_u64() * 2
+            let count = (size + 5) / 6
+            check(size != 0 && more.len() >= count)?
+            for i in 0..size {
+                let source = more[i / 6]
+                let digits = (source.a.to_u64() << 16) | source.b.to_u64()
+                p.write(at + i.to_u32(), ((digits >> (40 - 8 * (i % 6)).to_u32()) & 0xff).to_u32(), 1)?
+            }
+            return 1 + count
+        }
+        6 => p.change(.And, at, value, 2)?
+        7 => p.condition(.Equal, at, value, 2, 1)?
+        8 => p.write(at, value, 2)?
+        10 => p.condition(.NotEqual, at, value, 2, 1)?
+        11 => p.condition(.SignedMore, at, value, 2, 1)?
+        12 => p.condition(.SignedLess, at, value, 2, 1)?
+        // Buttons, which are 0 while they are pressed
+        13 => {
+            check(at == 0x20)?
+            p.condition(.NoBit, 0x0400_0130, value, 2, 1)?
+        }
+        14 => p.change(.Add, at, value, 2)?
+        15 => p.condition(.AnyBit, at, value, 2, 1)?
+        _ => fail BadCode {}
+    }
+    1
+}
+
+/// A new value that depends on the old one.
+priv fn Program.change(mut p: Program, does: Does, at: u32, value: u32, size: u32) fails { BadCode } {
+    check(p.has(at, size))?
+    p.push(Effect { does, size, at, value })
+}
+
+priv const BUTTON: str = "This code needs the device's button"
+
+/// GBATEK "Gameshark RAW Codes"
+priv fn Program.add_replay1(mut p: Program, line: Line, more: [Line]) -> u64 fails { BadCode } {
+    let at = line.a & 0x0fff_ffff
+    let value = line.b
+    if p.is_dead(line) { return 1 }
+    match line.a >> 28 {
+        0 => {
+            check(value < 0x100)?
+            p.write(at, value, 1)?
+        }
+        1 => {
+            check(value < 0x1_0000)?
+            p.write(at, value, 2)?
+        }
+        2 => p.write(at, value, 4)?
+        3 => {
+            // One less than the number says, two in each line, filled up with a zero
+            let count = ((line.a & 0xffff) / 2).to_u64()
+            check(line.a >> 16 == 0x3000 && count != 0 && more.len() >= count)?
+            for i in 0..count {
+                p.write(more[i].a, value, 4)?
+                if i + 1 != count || more[i].b != 0 { p.write(more[i].b, value, 4)? }
+            }
+            return 1 + count
+        }
+        6 => {
+            check(line.a >> 24 == 0x60 && value & 0x0fff_0000 == 0)?
+            p.changes.push(Change { at: (line.a & 0xff_ffff) * 2, value: value & 0xffff, old: .None })
+        }
+        8 => {
+            check(value < 0x1_0000 && (line.a >> 20 == 0x8a1 || line.a >> 20 == 0x8a2 || line.a == 0x80f0_0000))?
+            p.refusal = BUTTON
+        }
+        13 => {
+            check(value < 0x1_0000)?
+            p.condition(.Equal, at, value, 2, 1)?
+        }
+        14 => {
+            check(line.a >> 24 == 0xe0 && value >> 28 == 0)?
+            p.condition(.Equal, value, line.a & 0xffff, 2, ((line.a >> 16) & 0xff).to_u64())?
+        }
+        // Where the device hooks in
+        15 => check(at >> 25 == 4 && value < 0x1000)?
+        _ => fail BadCode {}
+    }
+    1
+}
+
+/// It changes the key with a table that only the device has.
+priv fn Program.is_dead(mut p: Program, line: Line) -> bool {
+    if line.a != 0xdead_face || line.b >= 0x1_0000 { return false }
+    p.refusal = "Codes after DEADFACE cannot be read"
+    true
+}
+
+/// GBATEK "Pro Action Replay V3 - RAW Codes"
+priv fn Program.add_replay3(mut p: Program, line: Line, more: [Line]) -> u64 fails { BadCode } {
+    let value = line.b
+    if line.a == 0 { return p.add_special(value, more)? }
+    if p.is_dead(line) { return 1 }
+    let kind = line.a >> 24
+    let action = kind >> 6
+    // 1, 2, 4, and 8 for none
+    let size = 1u32 << ((kind >> 1) & 3)
+    let bits = 8 * std.num.min(size, 4)
+    let fits = bits == 32 || value >> bits == 0
+    if kind & 0x3e == 4 && action == 3 {
+        // Where the device hooks in
+        check(value < 0x1_0000)?
+        return 1
+    }
+    if kind == 0xc6 || kind == 0xc7 {
+        check(kind == 0xc7 || value < 0x1_0000)?
+        p.write(0x0400_0000 | (line.a & 0xff_ffff), value, if kind == 0xc6 { 2 } else { 4 })?
+        return 1
+    }
+    // Adds 0 at address 0. It protects the code before it from a fault of the device.
+    if line.a == 0x8000_0000 && value == 0 { return 1 }
+    check(!p.strict || kind & 1 == 0)?
+    let at = ((line.a & 0xf0_0000) << 4) | (line.a & 0xf_ffff)
+    let compare: Does = match (kind >> 3) & 7 {
+        0 => {
+            check(size != 8 && action != 3)?
+            if action == 2 {
+                check(fits)?
+                p.change(.Add, at, value, size)?
+                return 1
+            }
+            let low = if size == 4 { value } else { value & ((1 << bits) - 1) }
+            let high = if size == 4 { 0 } else { value >> bits }
+            check(p.has(at, if action == 1 { 4 } else { size }))?
+            p.push(if action == 1 {
+                Effect { does: .WriteAt, size, at, value: low, stride: high * size }
+            } else {
+                Effect { does: .Write, size, at, value: low, count: high + 1, stride: size }
+            })
+            return 1
+        }
+        1 => .Equal
+        2 => .NotEqual
+        3 => .SignedLess
+        4 => .SignedMore
+        5 => .Less
+        6 => .More
+        _ => .AnyBit
+    }
+    check(size == 8 || fits)?
+    let does = if size == 8 { Does.Never } else { compare }
+    let width = std.num.min(size, 4)
+    match action {
+        0 | 1 => p.condition(does, at, value, width, (action + 1).to_u64())?
+        2 => {
+            p.blocks.push(p.effects.len())
+            p.change(does, at, value, width)?
+        }
+        // Nothing at all happens until it holds.
+        _ => {
+            check(p.has(at, width))?
+            p.push(Effect { does, size: width, at, value, count: std.u32.MAX })
+        }
+    }
+    1
+}
+
+/// The first 8 digits are 0.
+priv fn Program.add_special(mut p: Program, value: u32, more: [Line]) -> u64 fails { BadCode } {
+    match value {
+        // The end of a list
+        0 => return 1
+        0x4000_0000 => {
+            p.end_blocks()
+            return 1
+        }
+        0x6000_0000 => {
+            // Who comes here from above leaves out the rest.
+            p.push(Effect { does: .Never, size: 1, at: 0, value: 0 })
+            p.end_blocks()
+            p.blocks.push(p.effects.len() - 1)
+            return 1
+        }
+        _ => {}
+    }
+    let kind = value >> 24
+    if value & 0xffff_00ff == 0x0800_0000 {
+        p.refusal = "This code only slows the game down"
+        return 1
+    }
+    check(more.len() >= 1)?
+    let line = more[0]
+    match kind {
+        0x10 | 0x12 | 0x14 => {
+            check(line.b == 0)?
+            p.refusal = BUTTON
+        }
+        0x18 | 0x1a | 0x1c | 0x1e => {
+            check(line.a < 0x1_0000 && line.b == 0)?
+            p.changes.push(Change { at: (value & 0xff_ffff) * 2, value: line.a, old: .None })
+        }
+        0x80 | 0x82 | 0x84 => {
+            let size = 1u32 << ((kind >> 1) & 3)
+            let at = ((value & 0xf0_0000) << 4) | (value & 0xf_ffff)
+            check(p.has(at, size) && (size == 4 || line.a >> (8 * size) == 0))?
+            p.push(Effect { does: .Write, size, at, value: line.a, count: (line.b >> 16) & 0xff, stride: (line.b & 0xffff) * size, growth: line.b >> 24 })
+        }
+        _ => fail BadCode {}
+    }
+    2
+}
+
+/// From now on the cheats that are on work, and no other. The program gets back what others have changed in it.
+pub fn Machine.set_cheats(mut m: Machine, cheats: [Cheat]) {
+    m.show_patches(false)
+    m.patches.clear()
+    m.effects.clear()
+    let work: u64 = 0
+    for cheat in cheats {
+        if !cheat.on { continue }
+        let program = cheat.program(m.system()) catch { BadLine { .. } => continue }
+        if work + program.work > MOST_WORK { continue }
+        work += program.work
+        for effect in program.effects { m.effects.push(effect) }
+        for change in program.changes { m.change_program(change) }
+    }
+}
+
+/// The Game Genie looks at address and old byte of every read. Here every bank that can show up at the address
+/// and holds that byte gets the new one.
+priv fn Machine.change_program(mut m: Machine, change: Change) {
+    if m.boy.len() == 0 {
+        // The clock chip shows its port there.
+        if m.advance[0].clock.exists && change.at >= 0xc4 && change.at < 0xca { return }
+        m.patch(change.at.to_u64(), change.value.to_u8())
+        m.patch(change.at.to_u64() + 1, (change.value >> 8).to_u8())
+        return
+    }
+    let every = m.boy[0].cartridge.low_banks()
+    let banks = m.boy[0].cartridge.rom.len() >> 14
+    for bank in 0..banks {
+        if (bank % every == 0) != (change.at < 0x4000) { continue }
+        let at = (bank << 14) | (change.at & 0x3fff).to_u64()
+        if change.old is .Some(old) { if m.boy[0].cartridge.rom[at] != old { continue } }
+        m.patch(at, change.value.to_u8())
+    }
+}
+
+priv fn Machine.patch(mut m: Machine, at: u64, new: u8) {
+    let size = if m.boy.len() != 0 { m.boy[0].cartridge.rom.len() } else { m.advance[0].rom.len() }
+    if at >= size || m.patches.len() == MOST_WORK { return }
+    let old = if m.boy.len() != 0 { m.boy[0].cartridge.rom[at] } else { m.advance[0].rom[at] }
+    m.patches.push(Patch { at, old, new })
+    m.write_program(at, new)
+}
+
+priv fn Machine.write_program(mut m: Machine, at: u64, byte: u8) {
+    if m.boy.len() != 0 { m.boy[0].cartridge.rom[at] = byte } else { m.advance[0].rom[at] = byte }
+}
+
+/// Puts the changes of the cheats into the program, or takes them out: the last one first, because several can
+/// change the same byte.
+fn Machine.show_patches(mut m: Machine, shown: bool) {
+    let count = m.patches.len()
+    for i in 0..count {
+        let patch = m.patches[if shown { i } else { count - 1 - i }]
+        m.write_program(patch.at, if shown { patch.new } else { patch.old })
+    }
+}
+
+/// Once per frame, at the start of the vertical blank, as the devices do it.
+@overflow(wrap)
+fn Machine.run_cheats(mut m: Machine) {
+    let i: u64 = 0
+    while i < m.effects.len() {
+        let effect = m.effects[i]
+        i += 1
+        let at = effect.at
+        let value = effect.value
+        match effect.does {
+            .Write => for _ in 0..effect.count {
+                m.poke(at, value, effect.size)
+                at += effect.stride
+                value += effect.growth
+            }
+            .WriteAt => m.poke(m.peek(at, 4) + effect.stride, value, effect.size)
+            .Add => m.poke(at, m.peek(at, effect.size) + value, effect.size)
+            .Or => m.poke(at, m.peek(at, effect.size) | value, effect.size)
+            .And => m.poke(at, m.peek(at, effect.size) & value, effect.size)
+            _ => if !holds(effect.does, m.peek(at, effect.size), value, 32 - 8 * effect.size) { i += effect.count.to_u64() }
+        }
+    }
+}
+
+/// `unused`: bits above the two values.
+@overflow(wrap)
+priv fn holds(does: Does, x: u32, value: u32, unused: u32) -> bool {
+    match does {
+        .Equal => x == value
+        .NotEqual => x != value
+        .SignedLess => (x << unused).to_i32() < (value << unused).to_i32()
+        .SignedMore => (x << unused).to_i32() > (value << unused).to_i32()
+        .Less => x < value
+        .More => x > value
+        .AnyBit => x & value != 0
+        .NoBit => x & value == 0
+        _ => false
+    }
+}
+
+priv fn Machine.poke(mut m: Machine, at: u32, value: u32, size: u32) {
+    if m.boy.len() != 0 { m.boy[0].poke((at >> 16).to_u8(), at.to_u16(), value.to_u8()) } else { m.advance[0].poke(at, value, size) }
+}
+
+/// Only codes of the Advance look at the memory.
+priv fn Machine.peek(mut m: Machine, at: u32, size: u32) -> u32 { if m.boy.len() != 0 { 0 } else { m.advance[0].peek(at, size) } }

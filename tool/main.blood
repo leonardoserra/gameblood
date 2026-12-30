@@ -4,6 +4,8 @@ const USAGE: str = """
     tool run ROM [--frames N] [--model pocket|color] [--png OUT.png] [--wav OUT.wav] [--keys 120:start,130:-,200:a+right]
              [--save FILE] [--time SECONDS]
     tool bench ROM [--frames N] [--model pocket|color]
+    tool run ROM --cheats FILE [--frames N] [--png OUT.png] [--keys 120:start]
+    tool bench ROM --cheats FILE [--frames N]
     tool suite gb DIR
     tool suite gba DIR...
     tool screens OUT_DIR ROM...
@@ -12,6 +14,7 @@ const USAGE: str = """
     --model.
     FILE holds the saved game: it is read before the start if it exists, and written at the end if the game has
     saved. SECONDS is the local time at the start, counted from 1970, for cartridges with a clock.
+    With --cheats, FILE holds codes as text or a .cht list. All of them are on.
 
     """
 
@@ -48,6 +51,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("not a Game Boy Advance ROM: it is shorter than the header or longer than 32 MB")
                 1
             }
+            app.Refused { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
             image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit => {
                 std.sys.Stdio.eprintln("an expected picture is not a valid PNG")
                 1
@@ -60,7 +67,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, ForeignSave, gb.CartridgeError, gba.BadSize, image.Error, std.sys.IoError } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, ForeignSave, gb.CartridgeError, gba.BadSize, app.Refused, image.Error, std.sys.IoError } {
     if args.len() < 2 { fail Usage {} }
     if args[0] == "suite" {
         if args.len() >= 3 && args[1] == "gba" { return run_advance_suite(args[2..])? }
@@ -81,6 +88,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     let presses: Vec<Press> = []
     let save = ""
     let time: u64 = 0
+    let cheats = ""
     let i: u64 = 2
     while i < args.len() {
         if i + 1 == args.len() { fail Usage {} }
@@ -95,10 +103,25 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             "--wav" => wav = args[i + 1].clone()
             "--save" if args[0] == "run" => save = args[i + 1].clone()
             "--time" if args[0] == "run" => time = std.num.parse_u64(args[i + 1]) catch { _ => fail Usage {} }
+            "--cheats" => cheats = args[i + 1].clone()
             "--keys" => presses = parse_presses(args[i + 1])?
             _ => fail Usage {}
         }
         i += 2
+    }
+    if cheats != "" {
+        // The app decides for itself which console runs, and has neither a WAV file nor a choice of the time.
+        for part in args { if part == "--model" || part == "--wav" || part == "--save" || part == "--time" { fail Usage {} } }
+        let codes = std.text.from_utf8_lossy(std.sys.Fs.read(cheats)?)
+        match args[0] {
+            "run" => {
+                let picture = cheated_picture(rom, codes, presses, std.num.max(frames, 1))?
+                if png != "" { std.sys.Fs.write(png, image.png_encode(picture)?)? }
+            }
+            "bench" => bench_cheats(rom, codes, std.num.max(frames, 1))?
+            _ => fail Usage {}
+        }
+        return 0
     }
     match args[0] {
         "run" if advance => {

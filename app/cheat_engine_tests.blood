@@ -1,0 +1,470 @@
+namespace app
+
+fn cheat(codes: str) -> Cheat { Cheat { name: "", codes: codes.replace("/", "\n"), on: true } }
+
+/// Counts C000 down in every frame, and shows in C001 the byte of bank 0, 1 and so on at 4000.
+priv const LIVES: [u8; 14] = [
+    0x3e, 0x01, 0xe0, 0xff, // VBlank interrupt on
+    0x21, 0x00, 0xc0, // HL = C000
+    0xfb, 0x76, 0x00, // EI, HALT, NOP
+    0x35, // DEC (HL)
+    0x18, 0xfb, // back to HALT
+    0x00
+]
+
+/// Counts 02000000 down all the time.
+priv const ADVANCE_LIVES: [u32; 5] = [
+    0xe3a0_1402 // mov r1, 0x02000000
+    0xe591_0000 // ldr r0, [r1]
+    0xe240_0001 // sub r0, r0, 1
+    0xe581_0000 // str r0, [r1]
+    0xeaff_fffb // b to the ldr
+]
+
+priv fn lives_game(system: System) -> Vec<u8> {
+    match system {
+        .Pocket => boy_rom(0x1b, 3, 0, LIVES)
+        .Color => boy_rom(0x1b, 3, 0x80, LIVES)
+        .Advance => advance_rom(0x1000, ADVANCE_LIVES)
+    }
+}
+
+/// The first byte of the work RAM.
+priv fn lives(mut m: Machine) -> u32 { if m.boy.len() != 0 { m.boy[0].wram[0].to_u32() } else { m.advance[0].peek(0x0200_0000, 1) } }
+
+/// A machine that does nothing by itself.
+priv fn still(system: System) -> Machine fails { Refused } {
+    Machine.open(if system == .Advance { advance_rom(0x1000, [0xeaff_fffe]) } else { boy_rom(0x1b, 3, if system == .Color { 0x80 } else { 0 }, [0x18, 0xfe]) }, 1, [], [], NOW)?.machine
+}
+
+priv const ALL: [System; 3] = [.Pocket, .Color, .Advance]
+
+test "a code holds the lives of a running game, and lets them go when it is off" {
+    for (system, codes) in [(System.Pocket, "010900C0"), (.Color, "010900C0"), (.Advance, "32000000 0009/32000001 0000"), (.Advance, "1 22000000 00000009"), (.Advance, "3 04200000 00000009")] {
+        let m = Machine.new(lives_game(system))?
+        for _ in 0..3u64 { m.run_frame(false) }
+        let on = [cheat(codes)]
+        m.set_cheats(on)
+        for _ in 0..5u64 {
+            m.run_frame(false)
+            assert lives(mut m) == 9
+        }
+        on[0].on = false
+        m.set_cheats(on)
+        for _ in 0..3u64 { m.run_frame(false) }
+        assert lives(mut m) != 9
+    }
+}
+
+test "a changed program behaves differently, and is whole again when the cheat is off" {
+    // DEC (HL) at 015A becomes NOP. ADD would do as well: SUB R0, R0, 1 becomes SUB R0, R0, 0.
+    for (system, codes) in [(System.Pocket, "001-5AF"), (.Pocket, "001-5AF-3FE"), (.Color, "001-5AF-3FE"), (.Advance, "1 60000064 00000000"), (.Advance, "3 00000000 18000064/3 00000000 00000000")] {
+        let m = Machine.new(lives_game(system))?
+        let program = if m.boy.len() != 0 { m.boy[0].cartridge.rom.clone() } else { m.advance[0].rom.clone() }
+        m.set_cheats([cheat(codes)])
+        for _ in 0..2u64 { m.run_frame(false) }
+        let before = lives(mut m)
+        m.run_frame(false)
+        assert lives(mut m) == before
+        m.set_cheats([])
+        assert program == (if m.boy.len() != 0 { m.boy[0].cartridge.rom.clone() } else { m.advance[0].rom.clone() })
+        m.run_frame(false)
+        assert lives(mut m) != before
+    }
+}
+
+test "a Game Genie code with another old byte changes nothing" {
+    let m = Machine.new(lives_game(.Pocket))?
+    // It expects 3D where 35 is.
+    m.set_cheats([cheat("001-5AF-19E")])
+    assert m.patches.len() == 0
+}
+
+test "cheats that change the same byte leave it as it was, whichever goes first" {
+    let m = Machine.new(lives_game(.Pocket))?
+    let one = cheat("001-5AF")
+    let two = cheat("C91-5AF")
+    m.set_cheats([one.clone(), two.clone()])
+    assert m.boy[0].cartridge.rom[0x15a] == 0xc9
+    m.set_cheats([two.clone()])
+    assert m.boy[0].cartridge.rom[0x15a] == 0xc9
+    m.set_cheats([one.clone()])
+    assert m.boy[0].cartridge.rom[0x15a] == 0
+    m.set_cheats([one.clone(), two.clone()])
+    m.set_cheats([])
+    assert m.boy[0].cartridge.rom[0x15a] == 0x35
+}
+
+/// By bank: the byte at 0x15a or 0x415a, 0x11 in even and 0x22 in odd banks.
+priv fn banks_after(kind: u8, size: u64, codes: str) -> str fails { Refused } {
+    let rom = boy_rom(kind, 0, 0, [])
+    rom.resize_u8(size, 0)
+    // The header of the first game of several
+    if kind == 1 && size == 0x10_0000 { for i in 0..0x30u64 { rom[0x104 + i] = 7 } }
+    for bank in 0..size >> 14 { rom[(bank << 14) | 0x15a] = if bank & 1 == 0 { 0x11 } else { 0x22 } }
+    if kind == 1 && size == 0x10_0000 { for i in 0..0x30u64 { rom[0x40104 + i] = 7 } }
+    let m = Machine.new(move rom)?
+    m.set_cheats([cheat(codes)])
+    let changed: Vec<str> = []
+    for bank in 0..size >> 14 { if m.boy[0].cartridge.rom[(bank << 14) | 0x15a] == 0x99 { changed.push("$bank") } }
+    std.text.join(changed, " ")
+}
+
+test "a Game Genie code reaches the banks that can show up at its address and hold the old byte" {
+    // 015A and 415A. The old bytes 11 and 22 are AE and 62 in the code.
+    assert banks_after(0x19, 0x2_0000, "991-5AF")? == "0"
+    assert banks_after(0x19, 0x2_0000, "991-5AB")? == "1 2 3 4 5 6 7"
+    assert banks_after(0x19, 0x2_0000, "991-5AB-A0E")? == "2 4 6"
+    assert banks_after(0x19, 0x2_0000, "991-5AB-602")? == "1 3 5 7"
+    // An MBC1 can show bank 20h, 40h and 60h below 4000, and never above.
+    assert banks_after(0x01, 0x20_0000, "991-5AF")? == "0 32 64 96"
+    assert !(" ${banks_after(0x01, 0x20_0000, "991-5AB")?} ").contains(" 32 ")
+    assert banks_after(0x01, 0x10_0000, "991-5AF")? == "0 16 32 48"
+}
+
+test "codes of a Game Boy reach the memory that they name" {
+    for system in [System.Pocket, .Color] {
+        let m = still(system)?
+        if system == .Color { m.boy[0].wram_select = 3 }
+        m.set_cheats([cheat("011100C0/012200D0/913300D0/954400D0/015580FF/016647FF/017700FE/908801D0")])
+        m.run_cheats()
+        let color = system == .Color
+        assert m.boy[0].wram[0] == 0x11
+        assert m.boy[0].wram[0x1001] == 0x88
+        // Without the Color functions there is only one bank.
+        assert m.boy[0].wram[0x1000] == (if color { 0x33 } else { 0x44 })
+        assert m.boy[0].wram[0x3000] == (if color { 0x22 } else { 0 })
+        assert m.boy[0].wram[0x5000] == (if color { 0x44 } else { 0 })
+        assert m.boy[0].hram[0] == 0x55 && m.boy[0].video.bgp == 0x66 && m.boy[0].oam[0] == 0x77
+    }
+}
+
+test "codes reach the memory in the cartridge as the game sees it, or the bank that they name" {
+    let m = still(.Pocket)?
+    m.set_cheats([cheat("011100A0")])
+    m.run_cheats()
+    // The game has not switched it on.
+    assert m.boy[0].cartridge.ram[0] == 0xff && !m.save_changed()
+    m.set_cheats([cheat("832200A0/8F3301A0")])
+    m.run_cheats()
+    // Four banks are there, so F is the last one.
+    assert m.boy[0].cartridge.ram[0x6000] == 0x22 && m.boy[0].cartridge.ram[0x6001] == 0x33 && m.save_changed()
+    m.boy[0].store(0, 0x0a)
+    m.boy[0].store(0x4000, 2)
+    m.set_cheats([cheat("014402A0")])
+    m.run_cheats()
+    assert m.boy[0].cartridge.ram[0x4002] == 0x44
+}
+
+test "a code that writes to saved memory all the time asks for storing only when something is new" {
+    let m = still(.Pocket)?
+    m.set_cheats([cheat("802200A0")])
+    m.run_frame(false)
+    assert m.take_writes()
+    for _ in 0..5u64 { m.run_frame(false) }
+    assert !m.take_writes()
+}
+
+test "a code for cartridge memory leaves the clock of a cartridge alone" {
+    let m = Machine.new(boy_rom(0x10, 3, 0, [0x18, 0xfe]))?
+    // The game reads the hours.
+    m.boy[0].store(0, 0x0a)
+    m.boy[0].store(0x4000, 0x0a)
+    m.set_cheats([cheat("010900A0")])
+    m.run_cheats()
+    assert m.boy[0].cartridge.clock.live[2] == 0
+    for byte in m.boy[0].cartridge.ram { assert byte != 9 }
+}
+
+/// What `codes` make of the words at 02000000 to 0200000C, seen after one round.
+priv fn words_after(codes: str, before: [u32; 4]) -> [u32; 4] fails { Refused } {
+    let m = still(.Advance)?
+    let after: [u32; 4] = [0; 4]
+    for i in 0..4u64 { m.advance[0].poke(0x0200_0000 + 4 * i.to_u32(), before[i], 4) }
+    // For codes that follow a pointer
+    m.advance[0].poke(0x0300_0000, 0x0200_0004, 4)
+    m.set_cheats([cheat(codes)])
+    m.run_cheats()
+    for i in 0..4u64 { after[i] = m.advance[0].peek(0x0200_0000 + 4 * i.to_u32(), 4) }
+    after
+}
+
+test "each write of the Xploder and CodeBreaker does what its device did" {
+    let old: [u32; 4] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
+    for (codes, new) in [
+        ("22000002 00F0", [0x11f1_1111u32, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("32000001 00AB", [0x1111_ab11, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("32000001 12AB", [0x1111_ab11, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("42000000 0100/00010003 0006", [0x1111_0100, 0x0101_2222, 0x3333_3333, 0x4444_0102])
+        ("52000002 0004/01020304 0506/07080000 0000", [0x0201_1111, 0x0605_0403, 0x3333_0807, 0x4444_4444])
+        ("62000004 0F0F", [0x1111_1111, 0x2222_0202, 0x3333_3333, 0x4444_4444])
+        ("82000006 BEEF", [0x1111_1111, 0xbeef_2222, 0x3333_3333, 0x4444_4444])
+        ("E2000000 F000", [0x1111_0111, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+    ] { assert words_after(codes, old)? == new }
+}
+
+test "each write of the GameShark and Action Replay does what its device did" {
+    let old: [u32; 4] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
+    for (codes, new) in [
+        ("1 02000003 000000AB", [0xab11_1111u32, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("1 12000002 0000ABCD", [0xabcd_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("1 22000004 89ABCDEF", [0x1111_1111, 0x89ab_cdef, 0x3333_3333, 0x4444_4444])
+        // Three addresses, so 4
+        ("1 30000004 00000007/1 02000000 02000004/1 0200000C 00000000", [7, 7, 0x3333_3333, 7])
+        ("3 00200001 000003AB", [0xabab_ab11, 0x2222_22ab, 0x3333_3333, 0x4444_4444])
+        ("3 02200002 0002ABCD", [0xabcd_1111, 0xabcd_abcd, 0x3333_3333, 0x4444_4444])
+        ("3 04200008 89ABCDEF", [0x1111_1111, 0x2222_2222, 0x89ab_cdef, 0x4444_4444])
+        ("3 40300000 000005AB", [0x1111_1111, 0x2222_2222, 0x3333_ab33, 0x4444_4444])
+        ("3 42300000 0003ABCD", [0x1111_1111, 0x2222_2222, 0xabcd_3333, 0x4444_4444])
+        ("3 44300000 89ABCDEF", [0x1111_1111, 0x89ab_cdef, 0x3333_3333, 0x4444_4444])
+        ("3 80200000 000000FF", [0x1111_1110, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("3 82200000 0000F000", [0x1111_0111, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("3 84200000 F0000000", [0x0111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444])
+        ("3 00000000 80200000/3 000000FE 01030005", [0x1111_11fe, 0x2222_ff22, 0x3300_3333, 0x4444_4444])
+        ("3 00000000 82200000/3 0000FFFF 02020003", [0x1111_ffff, 0x0001_2222, 0x3333_3333, 0x4444_4444])
+        ("3 00000000 84200000/3 00630001 01030001", [0x0063_0001, 0x0063_0002, 0x0063_0003, 0x4444_4444])
+    ] { assert words_after(codes, old)? == new }
+}
+
+test "codes write to registers of the Advance" {
+    let m = still(.Advance)?
+    m.set_cheats([cheat("3 C6000008 00001234/3 C700000C 56785432")])
+    m.run_cheats()
+    assert m.advance[0].io[4] == 0x1234 && m.advance[0].io[6] == 0x5432 && m.advance[0].io[7] == 0x5678
+}
+
+test "every condition compares as its device did" {
+    // The first word is 80: 128, or less than 0 for 8 bits.
+    for (codes, holds) in [
+        ("72000000 0080", true), ("72000000 0081", false), ("A2000000 0080", false), ("A2000000 0081", true)
+        ("B2000000 007F", true), ("B2000000 0080", false), ("B2000000 FFFF", true)
+        ("C2000000 0081", true), ("C2000000 0080", false), ("C2000000 FFFF", false)
+        ("F2000000 00C0", true), ("F2000000 0040", false)
+        ("1 D2000000 00000080", true), ("1 D2000000 00000081", false)
+        ("3 08200000 00000080", true), ("3 0A200000 00000081", false), ("3 0C200000 00000080", true)
+        ("3 10200000 00000080", false), ("3 12200000 00000081", true)
+        ("3 18200000 00000000", true), ("3 1A200000 00000000", false), ("3 1C200000 00000081", true)
+        ("3 20200000 000000FF", false), ("3 22200000 00000000", true), ("3 20200000 00000081", false)
+        ("3 28200000 00000081", true), ("3 28200000 00000080", false), ("3 2C200000 00000000", false)
+        ("3 30200000 0000007F", true), ("3 30200000 00000080", false), ("3 34200000 80000000", false)
+        ("3 38200000 000000C0", true), ("3 38200000 0000007F", false)
+        ("3 0E200000 00000080", false)
+    ] {
+        let write = if codes.starts_with("1") { "1 22000008 00000001" } else if codes.starts_with("3") { "3 04200008 00000001" } else { "82000008 0001" }
+        assert words_after("$codes/$write", [0x80, 0, 0, 0])? == [0x80, 0, if holds { 1 } else { 0 }, 0]
+    }
+}
+
+test "a condition decides about as many codes as its device says" {
+    let start: [u32; 4] = [0, 0, 0, 0]
+    let write = "3 04200004 00000001/3 04200008 00000001/3 0420000C 00000001"
+    // Equal to 1, which it is not: the next code, the next two, all to the end, and nothing at all from here on
+    assert words_after("3 08200000 00000001/$write", start)? == [0, 0, 1, 1]
+    assert words_after("3 48200000 00000001/$write", start)? == [0, 0, 0, 1]
+    assert words_after("3 88200000 00000001/$write", start)? == [0, 0, 0, 0]
+    assert words_after("3 C8200000 00000001/$write", start)? == [0, 0, 0, 0]
+    assert words_after("3 C8200000 00000000/$write", start)? == [0, 1, 1, 1]
+    // A code of two lines is one code.
+    assert words_after("3 08200000 00000001/3 00000000 84200004/3 00000001 00020001/3 0420000C 00000001", start)? == [0, 0, 0, 1]
+    assert words_after("72000000 0001/42000004 0001/00000004 0002/8200000C 0001", start)? == [0, 0, 0, 1]
+    assert words_after("72000000 0001/52000004 0004/01010101 0101/01010000 0000/8200000C 0001", start)? == [0, 0, 0, 1]
+    assert words_after("1 E0020001 02000000/1 22000004 00000001/1 22000008 00000001/1 2200000C 00000001", start)? == [0, 0, 0, 1]
+    // A condition is a code as well.
+    assert words_after("72000000 0001/72000000 0001/8200000C 0001", start)? == [0, 0, 0, 1]
+}
+
+test "ELSE and ENDIF end what a condition decides about" {
+    let start: [u32; 4] = [0, 0, 0, 0]
+    let body = "3 04200004 00000001/3 00000000 60000000/3 04200008 00000001/3 00000000 40000000/3 0420000C 00000001"
+    assert words_after("3 88200000 00000000/$body", start)? == [0, 1, 0, 1]
+    assert words_after("3 88200000 00000001/$body", start)? == [0, 0, 1, 1]
+    let short = "3 04200004 00000001/3 00000000 40000000/3 0420000C 00000001"
+    assert words_after("3 88200000 00000001/$short", start)? == [0, 0, 0, 1]
+}
+
+test "a condition that stops everything stops the cheats after it, another one does not" {
+    for (codes, reached) in [("3 C8200000 00000001", false), ("3 88200000 00000001", true), ("3 08200000 00000001", true)] {
+        let m = still(.Advance)?
+        m.set_cheats([cheat(codes), cheat("32000008 0001")])
+        m.run_cheats()
+        assert (m.advance[0].peek(0x0200_0008, 1) == 1) == reached
+    }
+}
+
+test "a button code acts while the button is pressed" {
+    for codes in ["D0000020 0001/82000000 0009", "74000130 03FE/82000000 0009", "3 0A400130 000003FE/3 00200000 00000009"] {
+        let m = still(.Advance)?
+        m.set_cheats([cheat(codes)])
+        m.run_frame(false)
+        assert lives(mut m) == 0
+        m.set_keys(1)
+        m.run_frame(false)
+        assert lives(mut m) == 9
+    }
+}
+
+test "a game that waits for a value wakes up when a cheat writes it" {
+    // LDR R0, [R1]; CMP R0, 0; BEQ back; STR R0, [R1, 4]
+    let m = Machine.new(advance_rom(0x1000, [0xe3a0_1402, 0xe591_0000, 0xe350_0000, 0x0aff_fffc, 0xe581_0004, 0xeaff_fffe]))?
+    for _ in 0..3u64 { m.run_frame(false) }
+    // Its loop is left out.
+    assert m.advance[0].busy_until == 0 && m.advance[0].peek(0x0200_0004, 4) == 0
+    m.set_cheats([cheat("82000000 0005")])
+    m.run_frame(false)
+    m.run_frame(false)
+    assert m.advance[0].peek(0x0200_0004, 4) == 5
+}
+
+test "cheats take no time from the game and change nothing else in the machine" {
+    for (system, codes) in [(System.Pocket, "010912C0/010980FF"), (.Color, "010912C0/010980FF/950900D0"), (.Advance, "32010000 0009/83001000 0009/85000000 0001/86000000 0001/87000000 0001/74000130 0000/82000002 0001")] {
+        let m = played(system, 5)?
+        let copy = played(system, 5)?
+        m.set_cheats([cheat(codes)])
+        m.run_cheats()
+        if system == .Advance {
+            // Whoever looks at a register makes the hardware catch up, at this place or a little later.
+            let _ = copy.advance[0].peek(0x0400_0130, 2)
+            assert m.advance[0].now == copy.advance[0].now && m.advance[0].stream == copy.advance[0].stream && m.advance[0].fetch_time == copy.advance[0].fetch_time
+            assert m.advance[0].cpu == copy.advance[0].cpu && m.advance[0].ram != copy.advance[0].ram
+            m.advance[0].ram = copy.advance[0].ram.clone()
+        } else {
+            assert m.boy[0].wram != copy.boy[0].wram
+            m.boy[0].wram = copy.boy[0].wram.clone()
+            m.boy[0].hram = copy.boy[0].hram
+        }
+        assert state_of(mut m) == state_of(mut copy)
+    }
+}
+
+test "a restart keeps the cheats and starts the game with its own program" {
+    for (system, codes) in [(System.Pocket, "001-5AF/010901C0"), (.Color, "001-5AF/010901C0"), (.Advance, "1 60000064 00000000/1 22000004 00000009")] {
+        let m = Machine.new(lives_game(system))?
+        let program = if m.boy.len() != 0 { m.boy[0].cartridge.rom.clone() } else { m.advance[0].rom.clone() }
+        m.set_cheats([cheat(codes)])
+        m.run_frame(false)
+        let fresh = m.restart([], NOW)?
+        let patched = if fresh.boy.len() != 0 { fresh.boy[0].cartridge.rom.clone() } else { fresh.advance[0].rom.clone() }
+        assert patched != program && fresh.patches.len() != 0
+        fresh.run_frame(false)
+        assert (if fresh.boy.len() != 0 { fresh.boy[0].wram[1].to_u32() } else { fresh.advance[0].peek(0x0200_0004, 4) }) == 9
+        fresh.set_cheats([])
+        assert program == (if fresh.boy.len() != 0 { fresh.boy[0].cartridge.rom.clone() } else { fresh.advance[0].rom.clone() })
+    }
+}
+
+test "a restart sees the header of the game, not what a cheat makes of it" {
+    // 0147 names the chip in the cartridge: 1B becomes FF, which cannot run.
+    let m = Machine.new(lives_game(.Pocket))?
+    m.set_cheats([cheat("FF1-47F")])
+    assert m.boy[0].cartridge.rom[0x147] == 0xff
+    let fresh = m.restart([], NOW)?
+    assert fresh.boy[0].cartridge.rom[0x147] == 0xff && fresh.boy[0].cartridge.battery
+}
+
+test "a state holds no cheats: it loads with and without them" {
+    for (system, codes) in [(System.Pocket, "001-5AF/010900C0"), (.Advance, "1 60000064 00000000/1 22000000 00000009")] {
+        let m = Machine.new(lives_game(system))?
+        m.run_frame(false)
+        let without = state_of(mut m)
+        m.set_cheats([cheat(codes)])
+        m.run_frame(false)
+        let with = state_of(mut m)
+        assert m.read_state(1, without, NOW) && m.patches.len() != 0
+        m.run_frame(false)
+        assert lives(mut m) == 9
+        m.set_cheats([])
+        assert m.read_state(1, with, NOW)
+        assert lives(mut m) == 9
+        m.run_frame(false)
+        assert lives(mut m) != 9
+    }
+}
+
+test "the port of the clock chip stays free of cheats" {
+    let rom = advance_rom(0x1000, [0xeaff_fffe])
+    for i in 0..11u64 { rom[0x800 + i] = b"SIIRTC_V001"[i] }
+    let m = Machine.new(move rom)?
+    m.set_cheats([cheat("1 60000062 00001234/1 60000065 00001234")])
+    assert m.patches.len() == 2
+}
+
+test "nothing runs for damaged codes, for cheats of another console and beyond the work of a frame" {
+    for (system, codes) in [(System.Advance, "010900C0"), (.Pocket, "32000000 0009"), (.Pocket, "nonsense"), (.Advance, "3 04200000"), (.Advance, "2 04200000 00000001"), (.Advance, "")] {
+        let m = still(system)?
+        m.set_cheats([cheat(codes)])
+        assert m.effects.len() == 0
+    }
+    let m = still(.Advance)?
+    let most = cheat("3 00200000 00FFFF01")
+    m.set_cheats([most.clone(), most, cheat("32000000 0009")])
+    assert m.effects.len() == 1
+}
+
+test "cheats allocate nothing while the game runs" {
+    for (system, codes) in [(System.Pocket, "010900C0"), (.Color, "910900D0"), (.Advance, "82000000 0009/72000000 0009/E2000004 0001")] {
+        let m = played(system, 3)?
+        let on: Vec<Cheat> = []
+        for _ in 0..100u64 { on.push(cheat(codes)) }
+        m.set_cheats(on)
+        let before = std.perf.heap_allocs()
+        for _ in 0..20u64 { m.run_frame(true) }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+/// Codes that look like some, and what else a person may paste.
+priv fn any_text(mut r: std.rand.Rng, system: System) -> str {
+    let text = ""
+    for _ in 0..1 + r.below(6) {
+        let half = r.next().to_u32()
+        let near = [0u32, 1, 0xff, 0x100, 0x3ffff, 0x130, 0x200, half & 0xffff][r.below(8)]
+        let small = [0u32, 1, 2, 9, 0xffff, half >> 16, half][r.below(7)]
+        if system == .Advance {
+            let area = [0x0200_0000u32, 0x0300_0000, 0x0400_0000, 0x0500_0000, 0x0600_0000, 0x0700_0000, 0x0020_0000, 0x0030_0000, 0x0040_0000][r.below(9)]
+            let a = [(half & 0xf000_0000) | area | near, (half & 0xfe00_0000) | (area & 0x00f0_0000) | near, 0, half][r.below(4)]
+            let special = [0u32, 0x4000_0000, 0x6000_0000, 0x1800_0000 | near, 0x8000_0000 | (r.below(3).to_u32() << 25) | 0x20_0000 | near][r.below(5)]
+            text.push(code_line(a, if a == 0 { special } else { small }, if r.below(20) == 0 { 4 } else if half & 1 == 0 || a == 0 { 8 } else { 4 }))
+        } else if r.below(3) == 0 {
+            text.push("${hex((half & 0xfff).to_u64(), 3)}-${hex(((half >> 12) & 0xfff).to_u64(), 3)}")
+            if half >> 31 == 0 { text.push("-${hex((half >> 20).to_u64(), 3)}") }
+        } else {
+            let bank = [0x01u32, 0x00, 0x80 | (half & 15), 0x90 | (half & 7)][r.below(4)]
+            let high = [0xa0u32, 0xc0, 0xd0, 0xdf, 0xfe, 0xff, 0xff][r.below(7)]
+            text.push(hex(((bank << 24) | (half & 0xffff00) | high).to_u64(), 8))
+        }
+        text.push(["\n", "+", " ", "\n\n"][r.below(4)])
+        if r.below(12) == 0 { text.push(["Lives", "cheat0_code = \"", "cheat1_desc=\"é", "\"", "?", "-", "$", "\r", "cheat99999999999999999999999_", "=\n"][r.below(10)]) }
+    }
+    text
+}
+
+test "no text and no code stops a machine" {
+    let r = std.rand.seeded(1)
+    let accepted: u64 = 0
+    for system in ALL {
+        for round in 0..200u64 {
+            // A machine that a code has stopped would say nothing about the next one.
+            let m = Machine.new(lives_game(system))?
+            for turn in 0..60u64 {
+                let found = read_cheats(any_text(mut r, system), system)
+                for i in 0..found.cheats.len() { found.cheats[i].on = true }
+                accepted += found.cheats.len()
+                m.set_cheats(found.cheats)
+                m.run_cheats()
+                if turn % 20 == 0 && round % 4 == 0 { m.run_frame(true) }
+            }
+            m.set_cheats([])
+            assert (if system == .Advance { m.advance[0].rom.clone() } else { m.boy[0].cartridge.rom.clone() }) == (if system == .Advance { Machine.new(lives_game(system))?.advance[0].rom.clone() } else { lives_game(system) })
+        }
+    }
+    assert accepted > 10_000
+}
+
+test "a long text is read in one go" {
+    for (system, line) in [(System.Pocket, "010938C1\n"), (.Pocket, "a\n"), (.Advance, "32001234 0009\n"), (.Advance, "00000000 00000000+"), (.Advance, "5200000000FF"), (.Color, "\"\n="), (.Color, "cheat1_code=\"")] {
+        let text = ""
+        while text.len() < 0x10_0000 { text.push(line) }
+        let found = read_cheats(text, system)
+        assert found.cheats.len() != 0 || found.problem != ""
+    }
+}

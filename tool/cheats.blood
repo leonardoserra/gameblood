@@ -1,0 +1,51 @@
+namespace tool
+
+/// The game with every cheat of the text on.
+priv fn cheated(rom: Vec<u8>, codes: str) -> app.Machine needs { std.sys.Stdio } fails { app.Refused, std.sys.IoError } {
+    let machine = app.Machine.new(rom.clone())?
+    let found = app.read_cheats(codes, machine.system())
+    if found.problem != "" { std.sys.Stdio.write_out("${found.problem}\n")? }
+    for i in 0..found.cheats.len() { found.cheats[i].on = true }
+    machine.set_cheats(found.cheats)
+    std.sys.Stdio.write_out("${found.cheats.len()} cheats on\n")?
+    machine
+}
+
+/// Runs `frames` frames with the keys of `presses` and returns the picture of the last one.
+fn cheated_picture(rom: Vec<u8>, codes: str, presses: Vec<Press>, frames: u64) -> image.Image needs { std.sys.Stdio } fails { app.Refused, std.sys.IoError } {
+    let machine = cheated(rom, codes)?
+    let pressed: u64 = 0
+    for frame in 0..frames {
+        while pressed < presses.len() && frame * gb.FRAME >= presses[pressed].at {
+            machine.set_keys(presses[pressed].keys)
+            pressed += 1
+        }
+        machine.run_frame(frame + 1 == frames)
+    }
+    let pixels: Vec<u8> = []
+    for color in machine.frame() {
+        for shift in [0u16, 5, 10] { pixels.push((((color >> shift) & 31) * 255 / 31).to_u8()) }
+        pixels.push(255)
+    }
+    image.Image { w: machine.width(), h: machine.height(), pixels: move pixels }
+}
+
+/// Runs the game without and with cheats, in turn, so that both see the same load on the computer.
+fn bench_cheats(rom: Vec<u8>, codes: str, frames: u64) needs { std.sys.Stdio } fails { app.Refused, std.sys.IoError } {
+    let machines = [app.Machine.new(rom.clone())?, cheated(rom, codes)?]
+    let times: [u64; 2] = [0, 0]
+    let allocs: [u64; 2] = [0, 0]
+    for _ in 0..frames {
+        for i in 0..2u64 {
+            let before = std.perf.heap_allocs()
+            let start = std.perf.now_ns()
+            machines[i].run_frame(true)
+            times[i] += std.perf.now_ns() - start
+            allocs[i] += std.perf.heap_allocs() - before
+        }
+    }
+    for i in 0..2u64 {
+        let name = if i == 0 { "without" } else { "with cheats" }
+        std.sys.Stdio.write_out("$name: ${thousandths(times[i] / 1000 / frames)} ms per frame, ${allocs[i] / frames} heap allocations per frame\n")?
+    }
+}

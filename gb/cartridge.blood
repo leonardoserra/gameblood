@@ -231,3 +231,24 @@ fn Cartridge.write_ram(mut c: Cartridge, at: u16, value: u8, now: u64) {
     }
     c.dirty = c.battery
 }
+
+/// `Gb.poke` for the memory. The clock is none.
+@overflow(wrap)
+fn Cartridge.poke(mut c: Cartridge, bank: u8, at: u16, value: u8) {
+    let base = if bank & 0xf0 == 0x80 { (bank & 15).to_u64() << 13 } else if c.window is .Ram | .HalfBytes { c.ram_base } else { return }
+    if c.ram.len() == 0 { return }
+    let i = (base | (at & 0x1fff).to_u64()) & (c.ram.len() - 1)
+    let stored = if c.chip == .Mbc2 { value & 0xf } else { value }
+    if c.ram[i] == stored { return }
+    c.ram[i] = stored
+    c.dirty = c.battery
+}
+
+/// Every how many banks of the ROM one can show up at 0000-3FFF. Those cannot show up at 4000-7FFF.
+pub fn Cartridge.low_banks(c: Cartridge) -> u64 {
+    match c.chip {
+        .Mbc1 => 0x20
+        .Mbc1Multicart => 0x10
+        _ => c.rom.len() >> 14
+    }
+}

@@ -68,6 +68,21 @@ fn Gb.store(mut gb: Gb, at: u16, value: u8) {
     }
 }
 
+/// A write from outside, which takes no time. `bank`: 8x is bank x of the cartridge's memory, 9x bank x of the
+/// Color's work RAM, anything else what the program sees now. Does nothing below A000 and in E000-FDFF.
+@overflow(wrap)
+pub fn Gb.poke(mut gb: Gb, bank: u8, at: u16, value: u8) {
+    match at >> 13 {
+        5 => gb.cartridge.poke(bank, at, value)
+        6 => {
+            let banked = bank & 0xf0 == 0x90 && gb.color && at >= 0xd000
+            let i = if banked { (std.num.max(bank & 7, 1).to_u64() << 12) | (at & 0xfff).to_u64() } else { gb.wram_index(at) }
+            gb.wram[i] = value
+        }
+        _ => if at >= 0xfe00 { gb.store_high(at, value) }
+    }
+}
+
 @overflow(wrap)
 priv fn Gb.load_high(gb: Gb, at: u16) -> u8 {
     let low = at.to_u8()

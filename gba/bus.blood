@@ -338,6 +338,30 @@ priv fn Gba.store_other(mut gba: Gba, address: u32, value: u32, size: u32, kind:
     }
 }
 
+/// A read from outside, which takes no time. 0 outside of the memories and registers.
+@overflow(wrap)
+pub fn Gba.peek(mut gba: Gba, at: u32, size: u32) -> u32 {
+    let mask = MASK[at >> 24]
+    let word = if mask != 0 {
+        std.bytes.load_u32_le(gba.ram, (START[at >> 24] + (at & mask & ~3)).to_u64())
+    } else if at >> 24 == 4 || at >> 24 == 6 {
+        gba.load_other(at, HALF)
+    } else {
+        0
+    }
+    (word >> ((at & (4 - size)) << 3)) & (0xffff_ffff >> (32 - 8 * size))
+}
+
+/// The same for a write. `at` is taken as aligned.
+@overflow(wrap)
+pub fn Gba.poke(mut gba: Gba, at: u32, value: u32, size: u32) {
+    if at >> 24 < 2 || at >> 24 > 7 { return }
+    let mask = MASK[at >> 24]
+    if mask == 0 || (size == 1 && mask < 0x7fff) { return gba.store_other(at, value, size, HALF) }
+    let start = (START[at >> 24] + (at & mask & ~(size - 1))).to_u64()
+    for i in 0..size.to_u64() { gba.ram[start + i] = (value >> (8 * i).to_u32()).to_u8() }
+}
+
 /// WAITCNT or the internal memory control changed.
 @overflow(wrap)
 fn Gba.update_waits(mut gba: Gba) {
