@@ -72,6 +72,36 @@ test "the clock shows the host's date and time and goes on with the machine" {
     assert out.len() == 0 && !machine.backup.dirty
 }
 
+test "a clock that is read all the time keeps its pace" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    machine.set_time(NEW_YEARS_EVE)
+    let end = machine.now + 10 * SECOND
+    while machine.now < end {
+        let _ = read_clock(mut machine, 6, 3)
+        machine.now += SECOND / 60
+    }
+    assert read_clock(mut machine, 6, 3).eq([0, 0, 8])
+}
+
+test "a cartridge whose clock was only used as it is has a save that loads" {
+    let machine = cartridge(["SIIRTC_V001"])?
+    write_clock(mut machine, 4, [0x40])
+    assert !machine.backup.dirty
+    write_clock(mut machine, 4, [0])
+    assert machine.backup.dirty
+    for control in [0u8, 0x40] {
+        write_clock(mut machine, 4, [control])
+        let out: Vec<u8> = []
+        machine.save_data(mut out)
+        assert out.len() == if control == 0 { CLOCK_SIZE } else { 0 }
+        let other = cartridge(["SIIRTC_V001"])?
+        assert other.load_data(out) && read_clock(mut other, 4, 1).eq([control])
+    }
+    // Bits that do not exist are not taken from a file.
+    let file: Vec<u8> = Vec.filled(CLOCK_SIZE, 0xff)
+    assert machine.load_data(file) && read_clock(mut machine, 4, 1).eq([CONTROL_BITS])
+}
+
 test "leap years and the ends of all months are right" {
     let machine = cartridge(["SIIRTC_V001"])?
     let weekday: u64 = 6
@@ -180,15 +210,27 @@ test "the port shows its registers only when they can be read, and exists only i
     assert machine.load32(0x0800_00c4, WORD) == 0x7_0007 && machine.load16(0x0800_00c8, HALF) == 1
     machine.store32(0x0800_00c4, 0x000a_000f, WORD)
     assert machine.load32(0x0800_00c4, WORD) == 0xa_000a
-    // A new machine from the same ROM starts without it.
-    let again = Gba.new(machine.rom.clone())?
-    assert again.load32(0x0800_00c4, WORD) == 0 && again.rom != machine.rom
-    machine.store16(0x0800_00c8, 0, HALF)
-    assert again.rom == machine.rom
     // Code in its place stays.
     let busy = boot([0xeaff_fffe, 0xe3a0_0005, 0xe3a0_1007])?
     for at in [0x0800_00c4u32, 0x0800_00c6, 0x0800_00c8] { busy.store16(at, 1, HALF) }
     assert busy.load32(0x0800_00c4, WORD) == 0xe3a0_0005 && busy.load32(0x0800_00c8, WORD) == 0xe3a0_1007
+    // Small numbers too
+    let small = boot([0xeaff_fffe, 0x0002_0001, 1])?
+    small.store16(0x0800_00c8, 1, HALF)
+    assert small.load32(0x0800_00c4, WORD) == 0x0002_0001
+}
+
+test "a machine made from the ROM of another one starts as that did" {
+    // An empty place, and one with data although the ROM names the clock
+    for value in [0u8, 0x0a] {
+        let rom: Vec<u8> = Vec.filled(0x400, 0)
+        for i in 0..8u64 { rom[0x200 + i] = b"SIIRTC_V"[i] }
+        for i in 0..6u64 { rom[PORT + i] = value }
+        let machine = Gba.new(rom.clone())?
+        select_clock(mut machine)
+        assert machine.rom != rom
+        assert machine.take_rom() == rom
+    }
 }
 
 test "the size of a file with the time of another emulator is known" {

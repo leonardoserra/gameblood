@@ -73,7 +73,7 @@ test "loops that wait for the saved game or the clock may be skipped, because re
         machine.cpu.r[1] = case.1
         machine.cpu.r[2] = 0x1234
         go(mut machine, 0x0300_2000, false)
-        let copy = Gba.new(machine.rom.clone())?
+        let copy = cartridge([case.0.clone()])?
         let r = chip.Sync.reader(saved(mut machine))
         copy.sync(mut r)
         let shown = machine.load16(case.1, HALF)

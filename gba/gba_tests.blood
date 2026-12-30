@@ -651,7 +651,7 @@ test "HardReset starts the cartridge again and leaves the saved game and the clo
 }
 
 test "CustomHalt sleeps like Halt, or like Stop with bit 7 of R2" {
-    for case in [(0u32, false), (0x80, true)] {
+    for case in [(0u32, false), (0x7f, false), (0x80, true)] {
         let machine = boot([0xef27_0000, 0xe3a0_0005, 0xeaff_fffe])?
         machine.store16(0x0400_0200, 0x1001, HALF)
         machine.cpu.r[2] = case.0

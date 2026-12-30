@@ -58,11 +58,8 @@ pub struct Clock {
 fn Clock.new(rom: [u8], named: u8, now: u64) -> Clock {
     let under: [u8; 6] = [0; 6]
     under.copy_from(rom[PORT..PORT + 6])
-    let free = under[1] | under[3] | under[5] == 0 && (under[0] | under[2]) < 16 && under[4] < 2
-    // A ROM from another machine may still show its port.
-    if free { under = [0; 6] }
     Clock {
-        exists: free || named & CLOCK != 0
+        exists: named & CLOCK != 0 || under == [0; 6]
         under, data: 0, direction: 0, readable: false, seconds: 0, counted: now, ahead: 0, weekday_shift: 0
         control: FULL_DAY, output: false, moved: 0, command: 0, bytes: 0
     }
@@ -107,9 +104,12 @@ priv fn Clock.set(mut c: Clock, seconds: u64, now: u64) {
     c.counted = now
 }
 
-/// Nothing when the program never touched the clock, so that the file stays as other emulators write it.
+/// What the program can set, and a file has to keep.
+priv fn Clock.settings(c: Clock) -> (u64, u8, u8) { (c.ahead, c.weekday_shift, c.control) }
+
+/// Nothing when the program never set the clock, so that the file stays as other emulators write it.
 fn Clock.push(c: Clock, mut out: Vec<u8>) {
-    if c.ahead == 0 && c.weekday_shift == 0 && c.control == FULL_DAY { return }
+    if c.settings() == (0, 0, FULL_DAY) { return }
     for i in 0..8u64 { out.push((c.ahead >> (8 * i)).to_u8()) }
     out.push(c.weekday_shift)
     out.push(c.control)
@@ -123,7 +123,7 @@ fn Clock.load(mut c: Clock, bytes: [u8]) {
     let control = FULL_DAY
     if bytes.len() == CLOCK_SIZE {
         ahead = std.bytes.load_u64_le(bytes, 0) % CENTURY
-        shift = bytes[8] % 7
+        shift = bytes[8]
         control = bytes[9] & CONTROL_BITS
     }
     c.seconds = (c.seconds % CENTURY + ahead + CENTURY - c.ahead % CENTURY) % CENTURY
@@ -142,7 +142,9 @@ fn Gba.write_port(mut gba: Gba, at: u32, value: u32) {
         0xc8 => gba.clock.readable = value & 1 != 0
         _ => return
     }
-    if gba.clock.move_lines(before, gba.now) { gba.backup.dirty = true }
+    let settings = gba.clock.settings()
+    gba.clock.move_lines(before, gba.now)
+    if gba.clock.settings() != settings { gba.backup.dirty = true }
     gba.show_port()
 }
 
@@ -158,23 +160,23 @@ fn Gba.show_port(mut gba: Gba) {
 /// What the program puts on the lines.
 priv fn Clock.lines(c: Clock) -> u8 { c.data & c.direction & 15 }
 
-/// The chip takes a bit when SCK rises and gives one when it falls. True when a register has changed.
+/// The chip takes a bit when SCK rises and gives one when it falls.
 @overflow(wrap)
-priv fn Clock.move_lines(mut c: Clock, before: u8, now: u64) -> bool {
+priv fn Clock.move_lines(mut c: Clock, before: u8, now: u64) {
     let lines = c.lines()
     if lines & CS == 0 || before & CS == 0 {
         c.moved = 0
         c.output = false
-        return false
+        return
     }
     let reads = c.moved >= 8 && c.command & 0x80 != 0
     if before & SCK != 0 && lines & SCK == 0 {
         if reads { c.output = (c.bytes >> (c.moved - 8).to_u64()) & 1 != 0 }
-        return false
+        return
     }
-    if before & SCK != 0 || lines & SCK == 0 { return false }
+    if before & SCK != 0 || lines & SCK == 0 { return }
     // Behind the last byte nothing changes any more.
-    if c.moved >= 64 { return false }
+    if c.moved >= 64 { return }
     let bit = if lines & SIO != 0 { 1u64 } else { 0 }
     if c.moved < 8 {
         c.command = (c.command >> 1) | (bit << 7).to_u8()
@@ -182,13 +184,16 @@ priv fn Clock.move_lines(mut c: Clock, before: u8, now: u64) -> bool {
         c.bytes |= bit << (c.moved - 8).to_u64()
     }
     c.moved += 1
-    if c.moved == 8 { return c.begin(now) }
-    !reads && c.finish(now)
+    if c.moved == 8 {
+        c.begin(now)
+    } else if !reads {
+        c.finish(now)
+    }
 }
 
-/// The command is complete. True when a register has changed.
+/// The command is complete.
 @overflow(wrap)
-priv fn Clock.begin(mut c: Clock, now: u64) -> bool {
+priv fn Clock.begin(mut c: Clock, now: u64) {
     c.catch_up(now)
     c.bytes = 0
     let number = (c.command >> 4) & 7
@@ -199,7 +204,6 @@ priv fn Clock.begin(mut c: Clock, now: u64) -> bool {
         c.set(0, now)
         // It was a Saturday, which now has the number 0.
         c.weekday_shift = 1
-        return true
     } else if c.command & 0x80 != 0 {
         c.bytes = match number {
             CONTROL => c.control.to_u64()
@@ -209,17 +213,16 @@ priv fn Clock.begin(mut c: Clock, now: u64) -> bool {
             _ => std.u64.MAX
         }
     }
-    false
 }
 
 /// The next bit of a write has come. A write that stops early or holds no valid date changes nothing.
 @overflow(wrap)
-priv fn Clock.finish(mut c: Clock, now: u64) -> bool {
+priv fn Clock.finish(mut c: Clock, now: u64) {
     match ((c.command >> 4) & 7, c.moved) {
         (CONTROL, 16) => c.control = c.bytes.to_u8() & CONTROL_BITS
         (TIME, 32) => {
             let time = c.read_time(c.bytes)
-            if time >= DAY { return false }
+            if time >= DAY { return }
             c.set(c.seconds / DAY * DAY + time, now)
         }
         (DATE_AND_TIME, 64) => {
@@ -227,15 +230,14 @@ priv fn Clock.finish(mut c: Clock, now: u64) -> bool {
             let year = decimal(c.bytes & 0xff)
             let month = decimal((c.bytes >> 8) & 0x1f)
             let day = decimal((c.bytes >> 16) & 0x3f)
-            if time >= DAY || year > 99 || month < 1 || month > 12 || day < 1 || day > month_days(year, month) { return false }
+            if time >= DAY || year > 99 || month < 1 || month > 12 || day < 1 || day > month_days(year, month) { return }
             let days = year * 365 + (year + 3) / 4 + day - 1
             for before in 1..month { days += month_days(year, before) }
             c.set(days * DAY + time, now)
             c.weekday_shift = (((c.bytes >> 24) & 7) + 7 - (days + 6) % 7).to_u8() % 7
         }
-        _ => return false
+        _ => {}
     }
-    true
 }
 
 /// Year, month, day and day of the week, the first one in the low bits.

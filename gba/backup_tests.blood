@@ -159,6 +159,10 @@ test "Flash names its chip, takes bytes and erases sectors or everything" {
         assert machine.load8(0x0e00_0002) == 0xff
         flash_command(mut machine, 0xf0)
         assert machine.load8(0x0e00_0000) == 0xff && !machine.backup.dirty
+        // Without the opening too
+        flash_command(mut machine, 0x90)
+        machine.store8(0x0e00_0000, 0xf0)
+        assert machine.load8(0x0e00_0000) == 0xff && !machine.backup.dirty
         for at in [0x0e00_0fffu32, 0x0e00_1000, 0x0e00_1fff, 0x0e00_2000, 0x0e00_ffff] { program(mut machine, at, at & 0x7f) }
         assert machine.backup.dirty && machine.load8(0x0e00_0fff) == 0x7f && machine.load8(0x0e00_2000) == 0
         // A program command is good for one byte.
@@ -249,6 +253,14 @@ test "an EEPROM gets its size from the length of the first request" {
     assert read_block(mut machine, 0x0d00_0000, 14, 5) == 5
 }
 
+test "an EEPROM next to 16 MB of program still has the whole upper half" {
+    let rom: Vec<u8> = Vec.filled(0x100_0000, 0)
+    for i in 0..8u64 { rom[0x200 + i] = b"EEPROM_V"[i] }
+    let machine = Gba.new(move rom)?
+    write_block(mut machine, 0x0d00_0000, 14, 9, 5)
+    assert read_block(mut machine, 0x0d00_0000, 14, 9) == 5
+}
+
 test "an EEPROM next to 32 MB of program answers in the last 256 bytes only" {
     let rom: Vec<u8> = Vec.filled(0x200_0000, 0)
     for i in 0..8u64 { rom[0x200 + i] = b"EEPROM_V"[i] }
@@ -322,10 +334,10 @@ test "a transfer to the EEPROM survives another channel in between" {
 test "a saved game comes back from its file, and a file of another size is refused without harm" {
     // Names and the sizes that fit
     let cases: [([str; 2], [bool; 5]); 7] = [
-        (["SRAM_V113", ""], [false, false, true, false, false]), (["FLASH_V126", ""], [false, false, true, true, false])
-        (["FLASH1M_V103", ""], [false, false, true, false, true]), (["EEPROM_V124", ""], [true, true, false, false, false])
-        (["", ""], [true, true, true, true, true]), (["SRAM_V113", "EEPROM_V124"], [true, true, true, false, false])
-        (["SRAM_V113", "FLASH1M_V103"], [false, false, true, false, true])
+        (["SRAM_V113", ""], [false, false, true, true, false]), (["FLASH_V126", ""], [false, false, true, true, false])
+        (["FLASH1M_V103", ""], [false, false, true, true, true]), (["EEPROM_V124", ""], [true, true, false, false, false])
+        (["", ""], [true, true, true, true, true]), (["SRAM_V113", "EEPROM_V124"], [true, true, true, true, false])
+        (["SRAM_V113", "FLASH1M_V103"], [false, false, true, true, true])
     ]
     for case in cases {
         for i in 0..5u64 {
@@ -341,7 +353,11 @@ test "a saved game comes back from its file, and a file of another size is refus
             assert !machine.backup.dirty
         }
         let machine = cartridge(case.0)?
-        for size in [0u64, 1, 0x1ff, 0x201, 0x7fff, 0x8001, 0x1_0001, 0x4_0000] {
+        // What a cartridge without a saved game gives comes back too.
+        let nothing: Vec<u8> = []
+        machine.save_data(mut nothing)
+        assert machine.load_data(nothing)
+        for size in [1u64, 0x1ff, 0x201, 0x7fff, 0x8001, 0x1_0001, 0x4_0000] {
             let file: Vec<u8> = Vec.filled(size, 0)
             assert !machine.load_data(file)
         }
@@ -363,8 +379,52 @@ test "the size of an EEPROM file does not hinder a program with other requests" 
     assert other.load_data(file[..0x200])
     write_block(mut other, 0x0d00_0000, 14, 100, 5)
     assert read_block(mut other, 0x0d00_0000, 14, 1) == 0x0809_0a0b_0c0d_0e0f && other.backup.data.len() == 0x2000
+    // While the game runs, the larger file is as good as before.
+    let running = cartridge(["EEPROM_V124"])?
+    write_block(mut running, 0x0d00_0000, 6, 0, 5)
+    assert running.load_data(file) && read_block(mut running, 0x0d00_0000, 6, 1) == 0x0809_0a0b_0c0d_0e0f
     // The program has shown its size now.
     assert !other.load_data(file[..0x200]) && other.load_data(file)
+}
+
+test "a file of 32 or 64 KB may belong to Flash or to battery memory, and no byte of it gets lost" {
+    let file: Vec<u8> = Vec.filled(0x1_0000, 0)
+    for i in 0..0x1_0000u64 { file[i] = (i * 31 + (i >> 8)).to_u8() }
+    for names in [["SRAM_V113"], ["FLASH_V126"], ["FLASH1M_V103"], [""]] {
+        let machine = cartridge(names)?
+        assert machine.load_data(file) && !machine.backup.dirty
+        let r = chip.Sync.reader(saved(mut machine))
+        machine.sync(mut r)
+        machine.backup.dirty = false
+        assert machine.load8(0x0e00_0003) == file[3].to_u32()
+        machine.store8(0x0e00_0004, 1)
+        assert machine.backup.memory == .Sram && machine.backup.dirty && machine.load8(0x0e00_8004) == 1
+        let out: Vec<u8> = []
+        machine.save_data(mut out)
+        assert out.len() == 0x1_0000 && out[4] == 1 && out[5..].eq(file[5..])
+        r = chip.Sync.reader(saved(mut machine))
+        machine.sync(mut r)
+        assert machine.backup.memory == .Sram && machine.backup.data == out
+        // A smaller file replaces it.
+        assert machine.load_data(file[..0x8000]) && machine.backup.data.len() == 0x8000
+    }
+    for size in [0x8000u64, 0x1_0000] {
+        for names in [["FLASH_V126"], ["FLASH1M_V103"], [""]] {
+            let machine = cartridge(names)?
+            assert machine.load_data(file[..size]) && machine.load8(0x0e00_9000) == file[0x9000 & (size - 1)].to_u32()
+            let r = chip.Sync.reader(saved(mut machine))
+            machine.sync(mut r)
+            // Some programs begin with the end of the ID mode.
+            machine.store8(0x0e00_5555, 0xf0)
+            flash_command(mut machine, 0x90)
+            assert machine.backup.memory == .Flash && machine.backup.data[..size].eq(file[..size])
+        }
+    }
+    // It is no EEPROM.
+    let machine = cartridge([""])?
+    assert machine.load_data(file)
+    write_block(mut machine, 0x0d00_0000, 6, 0, 0)
+    assert machine.backup.memory == .Unknown && machine.backup.data == file
 }
 
 test "only a change of the memory makes the save dirty" {

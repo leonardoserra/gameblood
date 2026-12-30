@@ -152,6 +152,13 @@ pub fn Gba.set_keys(mut gba: Gba, keys: u32) {
     gba.check_keys()
 }
 
+/// The ROM for another machine, without the port of the clock chip that `rom` shows.
+pub fn Gba.take_rom(move gba: Gba) -> Vec<u8> {
+    gba.clock.readable = false
+    gba.show_port()
+    move gba.rom
+}
+
 /// Replaces `out` with the saved game: empty when the cartridge has no memory for it, or has not shown yet
 /// which one. If the program has set the clock, `CLOCK_SIZE` bytes about that follow.
 pub fn Gba.save_data(gba: Gba, mut out: Vec<u8>) {
@@ -171,7 +178,7 @@ pub fn Gba.load_data(mut gba: Gba, data: [u8]) -> bool {
     for tail in [CLOCK_SIZE, 16] {
         if data.len() < tail { continue }
         let size = data.len() - tail
-        if gba.backup.load(data[..size]) || (data.len() == CLOCK_SIZE && gba.backup.data.len() == 0) {
+        if gba.backup.load(data[..size]) {
             gba.clock.load(data[size..])
             return true
         }
