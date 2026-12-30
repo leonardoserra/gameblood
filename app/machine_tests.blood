@@ -147,7 +147,7 @@ test "RGBA pixels span the whole range" {
     m.boy[0].frame[1] = 0x001f
     m.boy[0].frame[2] = 0x4210
     let out = Vec.filled<u8>(160 * 144 * 4, 0)
-    m.write_rgba(mut out)
+    write_colours(m.frame(), mut out)
     assert out[..12].eq([255, 255, 255, 255, 255, 0, 0, 255, 132, 132, 132, 255])
 }
 
@@ -176,7 +176,7 @@ test "a frame with sound and picture allocates nothing" {
             m.set_rate(48010)
             m.run_frame(true)
             assert m.take_sound(mut sound) > 790
-            m.write_rgba(mut pixels)
+            write_colours(m.frame(), mut pixels)
             assert !m.take_writes()
         }
         assert std.perf.heap_allocs() == before

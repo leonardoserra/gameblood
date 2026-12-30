@@ -121,7 +121,6 @@ priv fn Machine.tint(mut m: Machine) {
 /// 15-bit colours, red in the low bits, in the order of the screen.
 pub fn Machine.frame(m: Machine) -> [u16] { if m.boy.len() != 0 { m.boy[0].frame[..] } else { m.advance[0].frame[..] } }
 
-pub fn Machine.write_rgba(m: Machine, mut out: [u8]) { write_colours(m.frame(), mut out) }
 
 /// A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512. Opposite directions cancel out:
 /// a real D-pad cannot press both, and some games break.

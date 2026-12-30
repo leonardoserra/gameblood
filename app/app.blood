@@ -106,6 +106,8 @@ pub struct App {
     all_stored: bool
     /// Games that are new since the start.
     fresh: Vec<u64>
+    /// One of them whose file was asked for and is not there, or not yet.
+    gone: Option<u64>
     /// First and last write to the battery memory that is not stored yet. 0 = none.
     written_first: f64
     written_last: f64
@@ -161,6 +163,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         same_memory: false
         all_stored: false
         fresh: []
+        gone: .None
         written_first: 0.0
         written_last: 0.0
         keys: Keys.none()

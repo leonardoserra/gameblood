@@ -202,7 +202,9 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
             let size = file.data.len()
             // Stored even when the game is known: this brings back a ROM that got lost. One that is new since the start
             // was stored already, and only once may that fail.
-            if !app.fresh.contains(id) { app.store(key("rom", id), move file.data) }
+            let gone = app.gone == .Some(id)
+            if gone { app.gone = .None }
+            if gone || !app.fresh.contains(id) { app.store(key("rom", id), move file.data) }
             if app.index.find(id) is .Some(_) {
                 app.say("Already in the library")
                 return
@@ -267,8 +269,10 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
         app.take_cover(name, data)
         return
     }
-    // Its file is gone, so adding it again stores it again.
-    if kind == "rom" && data.len() == 0 { app.fresh.retain { id => name != key("rom", id) } }
+    // Adding it again stores it again. It stays in `fresh`: the news that it found no room may still come.
+    if kind == "rom" && data.len() == 0 {
+        if app.fresh.find({ id => name == key("rom", id) }) is .Some(id) { app.gone = .Some(id) }
+    }
     match app.waiting {
         .Nothing => return
         .Game(id) => {

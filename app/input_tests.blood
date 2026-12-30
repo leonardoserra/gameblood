@@ -345,6 +345,59 @@ test "a game that found no room is left while it opens" {
     assert p.app.view == .Library && p.app.machine.len() == 0 && p.app.waiting == .Nothing
 }
 
+/// Beta is picked and opens. Its file finds no room, and the page has not said so yet.
+priv fn beta_without_room() -> FakePage {
+    let p = full_library()
+    p.late = true
+    let rom = counting_rom(2, false)
+    p.app.receive(0, "Beta.gb", rom.len().to_u32())
+    p.app.chunk(rom)
+    p.app.received()
+    let _ = p.app.tick(p.now, 2400, 48000)
+    assert p.app.view == .Game
+    // The commands are taken, their results are told by hand.
+    let line = [0u8; 256]
+    while p.app.command(mut line) != 0 {}
+    p
+}
+
+test "late news of the first try does not keep a game without its file" {
+    let rom = key("rom", id_of(counting_rom(2, false)))
+    for room in [false, true] {
+        let p = beta_without_room()
+        p.app.receive(3, rom, 0)
+        assert p.app.view == .Library && p.app.index.games.len() == 1
+        // The same game comes again, and then the empty answer to the first question.
+        p.full = !room
+        let again = counting_rom(2, false)
+        p.app.receive(0, "Beta.gb", again.len().to_u32())
+        p.app.chunk(again)
+        p.app.received()
+        p.app.receive(2, rom, 0)
+        p.step(1.0)
+        p.run(30)
+        while p.pending.len() != 0 { p.deliver() }
+        p.run(30)
+        // It stays if there is room now, and leaves if not.
+        assert p.stored.contains(rom) == room
+        assert p.app.index.games.len() == if room { 2 } else { 1 }
+        if !room { assert p.app.view == .Library && p.app.note == "No room for this game" }
+    }
+}
+
+test "the news that a file is missing and that it found no room may come in any order" {
+    let rom = key("rom", id_of(counting_rom(2, false)))
+    for order in [[3u32, 2], [2, 3]] {
+        let p = beta_without_room()
+        for kind in order {
+            p.app.receive(kind, rom, 0)
+            if kind == 2 { for other in ["sav", "now", "slot"] { p.app.receive(2, key(other, id_of(counting_rom(2, false))), 0) } }
+        }
+        p.step(1.0)
+        assert p.app.view == .Library && p.app.index.games.len() == 1 && p.app.note == "No room for this game"
+    }
+}
+
 test "another game that is opened ends the choice of Import save" {
     let p = phone_with(counting_rom(1, false))
     pick(mut p, "Library")
