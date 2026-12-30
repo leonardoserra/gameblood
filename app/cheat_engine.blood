@@ -69,10 +69,11 @@ struct Change {
     old: Option<u8>
 }
 
-/// A byte that a cheat has replaced in the ROM.
+/// A byte of a cheat for the ROM.
 @derive(Copy)
 struct Patch {
     at: u64
+    /// What was there before, while the patch is in.
     old: u8
     new: u8
 }
@@ -130,6 +131,14 @@ fn Program.add_boy_code(mut p: Program, digits: u64, count: u64) fails { BadCode
 priv fn Program.push(mut p: Program, effect: Effect) {
     p.effects.push(effect)
     p.work += if effect.does == .Write { std.num.max(effect.count, 1).to_u64() } else { 1 }
+}
+
+/// It holds conditions, but nothing that depends on them. One that decides about all cheats after it may stand
+/// alone, but not together with an unlikely address.
+fn Program.idle(p: Program) -> bool {
+    p.refusal == "" && p.changes.len() == 0 && p.effects.len() != 0 && p.effects.all { effect =>
+        !(effect.does is .Write | .WriteAt | .Add | .Or | .And) && !(p.strict && effect.count == std.u32.MAX)
+    }
 }
 
 /// Fails if a line does not belong to a valid code of that kind.
@@ -277,7 +286,10 @@ priv fn Program.add_replay1(mut p: Program, line: Line, more: [Line]) -> u64 fai
             p.changes.push(Change { at: (line.a & 0xff_ffff) * 2, value: value & 0xffff, old: .None })
         }
         8 => {
-            check(value < 0x1_0000 && (line.a >> 20 == 0x8a1 || line.a >> 20 == 0x8a2 || line.a == 0x80f0_0000))?
+            // Slows the game down, or writes 8 or 16 bits
+            let size = (at >> 20) & 0xf
+            check(value < 0x1_0000 && (line.a == 0x80f0_0000 || ((size == 1 || size == 2) && p.has(at & 0x0f0f_ffff, size))))?
+            check(size != 1 || value < 0x100)?
             p.refusal = BUTTON
         }
         13 => {
@@ -285,7 +297,7 @@ priv fn Program.add_replay1(mut p: Program, line: Line, more: [Line]) -> u64 fai
             p.condition(.Equal, at, value, 2, 1)?
         }
         14 => {
-            check(line.a >> 24 == 0xe0 && value >> 28 == 0)?
+            check(line.a >> 24 == 0xe0)?
             p.condition(.Equal, value, line.a & 0xffff, 2, ((line.a >> 16) & 0xff).to_u64())?
         }
         // Where the device hooks in
@@ -430,6 +442,8 @@ pub fn Machine.set_cheats(mut m: Machine, cheats: [Cheat]) {
         for effect in program.effects { m.effects.push(effect) }
         for change in program.changes { m.change_program(change) }
     }
+    // Only now, because the Game Genie compares with the cartridge, not with what another code makes of it.
+    m.show_patches(true)
 }
 
 /// The Game Genie looks at address and old byte of every read. Here every bank that can show up at the address
@@ -453,12 +467,13 @@ priv fn Machine.change_program(mut m: Machine, change: Change) {
 }
 
 priv fn Machine.patch(mut m: Machine, at: u64, new: u8) {
-    let size = if m.boy.len() != 0 { m.boy[0].cartridge.rom.len() } else { m.advance[0].rom.len() }
-    if at >= size || m.patches.len() == MOST_WORK { return }
-    let old = if m.boy.len() != 0 { m.boy[0].cartridge.rom[at] } else { m.advance[0].rom[at] }
-    m.patches.push(Patch { at, old, new })
-    m.write_program(at, new)
+    if at >= m.program_size() || m.patches.len() == MOST_WORK { return }
+    m.patches.push(Patch { at, old: 0, new })
 }
+
+priv fn Machine.program_size(m: Machine) -> u64 { if m.boy.len() != 0 { m.boy[0].cartridge.rom.len() } else { m.advance[0].rom.len() } }
+
+priv fn Machine.program_byte(m: Machine, at: u64) -> u8 { if m.boy.len() != 0 { m.boy[0].cartridge.rom[at] } else { m.advance[0].rom[at] } }
 
 priv fn Machine.write_program(mut m: Machine, at: u64, byte: u8) {
     if m.boy.len() != 0 { m.boy[0].cartridge.rom[at] = byte } else { m.advance[0].rom[at] = byte }
@@ -469,7 +484,9 @@ priv fn Machine.write_program(mut m: Machine, at: u64, byte: u8) {
 fn Machine.show_patches(mut m: Machine, shown: bool) {
     let count = m.patches.len()
     for i in 0..count {
-        let patch = m.patches[if shown { i } else { count - 1 - i }]
+        let number = if shown { i } else { count - 1 - i }
+        let patch = m.patches[number]
+        if shown { m.patches[number].old = m.program_byte(patch.at) }
         m.write_program(patch.at, if shown { patch.new } else { patch.old })
     }
 }

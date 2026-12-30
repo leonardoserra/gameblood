@@ -55,7 +55,7 @@ test "a Game Genie code holds the new byte, the address and the old byte" {
     // GI is the old byte XOR BA, rotated left by 2. Infinite lives: DEC A or DEC (HL) becomes NOP.
     for case in [(0x3du8, "001-23C-19E"), (0x35, "001-23C-3FE"), (0x00, "001-23C-E6A")] {
         let p = Program.new()
-        for word in words(case.1, 1) { p.add_boy_code(word.group.digits, word.group.count)? }
+        for word in words(case.1, 1, true) { p.add_boy_code(word.group.digits, word.group.count)? }
         let c = p.changes[0]
         assert c.at == 0x3123 && c.value == 0 && c.old == .Some(case.0)
     }
@@ -126,15 +126,20 @@ test "addresses in the mirrors of a memory are taken, but only if nothing else f
     assert read(code_line(mirror.a, mirror.b, 8), .Advance) == "Cheat 1: 3 022B1234 00000009; "
     let r = std.rand.seeded(10)
     let mirrored: u64 = 0
+    let idle: u64 = 0
     for _ in 0..4000u64 {
         // Decrypted as version 3, a code of version 1 names a mirror by chance.
         let line = Line { a: 0x0200_0000 | r.below(0x4_0000).to_u32(), b: r.below(256).to_u32() }
         let e = encrypt(line, SEEDS_1)
         if (try compile(.Replay3, [decrypt(e, SEEDS_3)], false)).is_ok() { mirrored += 1 }
-        if (try compile(.Replay3, [decrypt(e, SEEDS_3)], true)).is_ok() { continue }
+        // A lone condition does not count either.
+        if (try compile(.Replay3, [decrypt(e, SEEDS_3)], true)).ok() is .Some(program) {
+            if !program.idle() { continue }
+            idle += 1
+        }
         assert read(code_line(e.a, e.b, 8), .Advance) == "Cheat 1: 1 ${code_line(line.a, line.b, 8)}; "
     }
-    assert mirrored > 10
+    assert mirrored > 10 && idle != 0
 }
 
 test "a line with a key serves the cheats after it, plain ones included" {
@@ -158,15 +163,154 @@ test "a name stands before its codes, on their line or on its own, or behind the
     assert read("Infinite lives 010938C1", .Pocket) == "Infinite lives: 010938C1; "
     assert read("Infinite lives: 010938C1", .Pocket) == "Infinite lives: 010938C1; "
     assert read("010938C1 - Infinite lives", .Pocket) == "Infinite lives: 010938C1; "
-    assert read("Infinite lives\n\n010938C1 (player 1)\n010939C1 (player 2)", .Pocket) == "Infinite lives: 010938C1; (player 2): 010939C1; "
+    assert read("Infinite lives\n\n010938C1 (player 1)\n010939C1 (player 2)", .Pocket) == "Infinite lives: 010938C1/010939C1; "
     assert read("One\n010938C1\n010939C1\nTwo\n01093AC1", .Pocket) == "One: 010938C1/010939C1; Two: 01093AC1; "
     assert read("One 010938C1\nTwo 010939C1\n01093AC1", .Pocket) == "One: 010938C1; Two: 010939C1/01093AC1; "
 }
 
 test "numbers in a name are no codes" {
     assert read("Have 9999 32001234 0009", .Advance) == "Have 9999: 32001234 0009; "
-    assert read("Money 99999999\n32001234 0009", .Advance) == "Money 99999999: 32001234 0009; "
-    assert read("Year 2006\n32001234 0009\nStage 1000000\n32001234 0008", .Advance) == "Year 2006: 32001234 0009; Stage 1000000: 32001234 0008; "
+    assert read("Max 9999 9999\n32001234 0009", .Advance) == "Max 9999 9999: 32001234 0009; "
+    assert read("Year 2006\n32001234 0009\nStage 100000\n32001234 0008", .Advance) == "Year 2006: 32001234 0009; Stage 100000: 32001234 0008; "
+}
+
+test "whatever stands around it, a code is read" {
+    for (text, found) in [
+        ("1. 01FF16D0 Infinite lives", "Infinite lives: 01FF16D0; "), ("- 01FF16D0 Infinite lives", "Infinite lives: 01FF16D0; ")
+        ("• 01FF16D0: Infinite lives", "Infinite lives: 01FF16D0; "), ("* 01FF16D0", "Cheat 1: 01FF16D0; ")
+        ("Lives 01FF16D0 (player 1)", "Lives: 01FF16D0; "), ("Lives: 01FF16D0 # note", "Lives: 01FF16D0; ")
+        ("Lives=01FF16D0", "Lives: 01FF16D0; "), ("Lives-01FF16D0", "Lives: 01FF16D0; "), ("Lives (01FF16D0)", "Lives: 01FF16D0; ")
+        ("[01FF16D0]", "Cheat 1: 01FF16D0; "), ("{01FF16D0}.", "Cheat 1: 01FF16D0; "), ("\"01FF16D0\"", "Cheat 1: 01FF16D0; ")
+        ("01FF16D0/01FF17D0", "Cheat 1: 01FF16D0/01FF17D0; "), ("01FF16D0 or 01FF17D0", "Cheat 1: 01FF16D0/01FF17D0; ")
+        ("01FF16D0 and 01FF17D0 - Lives", "Lives: 01FF16D0/01FF17D0; "), ("01FF16D0-01FF17D0", "Cheat 1: 01FF16D0/01FF17D0; ")
+        ("| Lives | 01FF16D0 |", "Lives: 01FF16D0; "), ("\u{feff}Lives\u{a0}01FF16D0\u{a0}", "Lives: 01FF16D0; ")
+        ("Lives – 01FF16D0\r\nTime — 01FF17D0\r\n", "Lives: 01FF16D0; Time: 01FF17D0; "), ("Vidas é 01FF16D0", "Vidas é: 01FF16D0; ")
+        ("無限\n01FF16D0", "無限: 01FF16D0; ")
+        ("Moon Jump 001-23C-19E", "Moon Jump: 001-23C-19E; "), ("001–23C–19E Moon Jump", "Moon Jump: 001-23C-19E; "), ("001_23C_19E", "Cheat 1: 001-23C-19E; ")
+        ("Lives (32001234-0009)", "Lives: 32001234 0009; "), ("Have 32001234 0009 now", "Have: 32001234 0009; ")
+        ("Hello 32001234\n0009", "Hello: 32001234 0009; "), ("Gold DEADBEEF 00001234", "Line 1 is not a code for this console")
+    ] { assert read(text, if text.contains("3200") || text.contains("DEAD") { .Advance } else { .Pocket }) == found }
+}
+
+test "the letter O in a code is a 0, but a word needs a real digit to be a code" {
+    for (text, found) in [
+        ("01FF16DO", "Cheat 1: 01FF16D0; "), ("Lives o1ff16dO", "Lives: 01FF16D0; "), ("3EA-4BF-E6O", "Cheat 1: 3EA-4BF-E60; ")
+        ("Good food\n01FF16D0", "Good food: 01FF16D0; "), ("FOO-BAD", "No codes found"), ("DECODED", "No codes found")
+        ("Lives\n01FF16DOO", "Line 2 is not a code for this console")
+    ] { assert read(text, .Pocket) == found }
+    for (text, found) in [
+        ("82O01234 0OO9", "Cheat 1: 82001234 0009; "), ("Code food 82001234 0009", "Code food: 82001234 0009; ")
+        ("DEFACADE FOOD", "No codes found"), ("82001234 FOOD", "Line 1 is not a code for this console")
+    ] { assert read(text, .Advance) == found }
+}
+
+test "a word that is nearly a code gets a message, a number in a name does not" {
+    let bad = "is not a code for this console"
+    for text in ["01FF16D01", "1FF16D0", "Lives\n01FF16D01\n01FF17D0", "Lives\n1FF16D0", "00123C19E", "20061224\n01FF16D0", "Level 1000000", "001-23C-001-23D"] {
+        assert read(text, .Pocket) == "Line ${if text.starts_with("Lives") { "2" } else { "1" }} $bad"
+    }
+    for text in ["Gold 82001234", "Gold\n82001234", "Gold 82001234\nLives", "32001234 09", "32001234 9 lives", "32001234 00009", "8212A4CD CA2569BD CA2569BD"] {
+        assert read(text, .Advance) == "Line ${if text.starts_with("Gold\n") { "2" } else { "1" }} $bad"
+    }
+    // What belongs to a half with a digit too few is no name.
+    assert read("Lives\n3200123\n0009\n82001234 0005", .Advance) == "Line 2 $bad"
+    for name in ["Level 100", "2048 points", "999 coins", "100 100", "2006 2007", "Add ace", "Season 1998-2000", "Enemy defeated", "Bad bee"] {
+        assert read("$name\n01FF16D0", .Pocket) == "$name: 01FF16D0; "
+        assert read(name, .Pocket) == "No codes found"
+        assert read("$name\n32001234 0009", .Advance) == "$name: 32001234 0009; "
+    }
+}
+
+test "text behind a code is its name, unless the cheat has one and the text is in brackets" {
+    assert read("Red cheats\n01FF16D0 Infinite lives\n01FF17D0 Infinite time", .Pocket) == "Infinite lives: 01FF16D0; Infinite time: 01FF17D0; "
+    assert read("Lives\n(by John)\n01FF16D0 (player 1)\n01FF17D0 [player 2]", .Pocket) == "Lives: 01FF16D0/01FF17D0; "
+    assert read("01FF16D0 (Lives)\n01FF17D0 (Time)", .Pocket) == "(Lives): 01FF16D0; (Time): 01FF17D0; "
+}
+
+test "digits that a person has to fill in are found, words are not" {
+    for text in ["Lives 01NN16D0", "Lives 01zz16D0", "01??16D01", "01**16D0", "0??-16F", "cheat0_code = \"XXD+7BC+E6A\""] { assert read(text, .Pocket) == "Replace ?? with a value" }
+    for text in ["32001234 ??", "32001234 ZZZZ", "33002468+00ZZ", "32001234 NN Lives"] { assert read(text, .Advance) == "Replace ?? with a value" }
+    for name in ["EXCEEDED", "DEFENDED", "xxxxxxxx", "********"] {
+        for system in [System.Pocket, .Advance] { assert read(name, system) == "No codes found" }
+    }
+    assert read("cheat0_code = \"N/A\"", .Pocket) == "Line 1 is not a code for this console"
+}
+
+test "the message names the line of the bad code in an encrypted cheat" {
+    let key = Key.new(Line { a: 0x9017_3540, b: 0x1263 })
+    let one = key.encrypt(Line { a: 0x8200_1000, b: 9 })
+    let bad = key.encrypt(Line { a: 0x9abc_def0, b: 0x1234 })
+    let good = code_line(one.a, one.b, 4)
+    let body = "$good\n$good\n${code_line(bad.a, bad.b, 4)}"
+    assert read("Lives\n90173540 1263\n$body", .Advance) == "Line 5 is not a code for this console"
+    assert read("Lives\n$good\n90173540 1263\n", .Advance) == "Line 2 is not a code for this console"
+    assert read("Must\n90173540 1263\nLives\n$body", .Advance) == "Line 6 is not a code for this console"
+    // Of all forms of a GameShark code the one counts that fits the furthest.
+    let first = encrypt(Line { a: 0x2200_0000, b: 9 }, SEEDS_1)
+    assert read("${code_line(first.a, first.b, 8)}\n${code_line(first.a, first.b, 8)}\n00000001 00000001", .Advance) == "Line 3 is not a code for this console"
+}
+
+test "with a key, only what surely is a code counts" {
+    let key = Key.new(Line { a: 0x930c_fe0e, b: 0x61a7 })
+    let mirror = key.encrypt(Line { a: 0x3204_0000, b: 9 })
+    let lives = key.encrypt(Line { a: 0x3200_1234, b: 9 })
+    let must = "Must\n930CFE0E 61A7\n"
+    let bad = "Line 3 is not a code for this console"
+    assert read("$must${code_line(mirror.a, mirror.b, 4)}", .Advance) == bad
+    assert read("${must}Dagger\n23A17578 9887", .Advance) == "Line 4 is not a code for this console"
+    // Without a key, a mirror is taken.
+    assert read("32040000 0009", .Advance) == "Cheat 1: 32040000 0009; "
+    // Something else that begins with 9 does not replace the key.
+    assert read("${must}Other\n9895F51B D045\nLives\n${code_line(lives.a, lives.b, 4)}", .Advance) == "Lives: 32001234 0009; Line 4 is not a code for this console"
+}
+
+test "a cheat that can do nothing alone is refused" {
+    let alone = "This code does nothing alone"
+    for text in ["(M)\n90173540 1263", "74000130 03FE", "D0000020 0001 72001234 0001", "1 D2001234 00000001", "08201234 00000001 00000000 40000000"] { assert read(text, .Advance) == alone }
+    assert read("Lives\n32001234 0009\nButton\n74000130 03FE", .Advance) == "Lives: 32001234 0009; $alone"
+    // This one decides about the cheats after it.
+    assert read("C8201234 00000001", .Advance) == "Cheat 1: 3 C8201234 00000001; "
+}
+
+/// Whether the lines are codes of that form.
+priv fn fits(form: Form, codes: str, strict: bool) -> bool {
+    let lines: Vec<Line> = []
+    for code in codes.split("/") {
+        let digits = words(code, 1, true)
+        lines.push(Line { a: digits[0].group.digits.to_u32(), b: digits[1].group.digits.to_u32() })
+    }
+    (try compile(form, lines, strict)).is_ok()
+}
+
+test "addresses end where the memories end" {
+    for (last, next) in [("340003FF", "34000400"), ("350003FF", "35000400"), ("36017FFF", "36018000"), ("370003FF", "37000400")] {
+        assert fits(.Breaker, "$last 0001", false) && !fits(.Breaker, "$next 0001", false)
+    }
+    for (last, next) in [("3203FFFF", "32040000"), ("33007FFF", "33008000")] {
+        assert fits(.Breaker, "$last 0001", true) && !fits(.Breaker, "$next 0001", true) && fits(.Breaker, "$next 0001", false)
+    }
+}
+
+test "at first only addresses are taken that fit the size of the value, and no spare bits" {
+    for (form, codes) in [(Form.Breaker, "82000001 0001"), (.Replay1, "12000001 00000001"), (.Replay1, "22000002 00000001"), (.Replay3, "02200001 00000001"), (.Replay3, "05200000 00000001")] {
+        assert !fits(form, codes, true) && fits(form, codes, false)
+    }
+}
+
+test "values that are too large for their code are refused" {
+    for (form, good, bad) in [
+        (Form.Replay1, "02000000 000000FF", "02000000 00000100"), (.Replay1, "12000000 0000FFFF", "12000000 00010000"), (.Replay1, "D2000000 0000FFFF", "D2000000 00010000")
+        (.Replay1, "82112344 000000FF", "82112344 00000100"), (.Replay1, "82212344 0000FFFF", "82212344 00010000"), (.Replay1, "60000064 1000FFFF", "60000064 00010000")
+        (.Replay1, "82112344 00000001", "82312344 00000001"), (.Replay1, "82112344 00000001", "8A112344 00000001")
+        (.Replay1, "F8017F8C 00000101", "F8017F8C 00001000"), (.Replay1, "F8017F8C 00000101", "F2017F8C 00000101")
+        (.Replay3, "08200000 000000FF", "08200000 00000100"), (.Replay3, "82200000 0000FFFF", "82200000 00010000"), (.Replay3, "C6000008 0000FFFF", "C6000008 00010000")
+        (.Replay3, "C4000600 00008401", "C4000600 00018401"), (.Replay3, "00000000 80200000/000000FF 01010001", "00000000 80200000/00000100 01010001")
+        (.Replay3, "00000000 18000064/0000FFFF 00000000", "00000000 18000064/00010000 00000000"), (.Replay3, "00000000 18000064/0000FFFF 00000000", "00000000 18000064/0000FFFF 00000001")
+        (.Replay1, "E0010001 02000000", "E0010001 12000000"), (.Replay3, "00000000 12200000/00000001 00000000", "00000000 12200000/00000001 00000001")
+        (.Breaker, "000084F5 000A", "000184F5 000A"), (.Breaker, "000084F5 000A", "000084F5 0010"), (.Breaker, "100193C0 0007", "100193C0 0010"), (.Breaker, "D0000020 0001", "D0000021 0001")
+    ] { assert fits(form, good, false) && !fits(form, bad, false) }
+    // The 1 in the address of a button code stands for the size.
+    assert fits(.Replay1, "82112344 00000001", true)
 }
 
 test "a name is cut at 40 characters, not in the middle of one" {
@@ -214,7 +358,13 @@ test "what cannot work is explained" {
     assert read("8C243F2A", .Color) == "Xploder codes with 8C cannot be read"
     assert read("Gold 01??38C1", .Pocket) == "Replace ?? with a value"
     assert read("Gold\n32001234 00XX", .Advance) == "Replace ?? with a value"
-    assert read("8A112345 00000001", .Advance) == "This code needs the device's button"
+    for code in ["82112344 00000001", "82212344 00001234", "83112345 000000FF"] {
+        let digits = words(code, 1, true)
+        let line = Line { a: digits[0].group.digits.to_u32(), b: digits[1].group.digits.to_u32() }
+        let near = if line.a >> 24 == 0x83 { Line { a: line.a & 0xffff_0fff, b: line.b } } else { line }
+        let hidden = encrypt(near, SEEDS_1)
+        assert read(code_line(hidden.a, hidden.b, 8), .Advance) == "This code needs the device's button"
+    }
     assert read("00000000 12200000 00000001 00000000", .Advance) == "This code needs the device's button"
     assert read("80F00000 00000010", .Advance) == "This code needs the device's button"
     assert read("00000000 08001000", .Advance) == "This code only slows the game down"

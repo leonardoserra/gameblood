@@ -80,6 +80,27 @@ test "a Game Genie code with another old byte changes nothing" {
     assert m.patches.len() == 0
 }
 
+test "a Game Genie code looks at the cartridge, not at what another code makes of it" {
+    // 35 becomes C9, and C9 would become 00. The device sees 35 in both reads.
+    for codes in [["C91-5AF-3FE", "001-5AF-CFD"], ["001-5AF-CFD", "C91-5AF-3FE"]] {
+        let m = Machine.new(lives_game(.Pocket))?
+        m.set_cheats([cheat(codes[0]), cheat(codes[1])])
+        assert m.boy[0].cartridge.rom[0x15a] == 0xc9 && m.patches.len() == 1
+    }
+}
+
+test "any number of codes in any number of banks changes a limited part of the program" {
+    let rom = boy_rom(0x19, 0, 0, [])
+    rom.resize_u8(0x80_0000, 0x55)
+    let m = Machine.new(rom.clone())?
+    let on: Vec<Cheat> = []
+    for i in 0..200u64 { on.push(cheat("99${hex(i & 15, 1)}-${hex(i >> 4, 1)}0B")) }
+    m.set_cheats(on)
+    assert m.patches.len() == 0x1_0000
+    m.set_cheats([])
+    assert m.boy[0].cartridge.rom == rom
+}
+
 test "cheats that change the same byte leave it as it was, whichever goes first" {
     let m = Machine.new(lives_game(.Pocket))?
     let one = cheat("001-5AF")
@@ -176,6 +197,22 @@ test "a code for cartridge memory leaves the clock of a cartridge alone" {
     for byte in m.boy[0].cartridge.ram { assert byte != 9 }
 }
 
+test "a code for memory that the cartridge does not have does nothing" {
+    let m = Machine.new(boy_rom(0x19, 0, 0, [0x18, 0xfe]))?
+    m.set_cheats([cheat("800900A0/010900A0")])
+    m.run_cheats()
+    assert m.boy[0].cartridge.ram.len() == 0 && !m.save_changed()
+}
+
+test "the memory of an MBC2 holds 4 bits" {
+    let m = Machine.new(boy_rom(0x06, 0, 0, [0x18, 0xfe]))?
+    m.set_cheats([cheat("80AB00A0")])
+    m.run_cheats()
+    assert m.boy[0].cartridge.ram[0] == 0x0b && m.take_writes()
+    m.run_cheats()
+    assert !m.take_writes()
+}
+
 /// What `codes` make of the words at 02000000 to 0200000C, seen after one round.
 priv fn words_after(codes: str, before: [u32; 4]) -> [u32; 4] fails { Refused } {
     let m = still(.Advance)?
@@ -224,6 +261,39 @@ test "each write of the GameShark and Action Replay does what its device did" {
         ("3 00000000 82200000/3 0000FFFF 02020003", [0x1111_ffff, 0x0001_2222, 0x3333_3333, 0x4444_4444])
         ("3 00000000 84200000/3 00630001 01030001", [0x0063_0001, 0x0063_0002, 0x0063_0003, 0x4444_4444])
     ] { assert words_after(codes, old)? == new }
+}
+
+test "a value goes to an address that fits its size, as the processor does it" {
+    let old: [u32; 4] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
+    assert words_after("82000003 BEEF", old)? == [0xbeef_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
+    assert words_after("1 22000007 89ABCDEF", old)? == [0x1111_1111, 0x89ab_cdef, 0x3333_3333, 0x4444_4444]
+}
+
+test "a slide goes on above 8 bits, and lines without a meaning change nothing" {
+    let zero: [u32; 4] = [0; 4]
+    assert words_after("42000000 0001/01000003 0002", zero)? == [0x0101_0001, 0x0201, 0, 0]
+    assert words_after("3 00000000 80200000/3 00000007 01020004/3 80000000 00000000/3 00000000 00000000/3 0420000C 00000001", zero)? == [7, 8, 0, 1]
+}
+
+test "bytes go to palette and object memory as the processor writes them" {
+    let m = still(.Advance)?
+    let before = m.advance[0].peek(0x0700_0000, 4)
+    m.set_cheats([cheat("35000002 0012/37000000 0034")])
+    m.run_cheats()
+    assert m.advance[0].peek(0x0500_0000, 4) == 0x1212_0000 && m.advance[0].peek(0x0700_0000, 4) == before
+}
+
+test "a pointer that leads nowhere changes nothing" {
+    let m = still(.Advance)?
+    let copy = still(.Advance)?
+    // The program, its saved memory, the BIOS and addresses that do not exist
+    for pointer in [0x0800_0000u32, 0x0e00_0000, 0, 0x0100_0000, 0xffff_ffff] {
+        m.advance[0].poke(0x0200_0000, pointer, 4)
+        copy.advance[0].poke(0x0200_0000, pointer, 4)
+        m.set_cheats([cheat("3 40200000 00000009")])
+        m.run_cheats()
+        assert !m.save_changed() && state_of(mut m) == state_of(mut copy)
+    }
 }
 
 test "codes write to registers of the Advance" {
@@ -278,6 +348,9 @@ test "ELSE and ENDIF end what a condition decides about" {
     let body = "3 04200004 00000001/3 00000000 60000000/3 04200008 00000001/3 00000000 40000000/3 0420000C 00000001"
     assert words_after("3 88200000 00000000/$body", start)? == [0, 1, 0, 1]
     assert words_after("3 88200000 00000001/$body", start)? == [0, 0, 1, 1]
+    let long = "3 04200004 00000001/3 00000000 60000000/3 04200008 00000001/3 0420000C 00000001"
+    assert words_after("3 88200000 00000000/$long", start)? == [0, 1, 0, 0]
+    assert words_after("3 88200000 00000001/$long", start)? == [0, 0, 1, 1]
     let short = "3 04200004 00000001/3 00000000 40000000/3 0420000C 00000001"
     assert words_after("3 88200000 00000001/$short", start)? == [0, 0, 0, 1]
 }

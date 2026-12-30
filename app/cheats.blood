@@ -21,10 +21,12 @@ pub struct ReadCheats {
 @derive(Copy)
 priv struct Group {
     digits: u64
-    /// 0: no code at all. `ODD`: digits, but no code has that many.
+    /// 0: something else than digits. `ODD`: no code has that many.
     count: u64
     /// The person has to fill in some digits.
     open: bool
+    /// Numbers and words in a name do not look like that: 7 digits or more, or a mixture like 7E8.
+    shaped: bool
     /// Number of the line in the text.
     line: u64
 }
@@ -43,11 +45,13 @@ priv struct Word {
 priv struct Reader {
     system: System
     found: ReadCheats
-    /// Codes were understood that only start a device or name a game.
+    /// Codes were understood that only start a device, name a game or hold a key.
     needless: bool
     /// Of the Xploder and CodeBreaker for the Advance: one line sets it for all that follow.
     key: Option<Key>
     name: str
+    /// The name stood before the codes.
+    titled: bool
     groups: Vec<Group>
     /// An Advance code waits for its second half.
     half: bool
@@ -57,8 +61,9 @@ priv const NAME_LENGTH: u64 = 40
 
 /// Reads codes as they were printed in magazines, whole lists, and the `.cht` lists of RetroArch.
 pub fn read_cheats(text: str, system: System) -> ReadCheats {
-    let r = Reader { system, found: ReadCheats { cheats: [], problem: "" }, needless: false, key: .None, name: "", groups: [], half: false }
-    let lines = text.lines()
+    let r = Reader { system, found: ReadCheats { cheats: [], problem: "" }, needless: false, key: .None, name: "", titled: false, groups: [], half: false }
+    // What web pages and word processors put in the place of a hyphen and a blank, and in front of a file
+    let lines = text.replace("\u{2013}", "-").replace("\u{2014}", "-").replace("\u{a0}", " ").replace("\u{feff}", "").lines()
     let listed = false
     for line in lines { if entry_of(line) is .Some(_) { listed = true } }
     let index = ""
@@ -74,13 +79,13 @@ pub fn read_cheats(text: str, system: System) -> ReadCheats {
         }
         match entry.field {
             "desc" => r.name = entry.value.trim()
-            "code" => for word in words(entry.value, i + 1) { r.groups.push(word.group) }
+            "code" => for word in words(entry.value, i + 1, true) { r.groups.push(word.group) }
             _ => {}
         }
     }
     r.finish()
     if r.found.cheats.len() == 0 && r.found.problem == "" {
-        r.found.problem = if r.needless { "This code is not needed here" } else { "No codes found" }
+        r.found.problem = if r.key.is_some() { ALONE } else if r.needless { "This code is not needed here" } else { "No codes found" }
     }
     move r.found
 }
@@ -107,89 +112,141 @@ priv fn entry_of(line: str) -> Option<Entry> {
     .Some(Entry { index: text[5..at].clone(), field: text[at + 1..equals].trim().clone(), value: text[from..to].clone() })
 }
 
-/// A line of a text that a person typed or copied: a name, codes, or both.
+/// A line of a text that a person typed or copied: a name, codes, or both. Whatever looks like a code belongs to
+/// the cheat, wherever it stands, so that it works or is named in a message.
 priv fn Reader.read_line(mut r: Reader, line: str, number: u64) {
-    let parts = words(line, number)
-    if parts.len() == 0 { return }
-    let only_digits = true
-    for part in parts { if part.group.count == 0 { only_digits = false } }
-    // Codes stand at the beginning or at the end of the line.
+    let parts = words(line, number, false)
+    if parts.len() == 0 && !has_letter(line) { return }
+    let advance = r.system == .Advance
+    let threes = parts.all { part => part.group.count == 3 } && parts.any { part => part.group.shaped } && parts.len() != 1 && !advance
+    let codes: Vec<Group> = []
+    let from = line.len()
+    let to = from
     let half = r.half
-    let leading: u64 = 0
-    let trailing: u64 = 0
     for i in 0..parts.len() {
-        let count = parts[i].group.count
-        let code = count != 0 && (count != 4 || half) && ((count != 3 && count != ODD) || (only_digits && parts.len() != 1))
-        half = code && !half && r.system == .Advance && (count == 8 || count == ODD)
-        trailing = if code { trailing + 1 } else { 0 }
-        if code && leading == i { leading += 1 }
+        let group = parts[i].group
+        let second = half && (is_half(group) || (group.count != 0 && i != 0))
+        let first = threes || (group.shaped && group.count != 3) || (advance && group.count == 8 && i + 1 < parts.len() && is_half(parts[i + 1].group))
+        half = first && !second && advance && group.count != 12 && group.count != 16
+        if !first && !second { continue }
+        if codes.len() == 0 { from = parts[i].from }
+        to = parts[i].to
+        codes.push(group)
     }
-    // Half a code behind words is a number in a name.
-    let from = if trailing != 0 && (trailing == parts.len() || !half) { parts.len() - trailing } else { 0 }
-    let to = if from != 0 || trailing == parts.len() { parts.len() } else { leading }
-    let rest = if from != 0 { line[..parts[from].from] } else if to != parts.len() { line[parts[to].from..] } else { "" }
-    // Behind the first code of a cheat that has its name already stands a remark.
-    if rest != "" && !(from == 0 && to != 0 && r.name != "" && r.groups.len() == 0) {
+    let behind = codes.len() != 0 && !has_letter(line[..from])
+    let text = bare(if behind { line[to..] } else { line[..from] })
+    let remark = r.titled && (text.starts_with("(") || text.starts_with("["))
+    if !remark && (codes.len() == 0 || has_letter(text)) {
         r.finish()
-        r.name = bare(rest)
+        r.name = move text
+        r.titled = !behind
     }
-    for part in parts[from..to] { r.groups.push(part.group) }
-    r.half = half && to == parts.len()
+    for group in codes { r.groups.push(group) }
+    r.half = half
+}
+
+priv fn is_half(group: Group) -> bool { group.count == 4 || group.count == 8 }
+
+/// Of any alphabet. Bullets, arrows and the like begin with C2 or E2 in UTF-8.
+priv fn has_letter(text: str) -> bool {
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if (byte | 0x20 >= 'a' && byte | 0x20 <= 'z') || (byte > 0xc2 && byte != 0xe2) { return true }
+    }
+    false
 }
 
 /// A name without what separates it from the code.
 priv fn bare(text: str) -> str {
     let from: u64 = 0
     let to = text.len()
-    while from < to && is_mark(text.byte(from)) { from += 1 }
-    while to > from && is_mark(text.byte(to - 1)) { to -= 1 }
+    while from < to && is_mark(text.byte(from), ")]}") { from += 1 }
+    while to > from && is_mark(text.byte(to - 1), "([{") { to -= 1 }
     text[from..to].clone()
 }
 
-priv fn is_mark(byte: u8) -> bool { is_separator(byte) || byte == '-' || byte == '=' }
+priv fn is_mark(byte: u8, brackets: str) -> bool { byte <= ' ' || is_one_of(byte, "+:;,-=.|/") || is_one_of(byte, brackets) }
 
-priv fn is_separator(byte: u8) -> bool { byte <= ' ' || byte == '+' || byte == ':' || byte == ';' || byte == ',' }
+priv fn is_one_of(byte: u8, all: str) -> bool {
+    for i in 0..all.len() { if all.byte(i) == byte { return true } }
+    false
+}
 
-priv fn words(line: str, number: u64) -> Vec<Word> {
+/// Between words stands anything but letters, decimal digits and what can take the place of a digit. A hyphen as
+/// well, except in a Game Genie code.
+priv fn is_separator(byte: u8) -> bool {
+    !((byte | 0x20 >= 'a' && byte | 0x20 <= 'z') || (byte >= '0' && byte <= '9') || byte == '?' || byte == '*')
+}
+
+/// `coded`: there are no names among them.
+priv fn words(line: str, number: u64, coded: bool) -> Vec<Word> {
     let found: Vec<Word> = []
     let bytes: [u8] = line
     let at: u64 = 0
     while at < bytes.len() {
+        if is_separator(bytes[at]) {
+            at += 1
+            continue
+        }
         let from = at
-        while at < bytes.len() && !is_separator(bytes[at]) { at += 1 }
-        if at != from { found.push(Word { from, to: at, group: group_of(bytes[from..at], number) }) }
-        at += 1
+        let group = genie_at(bytes[from..], number)
+        if group.count != 0 {
+            at += if group.count == 9 { 11 } else { 7 }
+        } else {
+            while at < bytes.len() && !is_separator(bytes[at]) { at += 1 }
+            group = group_of(bytes[from..at], number)
+            // `EXCEEDED` is a word, `ZZZZ` behind 8 digits is not.
+            let half = found.len() != 0 && found[found.len() - 1].group.count == 8
+            if group.open && !group.shaped && !half && !(coded && group.digits != 0) { group.count = 0 }
+            if group.count == 0 { group.open = false }
+        }
+        found.push(Word { from, to: at, group })
     }
     found
 }
 
+/// `ABC-DEF-GHI` or `ABC-DEF` at the beginning of `text`, or a group with a count of 0.
+priv fn genie_at(text: [u8], line: u64) -> Group {
+    for size in [11u64, 7] {
+        if text.len() < size || (text.len() != size && (text[size] == '-' || !is_separator(text[size]))) { continue }
+        let digits: Vec<u8> = []
+        for i in 0..size { if i & 3 != 3 { digits.push(text[i]) } else if text[i] != '-' { digits.push(' ') } }
+        let group = group_of(digits, line)
+        if group.count == 0 || (group.open && !digits.any { digit => digit >= '0' && digit <= '9' }) { continue }
+        group.count = digits.len()
+        group.shaped = true
+        return group
+    }
+    Group { digits: 0, count: 0, open: false, shaped: false, line }
+}
+
 @overflow(wrap)
 priv fn group_of(word: [u8], line: u64) -> Group {
-    let none = Group { digits: 0, count: 0, open: false, line }
-    let text = if word[0] == '$' { word[1..] } else { word }
-    let genie = (text.len() == 7 || text.len() == 11) && text[3] == '-'
+    let none = Group { digits: 0, count: 0, open: false, shaped: false, line }
     let group = none
+    group.count = word.len()
+    // Who copies a code from print may take a 0 for the letter O.
+    let round = false
     let decimal = false
-    for i in 0..text.len() {
-        let byte = text[i]
-        if genie && i & 3 == 3 {
-            if byte != '-' { return none }
-            continue
+    let letter = false
+    for byte in word {
+        let digit = std.enc.HEX_VALUES[byte]
+        if digit > 15 {
+            if byte | 0x20 == 'o' { round = true } else if is_one_of(byte, "?*XYZNxyzn") { group.open = true } else { return none }
+            digit = 0
+        } else if digit > 9 {
+            letter = true
+        } else {
+            decimal = true
         }
-        let digit: u8 = match byte {
-            '?' | '*' | 'X' | 'x' | 'Y' | 'y' => {
-                group.open = true
-                0
-            }
-            _ => std.enc.HEX_VALUES[byte]
-        }
-        if digit > 15 { return none }
-        if byte <= '9' { decimal = true }
         group.digits = (group.digits << 4) | digit.to_u64()
-        group.count += 1
     }
-    if genie || group.count == 3 || group.count == 4 || group.count == 8 || group.count == 12 || group.count == 16 { return group }
-    group.count = if group.count >= 7 && decimal { ODD } else { 0 }
+    if round && !decimal { return none }
+    group.shaped = decimal && (group.count >= 7 || (letter && group.count == 3))
+    match group.count {
+        3 | 4 | 8 | 12 | 16 => {}
+        _ => group.count = ODD
+    }
     group
 }
 
@@ -197,6 +254,7 @@ priv fn group_of(word: [u8], line: u64) -> Group {
 priv fn Reader.finish(mut r: Reader) {
     let name = std.mem.take(mut r.name)
     let groups = std.mem.take(mut r.groups)
+    r.titled = false
     r.half = false
     if groups.len() == 0 { return }
     let codes = r.read_codes(groups) catch {
@@ -226,6 +284,8 @@ priv fn shortened(name: str) -> str {
 }
 
 priv struct Problem { message: str }
+
+priv const ALONE: str = "This code does nothing alone"
 
 priv fn not_a_code(line: u64) -> Problem { Problem { message: "Line $line is not a code for this console" } }
 
@@ -310,6 +370,7 @@ priv fn Reader.read_advance(mut r: Reader, groups: [Group]) -> str fails { Probl
     let read = try { if width == 4 { r.read_breaker(lines)? } else { read_replay(lines)? } } catch { BadLine { at } => fail not_a_code(numbers[std.num.min(at, numbers.len() - 1)]) }
     if read.program.refusal != "" { fail Problem { message: read.program.refusal.clone() } }
     if read.program.effects.len() == 0 && read.program.changes.len() == 0 { return "" }
+    if read.program.idle() { fail Problem { message: ALONE } }
     let codes = ""
     for line in read.lines {
         codes.push(match read.form {
@@ -331,23 +392,32 @@ priv struct Read {
 /// Lists keep the line with the key in their first cheat, which the device needs before all others. So a key serves
 /// all that follows. Some lists mix in plain codes, and an encrypted code can look like another key.
 priv fn Reader.read_breaker(mut r: Reader, lines: [Line]) -> Read fails { BadLine } {
+    let furthest: u64 = 0
     if r.key is .Some(key) {
         let decrypted = [key.decrypt(line) for line in lines]
-        if (try compile(.Breaker, decrypted, true)).ok() is .Some(program) { return Read { form: .Breaker, lines: move decrypted, program: move program } }
+        match try compile(.Breaker, decrypted, true) {
+            .Ok(program) => return Read { form: .Breaker, lines: move decrypted, program: move program }
+            .Err(BadLine { at }) => furthest = at
+        }
     }
     let plain: Vec<Line> = []
     let own: Option<Key> = .None
-    for line in lines {
+    let place = lines.len()
+    for i in 0..lines.len() {
         if own is .Some(key) {
-            plain.push(key.decrypt(line))
-        } else if line.a >> 28 == 9 {
-            own = .Some(Key.new(line))
+            plain.push(key.decrypt(lines[i]))
+        } else if lines[i].a >> 28 == 9 {
+            own = .Some(Key.new(lines[i]))
+            place = i
         } else {
-            plain.push(line)
+            plain.push(lines[i])
         }
     }
     if plain.len() == 0 && r.key.is_some() { fail BadLine { at: 0 } }
-    let program = compile(.Breaker, plain, own.is_some())?
+    let program = compile(.Breaker, plain, own.is_some() || r.key.is_some()) catch {
+        // The line with the key is not among them.
+        BadLine { at } => fail BadLine { at: std.num.max(furthest, if at >= place { at + 1 } else { at }) }
+    }
     if own.is_some() { r.key = own }
     Read { form: .Breaker, lines: move plain, program: move program }
 }
@@ -356,6 +426,7 @@ priv fn Reader.read_breaker(mut r: Reader, lines: [Line]) -> Read fails { BadLin
 /// in the mirrors of a memory work, and a few published codes use them, but by chance they are 64 times as likely.
 priv fn read_replay(lines: [Line]) -> Read fails { BadLine } {
     let furthest: u64 = 0
+    let idle: Option<Read> = .None
     for strict in [true, false] {
         for way in 0..4u64 {
             let form: Form = if way & 1 == 0 { .Replay3 } else { .Replay1 }
@@ -366,9 +437,13 @@ priv fn read_replay(lines: [Line]) -> Read fails { BadLine } {
                     continue
                 }
             }
-            return Read { form, lines: move decrypted, program: move program }
+            // By chance, most of what does not belong to this form is a condition. It may still be the right one.
+            let read = Read { form, lines: move decrypted, program: move program }
+            if !read.program.idle() { return read }
+            if strict && idle.is_none() { idle = .Some(move read) }
         }
     }
+    if idle is .Some(read) { return read }
     fail BadLine { at: furthest }
 }
 
@@ -378,7 +453,7 @@ fn Cheat.program(cheat: Cheat, system: System) -> Program fails { BadLine } {
     let form: Form = .Breaker
     let lines: Vec<Line> = []
     for line in cheat.codes.lines() {
-        let groups = words(line, 0)
+        let groups = words(line, 0, true)
         if system != .Advance {
             for word in groups { program.add_boy_code(word.group.digits, word.group.count) catch { BadCode {} => fail BadLine { at: 0 } } }
             continue
