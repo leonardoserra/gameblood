@@ -222,7 +222,8 @@ fn App.open_menu(mut app: App) {
         return
     }
     app.motion = .None
-    app.say("")
+    // What nobody could see yet is told in the menu.
+    if app.started { app.say("") }
     app.save_all()
     app.keys.leave_game()
     app.outline = false

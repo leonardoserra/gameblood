@@ -1286,6 +1286,29 @@ test "a problem beside a new game that is left while it loads is told in the lib
     assert p.app.note == ""
 }
 
+test "a problem beside a new game that is stopped before its first picture is told in the menu" {
+    let p = phone()
+    for name in ["nobody.cht", "G1.gb"] { p.give(name, content(name)) }
+    p.step(0.0)
+    p.run(2)
+    assert p.app.view == .Game && p.app.machine.len() == 1 && !p.app.started
+    p.type_key("Escape")
+    assert p.app.view == .Menu && p.app.note == "Open the game first"
+    // On the LCD, above the rows, and drawn
+    let box = p.app.note_box().box
+    assert inside(box, p.app.layout().lcd) && box.y + box.h <= p.app.row(0).y && pixels_of(p, box, TEXT) != 0
+    p.step(2900.0)
+    assert p.app.note == "Open the game first"
+    p.step(200.0)
+    assert p.app.note == "" && p.wait == 0
+    // One that was seen goes.
+    p.type_key("Escape")
+    p.run(3)
+    p.app.say("Loaded")
+    p.type_key("Escape")
+    assert p.app.view == .Menu && p.app.note == ""
+}
+
 test "a message that was seen goes when its view is left" {
     for menu in [false, true] {
         let p = phone_with(counting_rom(1, false))
