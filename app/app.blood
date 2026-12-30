@@ -100,6 +100,10 @@ pub struct App {
     /// The page could not store them.
     saved_failed: bool
     slot_failed: bool
+    /// The stored `now` holds the same battery memory as `saved`. False when that is not sure.
+    same_memory: bool
+    /// Everything of the game is stored as it is at this moment.
+    all_stored: bool
     /// Games that are new since the start.
     fresh: Vec<u64>
     /// First and last write to the battery memory that is not stored yet. 0 = none.
@@ -154,6 +158,8 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         slot: []
         saved_failed: false
         slot_failed: false
+        same_memory: false
+        all_stored: false
         fresh: []
         written_first: 0.0
         written_last: 0.0

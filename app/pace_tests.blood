@@ -16,6 +16,9 @@ priv struct Page {
     heard: f64
     /// Milliseconds since the start in which the last sample was missing.
     gap: f64
+    /// The most that the pitch has changed in a millisecond, and the last rate.
+    jump: f64
+    rate: f64
     /// Extremes of the pitch, as real speed of the sound to that of the console on the display.
     low: f64
     high: f64
@@ -27,7 +30,7 @@ priv struct Page {
 priv fn Page.new(hertz: f64, jitter: f64, sample_rate: u32, drift: f64) -> Page {
     Page {
         pace: Pace.new(), at: 1000.0, refresh: 1000.0 / hertz, jitter, random: 88172645463325252, sample_rate
-        device: sample_rate.to_f64() * drift, queue: 0.0, heard: 1000.0, gap: 0.0, low: 9.0, high: 0.0, frames: 0, last: 0
+        device: sample_rate.to_f64() * drift, queue: 0.0, heard: 1000.0, gap: 0.0, jump: 0.0, rate: 0.0, low: 9.0, high: 0.0, frames: 0, last: 0
     }
 }
 
@@ -54,6 +57,9 @@ priv fn Page.tick(mut page: Page, speed: u32) {
         let pitch = page.sample_rate.to_f64() / step.rate.to_f64() / pace
         page.low = std.num.min(page.low, pitch)
         page.high = std.num.max(page.high, pitch)
+        let rate = step.rate.to_f64()
+        if page.rate != 0.0 { page.jump = std.num.max(page.jump, std.f64.abs(rate / page.rate - 1.0) / page.refresh) }
+        page.rate = rate
     }
     page.at += page.refresh
 }
@@ -81,6 +87,9 @@ test "the speed is right on every display, and the sound has no gaps" {
             for drift in [0.999f64, 1.0, 1.001] {
                 let page = Page.new(RATES[i], jitter, 48000, drift)
                 page.run(5.0)
+                // The sound has followed the display by now.
+                page.low = 9.0
+                page.high = 0.0
                 let speed = page.speed(120.0)
                 assert page.pace.locked == STEPS[i]
                 assert std.f64.abs(speed - 1.0) < (if STEPS[i] == 0.0 { 0.001 } else { 0.01 })
@@ -89,6 +98,38 @@ test "the speed is right on every display, and the sound has no gaps" {
             }
         }
     }
+}
+
+test "the pitch never changes in a step that is heard" {
+    for i in 0..9u64 {
+        let page = Page.new(RATES[i], 0.0, 48000, 1.0)
+        page.run(20.0)
+        // 0.0005 % in a millisecond, and the rate is a whole number.
+        assert page.jump < 0.000005 * 1.02 + 1.0 / 47000.0 / page.refresh
+    }
+}
+
+test "frames that were cut short are made up for" {
+    for share in [0.3f64, 0.5, 0.95, 1.0] {
+        let pace = Pace.new()
+        let ran: f64 = 0.0
+        for i in 1..7200u64 {
+            for _ in 0..pace.tick(i.to_f64() * 1000.0 / 120.0, 4800, 48000, 1).frames {
+                // Every other one is whole.
+                let part = if i % 4 < 2 { share } else { 1.0 }
+                pace.ran(part)
+                ran += part
+            }
+        }
+        assert std.f64.abs(ran * FRAME / 60_000.0 - 1.0) < 0.01
+    }
+}
+
+test "frames that took a little longer do not use up what is owed later" {
+    let pace = Pace.new()
+    for _ in 0..100_000u64 { pace.ran(1.001) }
+    for _ in 0..4u64 { pace.ran(0.5) }
+    assert pace.owed == 1.0
 }
 
 test "in step with the display every frame stays equally long" {

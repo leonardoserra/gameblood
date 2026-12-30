@@ -28,7 +28,7 @@ pub struct Backup {
     pub memory: Memory
     /// Its content. Empty while memory or size are unknown.
     pub data: Vec<u8>
-    /// The content has changed since the host last cleared this.
+    /// The program has written since the host last cleared this, even if every byte stayed the same.
     pub dirty: bool
     /// The memories that the ROM names. Follows from the ROM.
     named: u8
@@ -146,7 +146,6 @@ fn Backup.load(mut b: Backup, file: [u8]) -> bool {
 }
 
 priv fn Backup.put(mut b: Backup, at: u64, value: u8) {
-    if b.data[at] == value { return }
     b.data[at] = value
     b.dirty = true
 }

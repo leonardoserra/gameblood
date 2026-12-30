@@ -1,0 +1,58 @@
+namespace app
+
+/// Waits for VBlank, switches the LCD off for a tenth of its length or so and on again, all the time. From one
+/// VBlank to the next it takes 94 % of a frame.
+priv const LCD_OFF_AND_ON: [u8; 21] = [
+    0xf0, 0x44, 0xfe, 0x90, 0x20, 0xfa, // until LY is 144
+    0x3e, 0x11, 0xe0, 0x40, // LCD off
+    0x06, 0x20, 0x05, 0x20, 0xfd, // a short wait
+    0x3e, 0x91, 0xe0, 0x40, // LCD on
+    0x18, 0xeb
+]
+
+test "a frame that begins with the LCD off is shorter, and the machine says so" {
+    let m = Machine.open(boy_rom(0, 0, 0, LCD_OFF_AND_ON), 1, [], [], NOW)?.machine
+    for _ in 0..5u64 { let _ = m.run_frame(false) }
+    for _ in 0..20u64 {
+        let before = m.boy[0].now
+        let share = m.run_frame(true)
+        assert share < 0.97 && std.f64.abs(share * gb.FRAME.to_f64() - (m.boy[0].now - before).to_f64()) < 0.01
+    }
+    let whole = played(.Advance, 5)?
+    assert whole.run_frame(true) == 1.0
+}
+
+test "a game that switches the LCD off all the time runs at full speed" {
+    let p = phone_with(boy_rom(0, 0, 0, LCD_OFF_AND_ON))
+    p.run(200)
+    let from = p.app.machine[0].boy[0].now
+    p.run(3600)
+    let seconds = (p.app.machine[0].boy[0].now - from).to_f64() / gb.SECOND.to_f64()
+    assert seconds > 59.7 && seconds < 60.4
+}
+
+test "the clock of the cartridge is right after half an hour in the menu" {
+    let p = phone_with(boy_rom(0x10, 3, 0x80, BUSY))
+    p.run(60)
+    p.type_key("Escape")
+    p.step(1000.0 * 1800.0)
+    pick(mut p, "Resume")
+    p.run(3)
+    assert boy_clock(mut p.app.machine[0]) >= 1800
+}
+
+test "an ordinary tick allocates nothing" {
+    for system in SYSTEMS {
+        let p = phone_with(game(system))
+        p.run(200)
+        let sound = Vec.filled<u8>(4096 * 8, 0)
+        let before = std.perf.heap_allocs()
+        for _ in 0..300u64 {
+            p.now += 1000.0 / 60.0
+            let _ = p.app.tick(p.now, 2400, 48000)
+            let _ = p.app.lcd(mut p.lcd)
+            let _ = p.app.audio(mut sound)
+        }
+        assert std.perf.heap_allocs() == before
+    }
+}

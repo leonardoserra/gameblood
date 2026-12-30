@@ -5,7 +5,6 @@ priv const FRAME: f64 = 280896.0 / 16777.216
 
 /// Decides on every animation frame of the page how many frames the console runs and how fast its sound goes.
 /// Video leads: the display cannot wait, and a sound that is up to 0.5 % faster or slower is not heard.
-@derive(Copy)
 pub struct Pace {
     /// The clock at the last tick, 0 after a pause.
     priv last: f64
@@ -22,6 +21,10 @@ pub struct Pace {
     priv spare: f64
     /// Too much sound waits, so none is made.
     priv full: bool
+    /// Parts of a frame that `run_frame` has cut off, because the game switched the LCD off and on.
+    priv missing: f64
+    /// Speed of the sound to that of the display. It changes slowly, so that nobody hears a step.
+    priv rate: f64
 }
 
 @derive(Copy)
@@ -32,7 +35,7 @@ pub struct Step {
 }
 
 pub fn Pace.new() -> Pace {
-    Pace { last: 0.0, interval: FRAME, known: 0.0, odd: 0, locked: 0.0, owed: 0.0, spare: 2.0, full: false }
+    Pace { last: 0.0, interval: FRAME, known: 0.0, odd: 0, locked: 0.0, owed: 0.0, spare: 2.0, full: false, missing: 0.0, rate: 1.0 }
 }
 
 /// The game stood still. What is owed is forgotten.
@@ -82,7 +85,18 @@ pub fn Pace.tick(mut p: Pace, now_ms: f64, queued: u32, sample_rate: u32, speed:
     if waiting <= WANTED { p.full = false }
     if !sound || p.full { return Step { frames, rate: 0 } }
     let steer = std.num.clamp((WANTED - waiting) / WANTED, -1.0, 1.0) * 0.003
-    Step { frames, rate: (sample_rate.to_f64() / pull * (1.0 + steer)).to_u32() }
+    let most_change = passed * 0.000005
+    p.rate += std.num.clamp((1.0 + steer) / pull - p.rate, -most_change, most_change)
+    Step { frames, rate: (sample_rate.to_f64() * p.rate).to_u32() }
+}
+
+/// A frame of the console has run for this share of the time of a frame.
+pub fn Pace.ran(mut p: Pace, share: f64) {
+    p.missing = std.num.max(p.missing + 1.0 - share, -1.0)
+    if p.missing >= 1.0 {
+        p.missing -= 1.0
+        p.owed += 1.0
+    }
 }
 
 /// Milliseconds of sound that wait before a tick adds more. With what the tick adds, about 50 on average.

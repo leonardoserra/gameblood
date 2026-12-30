@@ -98,10 +98,18 @@ pub fn Machine.width(m: Machine) -> u32 { if m.boy.len() != 0 { gb.WIDTH.to_u32(
 
 pub fn Machine.height(m: Machine) -> u32 { if m.boy.len() != 0 { gb.HEIGHT.to_u32() } else { gba.HEIGHT.to_u32() } }
 
-/// Runs to the start of the next VBlank. Without `draw` the picture stays the last one.
-pub fn Machine.run_frame(mut m: Machine, draw: bool) {
-    if m.boy.len() != 0 { m.boy[0].run_frame(draw) } else { m.advance[0].run_frame(draw) }
+/// Runs to the start of the next VBlank. Without `draw` the picture stays the last one. Returns the time that it
+/// took as a share of a frame: on a Game Boy, less than 1 after the LCD was off.
+@overflow(wrap)
+pub fn Machine.run_frame(mut m: Machine, draw: bool) -> f64 {
+    if m.boy.len() == 0 {
+        m.advance[0].run_frame(draw)
+        return 1.0
+    }
+    let start = m.boy[0].now
+    m.boy[0].run_frame(draw)
     m.tint()
+    (m.boy[0].now - start).to_f64() / gb.FRAME.to_f64()
 }
 
 /// Turns the shades 0 to 3 of a Pocket into colours in their place. No colour in `SHADES` is that small.

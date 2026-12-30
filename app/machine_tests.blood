@@ -451,7 +451,7 @@ test "a clock on the wall that is wrong does no harm" {
     }
     let m = Machine.open(boy_rom(0x10, 3, 0x80, BUSY), 1, [], [], NOW)?.machine
     m.wake(Now { utc: 0xffff_ffff_ffff_ffff, local: 0 })
-    m.run_frame(true)
+    let _ = m.run_frame(true)
 }
 
 test "the clock of the Advance shows local time after a start, a state and a pause" {

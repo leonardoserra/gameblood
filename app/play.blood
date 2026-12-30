@@ -44,6 +44,7 @@ fn App.open(mut app: App, i: u64) {
     app.import_to = .None
     app.saved_failed = false
     app.slot_failed = false
+    app.moved()
     app.fling = 0.0
     app.speed = 1
     app.started = false
@@ -83,17 +84,22 @@ priv fn App.give_up(mut app: App, message: str) {
     app.say(message)
 }
 
-/// Stores the game as it is now. `now` goes with every `sav`: an older one would bring the old battery memory
-/// back.
+/// The game is at another place than the stored one, and what its battery memory holds is not sure.
+priv fn App.moved(mut app: App) {
+    app.same_memory = false
+    app.all_stored = false
+}
+
+/// Stores the game as it is now, for a moment in which the page may be closed.
 fn App.save_all(mut app: App) {
     if app.machine.len() == 0 { return }
     let now = app.wall()
-    app.store_save(now)
+    if app.store_save(now) { app.all_stored = false }
     if app.slot_failed { app.store(key("slot", app.id), app.slot.clone()) }
     app.slot_failed = false
-    let state: Vec<u8> = []
-    app.machine[0].write_state(app.id, mut state, now)
-    app.store(key("now", app.id), move state)
+    if app.all_stored { return }
+    app.all_stored = true
+    app.store_now(now)
     if app.picture.len() != 0 {
         let bytes = Vec.with_capacity<u8>(app.picture.len() * 2)
         for x in app.picture { bytes.push_u16_le(x) }
@@ -108,24 +114,35 @@ fn App.save_all(mut app: App) {
     app.store_index()
 }
 
+priv fn App.store_now(mut app: App, now: Now) {
+    let state: Vec<u8> = []
+    app.machine[0].write_state(app.id, mut state, now)
+    app.store(key("now", app.id), move state)
+}
+
 /// Battery memory is stored only when the game has written to it: after an older state was loaded, the stored
-/// one is the newer one.
-priv fn App.store_save(mut app: App, now: Now) {
+/// one is the newer one. After true, `now` has to follow: an older one would bring the old memory back.
+priv fn App.store_save(mut app: App, now: Now) -> bool {
     app.written_first = 0.0
     if !app.machine[0].save_changed() {
-        if app.saved_failed { app.store(key("sav", app.id), app.saved.clone()) }
+        let again = app.saved_failed
+        if again { app.store(key("sav", app.id), app.saved.clone()) }
         app.saved_failed = false
-        return
+        return again
     }
     let data: Vec<u8> = []
     app.machine[0].write_save(mut data, now)
     // Empty: the game has not shown yet what memory it has.
-    if data.len() == 0 { return }
+    if data.len() == 0 { return false }
+    // Many games write what is there already.
+    if app.same_memory && !app.saved_failed && data == app.saved { return false }
     let old = std.mem.take(mut app.saved)
     if app.undo.state.len() != 0 && app.undo.saved.is_none() { app.undo.saved = .Some(move old) }
     app.saved = data.clone()
     app.saved_failed = false
+    app.same_memory = true
     app.store(key("sav", app.id), move data)
+    true
 }
 
 /// Stores the game and shows the library.
@@ -160,14 +177,21 @@ fn App.play(mut app: App, queued: u32, sample_rate: u32) {
     app.machine[0].set_rate(if audible { step.rate } else { 0 })
     for i in 0..step.frames {
         app.machine[0].set_keys(app.keys.take())
-        app.machine[0].run_frame(i + 1 == step.frames)
+        let share = app.machine[0].run_frame(i + 1 == step.frames)
+        app.pace.ran(share)
     }
-    if step.frames != 0 { app.look() }
+    if step.frames != 0 {
+        app.all_stored = false
+        app.look()
+    }
     if app.machine[0].take_writes() {
         if app.written_first == 0.0 { app.written_first = app.now }
         app.written_last = app.now
     }
-    if app.written_first != 0.0 && (app.now - app.written_last >= QUIET || app.now - app.written_first >= PATIENCE) { app.save_all() }
+    if app.written_first != 0.0 && (app.now - app.written_last >= QUIET || app.now - app.written_first >= PATIENCE) {
+        let now = app.wall()
+        if app.store_save(now) { app.store_now(now) }
+    }
     if app.keys.menu_chord(app.now) { app.open_menu() }
 }
 
@@ -223,7 +247,10 @@ fn App.load_state(mut app: App) {
     let loaded = app.machine[0].read_state(app.id, app.slot, now)
     app.resume()
     app.say(if loaded { "Loaded" } else { "This state cannot be used" })
-    if loaded { app.undo = move old }
+    if loaded {
+        app.undo = move old
+        app.moved()
+    }
 }
 
 /// Off and on again. The menu has stored the battery memory if it was newer.
@@ -238,6 +265,7 @@ fn App.restart(mut app: App) {
         }
     }
     app.machine.push(move fresh)
+    app.moved()
     app.resume()
     app.say("Restarted")
     app.undo = move before
@@ -267,5 +295,6 @@ fn App.take_back(mut app: App) {
         if saved.len() == 0 { app.ask(.Delete, key("sav", app.id)) } else { app.store(key("sav", app.id), saved.clone()) }
         app.saved = saved.clone()
     }
+    app.moved()
     app.save_all()
 }

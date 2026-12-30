@@ -27,7 +27,192 @@ test "battery memory is stored 1 s after the last write, with a state of the sam
     assert !p.stored.contains(key("sav", id)) && !p.stored.contains(key("now", id))
     p.run(20)
     assert stored_count(p) == counted(p)
-    assert p.stored.contains(key("now", id)) && p.stored.contains(key("pic", id))
+    assert p.stored.contains(key("now", id))
+}
+
+priv fn stored_value(p: FakePage, kind: str) -> Vec<u8> {
+    let .Some(bytes) = p.stored.get_view(key(kind, p.app.id)) else { return [] }
+    bytes.view_of().to_vec()
+}
+
+/// What the game writes when it saves. 70 ticks later it is stored, if it is.
+priv fn save_and_wait(mut p: FakePage, value: u8) {
+    save_in_game(mut p.app.machine[0], value)
+    p.run(80)
+}
+
+/// Whatever is there later was stored after this.
+priv fn forget_stored(mut p: FakePage) {
+    for kind in ["sav", "now", "pic"] { let _ = p.stored.remove(key(kind, p.app.id)) }
+    let _ = p.stored.remove("index")
+}
+
+priv fn stored_kinds(p: FakePage) -> str {
+    let kinds = ""
+    for kind in ["sav", "now", "pic"] { if p.stored.contains(key(kind, p.app.id)) { kinds = "$kinds$kind " } }
+    if p.stored.contains("index") { "${kinds}index" } else { kinds }
+}
+
+test "an in-game save stores the save and the state, and the menu the picture and the index too" {
+    let p = phone_with(counting_rom(1, false))
+    p.run(80)
+    forget_stored(mut p)
+    save_and_wait(mut p, 5)
+    assert stored_kinds(p) == "sav now "
+    p.type_key("Escape")
+    assert stored_kinds(p) == "sav now pic index"
+}
+
+test "a save of the bytes that are stored already stores nothing" {
+    for system in SYSTEMS {
+        let p = phone_with(game(system))
+        save_and_wait(mut p, 5)
+        forget_stored(mut p)
+        save_and_wait(mut p, 5)
+        assert stored_kinds(p) == ""
+        save_and_wait(mut p, 6)
+        assert stored_kinds(p) == "sav now "
+    }
+}
+
+test "after Load, Restart or Undo a save of the stored bytes is the newest one" {
+    for system in SYSTEMS {
+        for way in 0..4u64 {
+            let p = phone_with(game(system))
+            save_and_wait(mut p, 11)
+            pick(mut p, "Save")
+            save_and_wait(mut p, 22)
+            pick(mut p, "Load")
+            if way == 1 { pick(mut p, "Restart") }
+            if way >= 2 {
+                // In step again before the next jump.
+                save_and_wait(mut p, 22)
+                pick(mut p, if way == 2 { "Load" } else { "Restart" })
+            }
+            if way == 3 { p.app.take_back() }
+            p.run(10)
+            forget_stored(mut p)
+            save_and_wait(mut p, 22)
+            assert stored_kinds(p) == "sav now "
+            // The page is killed.
+            let opened = Machine.open(game(system), p.app.id, [], stored_value(p, "now"), NOW)?
+            assert opened.resumed && saved(mut opened.machine)[0] == 22
+        }
+    }
+}
+
+test "after a game was opened with an older memory in its state, a save of the stored bytes is the newest one" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    save_and_wait(mut p, 11)
+    let old = stored_value(p, "now")
+    save_and_wait(mut p, 22)
+    pick(mut p, "Library")
+    p.run(20)
+    p.stored.insert(key("now", id), move old)
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert counted(p) == 11 && stored_count(p) == 22
+    save_and_wait(mut p, 22)
+    p.reload()
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert counted(p) == 22
+}
+
+test "after the game wrote what an older state holds, that is the newest save" {
+    for system in SYSTEMS {
+        let p = phone_with(game(system))
+        save_and_wait(mut p, 11)
+        pick(mut p, "Save")
+        save_and_wait(mut p, 22)
+        pick(mut p, "Load")
+        save_and_wait(mut p, 11)
+        assert p.stored.get_view(key("sav", p.app.id)) is .Some(bytes) && bytes[0] == 11
+    }
+}
+
+test "the library and a hidden page store nothing that the menu has stored" {
+    for way in 0..2u64 {
+        let p = phone_with(counting_rom(1, false))
+        hold_a(mut p, 3)
+        p.type_key("Escape")
+        forget_stored(mut p)
+        if way == 0 { pick(mut p, "Library") } else { p.app.show(false, START_MS + p.now) }
+        let _ = p.obey()
+        assert stored_kinds(p) == ""
+        if way == 1 { p.app.show(true, START_MS + p.now) } else { continue }
+        // One more frame, and it is another moment.
+        p.type_key("Escape")
+        next_frame(mut p)
+        p.app.show(false, START_MS + p.now)
+        let _ = p.obey()
+        assert stored_kinds(p) == "now pic index"
+    }
+}
+
+test "what Load, Restart and Undo have changed is stored even before the next frame" {
+    for way in 0..3u64 {
+        let p = phone_with(counting_rom(1, false))
+        hold_a(mut p, 3)
+        pick(mut p, "Save")
+        hold_a(mut p, 6)
+        p.type_key("Escape")
+        if way == 1 { p.app.restart() } else { p.app.load_state() }
+        if way == 2 {
+            p.app.save_all()
+            let _ = p.obey()
+            forget_stored(mut p)
+            p.app.take_back()
+        }
+        forget_stored(mut p)
+        p.app.show(false, START_MS + p.now)
+        let _ = p.obey()
+        assert stored_kinds(p) == "now pic index"
+    }
+}
+
+test "the save never goes out without the state, even when no frame has run" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    forget_stored(mut p)
+    save_in_game(mut p.app.machine[0], 5)
+    p.app.show(false, START_MS + p.now)
+    let _ = p.obey()
+    assert stored_kinds(p) == "sav now pic index"
+}
+
+test "a state of the game that could not be stored is stored again" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    save_and_wait(mut p, 5)
+    // While the game stands still
+    p.type_key("Escape")
+    forget_stored(mut p)
+    p.app.receive(3, key("now", id), 0)
+    p.app.show(false, START_MS + p.now)
+    let _ = p.obey()
+    assert stored_kinds(p) == "now pic index"
+    p.app.show(true, START_MS + p.now)
+    pick(mut p, "Resume")
+    // With the next save, though its bytes are the same
+    for kind in ["now", "sav"] {
+        p.run(20)
+        forget_stored(mut p)
+        p.app.receive(3, key(kind, id), 0)
+        save_and_wait(mut p, 5)
+        assert stored_kinds(p) == "sav now "
+    }
+}
+
+test "Restart begins with the newest save of this session" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 5)
+    p.run(80)
+    let count = counted(p)
+    pick(mut p, "Restart")
+    p.run(2)
+    assert count != 0 && counted(p) == count
 }
 
 test "a game that never stops writing is stored every 10 s" {
@@ -235,9 +420,9 @@ test "everything one tick stores goes out before the next tick" {
         if p.app.commands.len() == 0 { continue }
         let names: Vec<str> = []
         for command in p.app.commands { names.push(command.name[..3].clone()) }
-        assert names == ["sav", "now", "pic", "ind"]
+        assert names == ["sav", "now"]
     }
-    assert p.app.commands.len() == 4
+    assert p.app.commands.len() == 2
 }
 
 test "a game opened right after an export keeps its saved state" {

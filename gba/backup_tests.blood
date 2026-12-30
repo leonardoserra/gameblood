@@ -464,15 +464,14 @@ test "a file of 32 or 64 KB may belong to Flash or to battery memory, and no byt
     assert machine.backup.memory == .Unknown && machine.backup.data == file
 }
 
-test "only a change of the memory makes the save dirty" {
+test "any write to the memory makes the save dirty, also of the byte that is there" {
     let machine = cartridge(["SRAM_V113"])?
-    machine.store8(0x0e00_0000, 0xff)
-    assert !machine.backup.dirty
+    assert machine.load8(0x0e00_0000) == 0xff && !machine.backup.dirty
     machine.store8(0x0e00_0000, 1)
     assert machine.backup.dirty
     machine.backup.dirty = false
     machine.store8(0x0e00_0000, 1)
-    assert !machine.backup.dirty
+    assert machine.backup.dirty
 }
 
 test "a state from the middle of a command goes on in another machine and brings its memory along" {

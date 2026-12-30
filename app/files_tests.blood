@@ -185,6 +185,15 @@ test "sizes and checksums of an archive are checked" {
     }
 }
 
+test "a compressed file that grows beyond its size is stopped there" {
+    let data = zip([Packed { name: "a.gb", data: Vec.filled<u8>(0x100_0000, 0), method: 8 }])
+    let entry = data.len() - 22 - 46 - 4
+    std.bytes.store_u32_le_slice(mut data, entry + 24, 1000)
+    let before = std.perf.heap_bytes()
+    assert said(read_file("a.zip", move data)) == "This archive is damaged"
+    assert std.perf.heap_bytes() - before < 0x10_0000
+}
+
 test "names in any character set are taken" {
     let data = zip([Packed { name: "Pok_mon.gb", data: boy_rom(0, 0, 0, []), method: 0 }])
     let entry = data.len() - 22 - 46 - 10
