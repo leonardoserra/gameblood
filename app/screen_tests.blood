@@ -13,6 +13,8 @@ priv fn inside(a: Rect, b: Rect) -> bool {
 test "nothing overlaps or leaves the safe area on any size of screen" {
     let insets: [[f32; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [59.0, 0.0, 34.0, 0.0], [0.0, 59.0, 21.0, 59.0], [24.0, 0.0, 20.0, 0.0]]
     let checked: u64 = 0
+    let app = App.new(START_MS, 0)
+    app.view = .Game
     for column in 8..=64u64 {
         let width = column * 40
         for line in 8..=36u64 {
@@ -33,6 +35,12 @@ test "nothing overlaps or leaves the safe area on any size of screen" {
                                 assert inside(parts[i], s.safe())
                                 for j in i + 1..9 { assert !overlap(parts[i], parts[j]) }
                             }
+                            app.screen = s
+                            app.system = system
+                            app.note = "Restarted"
+                            app.undo.state = [1]
+                            let zone = app.undo_zone()
+                            assert zone.h >= 44.0 && zone.w >= 44.0 && inside(zone, at.lcd) && inside(zone, s.safe())
                             assert at.cross.w >= 120.0 && at.a.w >= 60.0 && at.b.w >= 60.0
                             assert at.menu.w >= 40.0 && at.start.h >= 28.0 && at.lcd.w >= 160.0 / ratio
                             assert (at.l.w > 0.0) == (system == .Advance)
@@ -175,4 +183,18 @@ test "pictures are scaled inside their area and any numbers from the page are su
     p.step(16.0)
     let _ = p.app.tick(std.f64.NAN, 0, 0)
     assert p.app.tick(-5.0, 0xffff_ffff, 0xffff_ffff) <= 1
+}
+
+test "every message fits on the LCD of every console" {
+    let app = App.new(START_MS, 0)
+    app.view = .Game
+    for system in [System.Pocket, .Advance] {
+        app.system = system
+        let size = lcd_size(system)
+        for text in [GONE, "The saved game does not fit", "This state cannot be used", "Not saved: no room on this device"] {
+            app.note = text.clone()
+            let note = app.note_box()
+            assert note.lines.len() <= 3 && inside(note.box, Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() })
+        }
+    }
 }

@@ -74,6 +74,13 @@ priv fn Device.draw(device: Device, folder: str, roms: Vec<Rom>) needs { std.sys
         page.type_key("Enter")
         save(page, folder, device.name, "5-saved-$system-$i")?
         page.type_key("Escape")
+        for _ in 0..5 { page.type_key("ArrowDown") }
+        page.type_key("Enter")
+        page.run(40)
+        save(page, folder, device.name, "5-undo-$system-$i")?
+        page.tap(page.app.undo_zone())
+        page.run(3)
+        page.type_key("Escape")
         page.type_key("ArrowUp")
         page.type_key("Enter")
         page.run(20)

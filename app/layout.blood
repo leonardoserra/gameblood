@@ -38,8 +38,6 @@ struct Layout {
     select: Rect
     start: Rect
     menu: Rect
-    /// Room for a short message beside the LCD.
-    note: Rect
     /// Free of the LCD, large enough for the menu or not.
     panel: Rect
 }
@@ -83,10 +81,9 @@ fn layout(s: Screen, size: Size, bare: bool) -> Layout {
     let shoulders = size.width == 240
     if bare {
         let lcd = lcd_in(s, size, safe, false)
-        let note = Rect { x: lcd.x, y: lcd.y + lcd.h - 48.0, w: lcd.w, h: 40.0 }
         return Layout {
             lcd, cross: NOWHERE, a: NOWHERE, b: NOWHERE, l: NOWHERE, r: NOWHERE, select: NOWHERE, start: NOWHERE, menu: NOWHERE
-            note, panel: NOWHERE
+            panel: NOWHERE
         }
     }
     let least = LEAST_HEIGHT + (if shoulders { SHOULDER + GAP } else { 0.0 })
@@ -127,7 +124,6 @@ priv fn stacked(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
         select: round_at(middle - 76.0, row, 72.0, PILL)
         start: round_at(middle + 76.0, row, 72.0, PILL)
         menu: round_at(middle, row, 40.0, PILL)
-        note: round_at(middle, shoulder + SHOULDER / 2.0, safe.w - 2.0 * (side + (if shoulders { 112.0 } else { 0.0 })), SHOULDER)
         panel: Rect { x: safe.x, y: under, w: safe.w, h: floor - under }
     }
 }
@@ -163,7 +159,6 @@ priv fn side_by_side(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
         select: round_at(right_middle - pill / 2.0 - 3.0, row, pill, PILL)
         start: round_at(right_middle + pill / 2.0 + 3.0, row, pill, PILL)
         menu: round_at(left_middle, row, 40.0, PILL)
-        note: Rect { x: safe.x + 4.0, y: top, w: wide - 8.0, h: std.f32.max(y - half - top, 0.0) }
         panel: NOWHERE
     }
 }

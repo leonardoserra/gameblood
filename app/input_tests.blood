@@ -121,8 +121,9 @@ test "a held key that repeats neither deletes nor flickers" {
     p.app.key("Enter", false)
     p.type_key("Delete")
     p.type_key("ArrowDown")
+    p.type_key("ArrowDown")
     for _ in 0..5 { p.app.key("Enter", true) }
-    assert p.app.view == .Sheet && p.app.index.games.len() == 1 && p.app.rows()[1].label == "Tap again to delete"
+    assert p.app.view == .Sheet && p.app.index.games.len() == 1 && p.app.rows()[2].label == "Tap again to delete"
 }
 
 test "opposite arrow keys cancel out" {

@@ -23,7 +23,8 @@ fn App.draw_view(app: App, canvas: Canvas, mut pixels: [u8]) {
             }
         }
     }
-    app.draw_note(canvas, mut pixels)
+    // In the game it lies on the LCD, which the page shows above the interface.
+    if app.view != .Game { app.draw_note(canvas, mut pixels) }
 }
 
 /// The library fades out in the first half, the controls fade in in the second, and the cover grows over both.
@@ -120,19 +121,19 @@ priv fn App.draw_empty(app: App, canvas: Canvas, mut pixels: [u8]) {
     canvas.line(mut pixels, Rect { y: middle + 56.0, h: 20.0, ..safe }, "GB  GBC  GBA  ZIP", 1.6, DIM, .Center)
     if !app.screen.in_safari { return }
     let width = std.f32.min(safe.w - 32.0, 300.0)
-    let lines = canvas.wrapped("First: Share > Add to Home Screen. Safari deletes games that were not opened for 7 days.", width, 1.6)
+    let lines = canvas.wrapped("First: Share > Add to Home Screen. Safari may delete games that were not opened for 7 days.", width, 1.6)
     let y = app.screen.floor() - 20.0 * lines.len().to_f32() - 8.0
-    draw_lines(canvas, mut pixels, Rect { x: safe.x + (safe.w - width) / 2.0, y, w: width, h: 20.0 }, lines, DIM)
+    draw_lines(canvas, mut pixels, Rect { x: safe.x + (safe.w - width) / 2.0, y, w: width, h: 20.0 }, lines, 1.6, DIM)
 }
 
 priv fn Canvas.wrapped(canvas: Canvas, text: str, width: f32, size: f32) -> Vec<str> {
-    wrap(text, (width * canvas.scale).to_i32() / canvas.dot(size))
+    wrap(text, (width * canvas.scale).to_i32() / dot(size, canvas.scale))
 }
 
 /// `first` is the place of the first line.
-priv fn draw_lines(canvas: Canvas, mut pixels: [u8], first: Rect, lines: Vec<str>, colour: u32) {
+priv fn draw_lines(canvas: Canvas, mut pixels: [u8], first: Rect, lines: Vec<str>, size: f32, colour: u32) {
     for i in 0..lines.len() {
-        canvas.line(mut pixels, Rect { y: first.y + first.h * i.to_f32(), ..first }, lines[i], 1.6, colour, .Center)
+        canvas.line(mut pixels, Rect { y: first.y + first.h * i.to_f32(), ..first }, lines[i], size, colour, .Center)
     }
 }
 
@@ -228,24 +229,66 @@ priv fn App.draw_sheet(app: App, canvas: Canvas, mut pixels: [u8]) {
 
 // Messages
 
-/// The largest place that a message can take.
-fn App.note_place(app: App) -> Rect {
-    if app.view == .Game { return app.layout().note }
-    let safe = app.screen.safe()
-    let right = if app.view == .Library && app.index.games.len() != 0 { 88.0 } else { 16.0 }
-    let floor = app.screen.floor()
-    Rect { x: safe.x + 16.0, y: floor - 56.0, w: std.f32.max(safe.w - 16.0 - right, 1.0), h: 56.0 }
+/// The box of a message. On the LCD all lengths are pixels of the LCD, otherwise css px.
+struct Note {
+    box: Rect
+    lines: Vec<str>
+    line_height: f32
+    /// Size of the letters.
+    size: f32
+    space: f32
 }
 
-priv fn App.draw_note(app: App, canvas: Canvas, mut pixels: [u8]) {
-    if app.note == "" { return }
-    let place = app.note_place()
-    let lines = canvas.wrapped(app.note, place.w - 24.0, 1.6)
-    let height = 20.0 * lines.len().to_f32()
+/// Over the lower edge of the LCD, where it covers no button, or at the end of the library.
+fn App.note_box(app: App) -> Note {
+    let safe = app.screen.safe()
+    let right = if app.view == .Library && app.index.games.len() != 0 { 88.0 } else { 16.0 }
+    let note = Note { box: NOWHERE, lines: [], line_height: 20.0, size: 1.6, space: 6.0 }
+    let room = Rect { x: safe.x + 16.0, y: safe.y, w: std.f32.max(safe.w - 16.0 - right, 1.0), h: app.screen.floor() - safe.y }
+    let scale = app.screen.scale
+    if app.view == .Game {
+        note = Note { line_height: 10.0, size: 1.0, space: 3.0, ..note }
+        room = whole(lcd_size(app.system))
+        scale = 1.0
+    }
+    let dot = dot(note.size, scale)
+    let sides = 4.0 * note.space
+    note.lines = if app.undo.state.len() != 0 { ["${app.note}   Undo"] } else { wrap(app.note, ((room.w - sides) * scale).to_i32() / dot) }
     let widest: i32 = 0
-    for line in lines { widest = std.num.max(widest, text_width(line)) }
-    let width = (widest * canvas.dot(1.6)).to_f32() / canvas.scale + 24.0
-    let box = Rect { x: place.x + (place.w - width) / 2.0, y: place.y + (place.h - height - 12.0) / 2.0, w: width, h: height + 12.0 }
-    canvas.round(mut pixels, area_of(box, canvas.scale), 12.0, FILL)
-    draw_lines(canvas, mut pixels, Rect { x: box.x, y: box.y + 6.0, w: box.w, h: 20.0 }, lines, TEXT)
+    for line in note.lines { widest = std.num.max(widest, text_width(line)) }
+    let width = (widest * dot).to_f32() / scale + sides
+    let height = note.line_height * note.lines.len().to_f32() + 2.0 * note.space
+    note.box = Rect { x: (room.x + (room.w - width) / 2.0).round(), y: room.y + room.h - note.space - 2.0 - height, w: width, h: height }
+    note
+}
+
+/// The message comes, changes or goes.
+fn App.mark_note(mut app: App) {
+    if app.note == "" { return }
+    if app.view == .Game { app.lcd_new = app.started } else { app.mark(app.note_box().box) }
+}
+
+/// Where a touch takes back what the message tells about: at least 44 css px high, and never outside the LCD.
+pub fn App.undo_zone(app: App) -> Rect {
+    if app.undo.state.len() == 0 { return NOWHERE }
+    let box = app.note_box().box
+    let lcd = app.layout().lcd
+    let scale = lcd.w / lcd_size(app.system).width.to_f32()
+    let height = std.f32.max(box.h * scale, 44.0)
+    let bottom = std.f32.min((box.y + box.h / 2.0) * scale + height / 2.0, lcd.h)
+    Rect { x: lcd.x + box.x * scale, y: lcd.y + bottom - height, w: box.w * scale, h: height }
+}
+
+fn App.draw_note(app: App, canvas: Canvas, mut pixels: [u8]) {
+    if app.note == "" { return }
+    let note = app.note_box()
+    canvas.round(mut pixels, area_of(note.box, canvas.scale), 2.0 * note.space, FILL)
+    let first = Rect { y: note.box.y + note.space, h: note.line_height, ..note.box }
+    if app.undo.state.len() != 0 {
+        let inner = Rect { x: first.x + 2.0 * note.space, w: first.w - 4.0 * note.space, ..first }
+        canvas.line(mut pixels, inner, app.note, note.size, TEXT, .Left)
+        canvas.line(mut pixels, inner, "Undo", note.size, accent(app.system), .Right)
+        return
+    }
+    draw_lines(canvas, mut pixels, first, note.lines, note.size, TEXT)
 }

@@ -1,0 +1,161 @@
+namespace app
+
+priv fn tap_undo(mut p: FakePage) {
+    assert p.app.undo.state.len() != 0
+    p.tap(p.app.undo_zone())
+}
+
+/// Whether the LCD of the page shows the frame of the game and nothing else.
+priv fn lcd_clean(p: FakePage) -> bool {
+    let frame = Vec.filled<u8>(240 * 160 * 4, 0)
+    p.app.machine[0].write_rgba(mut frame)
+    let size = p.app.picture.len() * 4
+    frame[..size].eq(p.lcd[..size])
+}
+
+test "undo of Save brings the older state back, also in the store" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 3)
+    pick(mut p, "Save")
+    // There was none before.
+    assert p.app.note == "Saved" && p.app.undo.state.len() == 0
+    let old = p.app.slot.clone()
+    hold_a(mut p, 4)
+    pick(mut p, "Save")
+    p.step(1.0)
+    assert p.stored.get_view(key("slot", p.app.id)) is .Some(new) && !new.eq(old)
+    let count = counted(p)
+    tap_undo(mut p)
+    assert p.app.slot == old && p.app.note == "" && p.app.view == .Game && counted(p) == count
+    assert p.stored.get_view(key("slot", p.app.id)) is .Some(back) && back.eq(old)
+}
+
+test "undo of Load goes on where the game was" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 3)
+    pick(mut p, "Save")
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pick(mut p, "Load")
+    assert counted(p) < count && p.app.note == "Loaded"
+    p.run(30)
+    tap_undo(mut p)
+    assert counted(p) == count && p.app.note == ""
+    p.reload()
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert counted(p) == count
+}
+
+test "undo of Restart goes on where the game was" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 3)
+    pick(mut p, "Save")
+    hold_a(mut p, 6)
+    pick(mut p, "Load")
+    // This memory differs from the stored one, from which Restart begins.
+    let count = counted(p)
+    pick(mut p, "Restart")
+    p.run(2)
+    assert counted(p) != count && p.app.note == "Restarted"
+    tap_undo(mut p)
+    assert counted(p) == count
+}
+
+test "undo of Load takes back what the game has stored since" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    hold_a(mut p, 3)
+    pick(mut p, "Save")
+    hold_a(mut p, 9)
+    let count = counted(p)
+    pick(mut p, "Load")
+    hold_a(mut p, 2)
+    let other = counted(p)
+    p.run(70)
+    assert other != count && p.stored.get_view(key("sav", id)) is .Some(now) && now[0] == other
+    tap_undo(mut p)
+    assert counted(p) == count
+    assert p.stored.get_view(key("sav", id)) is .Some(back) && back[0] == count
+    // The page is killed: `now` is not older than `sav`.
+    p.reload()
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert counted(p) == count
+    pick(mut p, "Restart")
+    p.run(2)
+    assert counted(p) == count
+}
+
+test "a tap on the box belongs to the box while a thumb holds the cross" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Save")
+    pick(mut p, "Load")
+    let cross = p.app.layout().cross
+    p.finger(7, 0, cross.x + cross.w - 5.0, cross.y + cross.h / 2.0)
+    next_frame(mut p)
+    assert p.app.machine[0].keys == RIGHT
+    let zone = p.app.undo_zone()
+    p.finger(8, 0, zone.x + zone.w / 2.0, zone.y + 1.0)
+    next_frame(mut p)
+    assert p.app.undo.state.len() == 0 && p.app.machine[0].keys == RIGHT
+    // The same finger presses nothing later.
+    let a = p.app.layout().a
+    p.finger(8, 1, a.x + a.w / 2.0, a.y + a.h / 2.0)
+    next_frame(mut p)
+    assert p.app.machine[0].keys == RIGHT
+}
+
+test "a message with Undo stays 5 s and takes what it keeps with it" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Save")
+    pick(mut p, "Load")
+    p.run(280)
+    assert p.app.undo.state.len() != 0 && p.app.note == "Loaded"
+    p.run(30)
+    assert p.app.note == "" && p.app.undo.state.len() == 0
+    pick(mut p, "Load")
+    p.type_key("Escape")
+    assert p.app.undo.state.len() == 0
+    pick(mut p, "Load")
+    p.app.say("Another message")
+    assert p.app.undo.state.len() == 0
+}
+
+test "a message lies on the LCD of a game that stands still, with a gamepad too, and never in its picture" {
+    for system in [System.Pocket, .Advance] {
+        let p = phone_with(if system == .Pocket { counting_rom(1, false) } else { keypad_rom(1) })
+        p.run(10)
+        assert lcd_clean(p)
+        p.app.gamepad(1 << 4, 0.0, 0.0)
+        p.app.gamepad(0, 0.0, 0.0)
+        p.run(3)
+        let before = p.app.picture.clone()
+        p.app.say("Saved")
+        p.step(1.0)
+        assert !lcd_clean(p) && p.app.picture == before
+        p.run(200)
+        assert p.app.note == "" && lcd_clean(p)
+        pick(mut p, "Save")
+        assert !lcd_clean(p)
+        p.type_key("Escape")
+        assert p.app.view == .Menu && lcd_clean(p) && p.app.picture == before
+        pick(mut p, "Load")
+        tap_undo(mut p)
+        assert lcd_clean(p) && p.app.keys.pad_in_use
+    }
+}
+
+test "undo of Load forgets a save that did not exist at that moment" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    let fresh = counted(p)
+    pick(mut p, "Save")
+    pick(mut p, "Load")
+    assert !p.stored.contains(key("sav", id))
+    hold_a(mut p, 4)
+    p.run(70)
+    assert p.stored.contains(key("sav", id)) && counted(p) != fresh
+    tap_undo(mut p)
+    assert !p.stored.contains(key("sav", id)) && p.app.saved.len() == 0 && counted(p) == fresh
+}

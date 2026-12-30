@@ -256,3 +256,112 @@ test "a game opened right after an export keeps its saved state" {
     p.run(20)
     assert p.app.view == .Game && p.app.slot.len() != 0
 }
+
+test "Import save takes a file of any name for the game that was chosen" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    pick(mut p, "Library")
+    p.run(20)
+    let _ = p.stored.remove(key("sav", id))
+    let save = Vec.filled<u8>(8192, 0)
+    save[0] = 55
+    p.type_key("Delete")
+    pick(mut p, "Import save")
+    assert p.picks == 1 && p.app.view == .Library
+    p.give("backup of march.sav", save)
+    p.step(1.0)
+    assert p.app.note == "Save imported" && stored_count(p) == 55
+    // The choice counts once, and any tap or key forgets it.
+    p.give("backup of march.sav", save)
+    p.step(1.0)
+    assert p.app.note == "No game with the name of this save"
+    for way in 0..2u64 {
+        p.type_key("Delete")
+        pick(mut p, "Import save")
+        if way == 0 { p.type_key("ArrowUp") } else { p.tap(add_button(p.app.screen)) }
+        p.give("backup of march.sav", save)
+        p.step(1.0)
+        assert p.app.view == .Library && p.app.note == "No game with the name of this save"
+    }
+}
+
+test "a save that does not fit its game replaces nothing and asks nothing" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pick(mut p, "Library")
+    p.run(20)
+    p.give("Alpha (USA).sav", Vec.filled<u8>(100, 9))
+    p.step(1.0)
+    assert p.app.view == .Library && p.app.note == "This save does not fit the game"
+    assert stored_count(p) == count && p.stored.contains(key("now", id)) && p.app.save.len() == 0
+    // Without the game nobody can tell.
+    let _ = p.stored.remove(key("rom", id))
+    p.give("Alpha (USA).sav", Vec.filled<u8>(8192, 9))
+    p.step(1.0)
+    assert p.app.note == GONE && stored_count(p) == count && p.app.waiting == .Nothing
+}
+
+test "a game that found no room leaves the library again" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    p.full = true
+    p.give("Beta.gb", counting_rom(2, false))
+    p.step(1.0)
+    p.run(5)
+    assert p.app.view == .Library && p.app.note == "No room for this game"
+    assert p.app.index.games.len() == 1 && p.app.index.games[0].title == "Alpha"
+    // One that was there before stays, with its old file.
+    p.give("Alpha.gb", counting_rom(1, false))
+    p.step(1.0)
+    assert p.app.index.games.len() == 1
+    p.full = false
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game
+}
+
+test "battery memory that could not be stored is stored at the next occasion" {
+    let p = phone_with(counting_rom(1, false))
+    p.run(90)
+    hold_a(mut p, 6)
+    let count = counted(p)
+    p.full = true
+    p.run(70)
+    assert p.app.note == "Not saved: no room on this device" && stored_count(p) != count
+    p.full = false
+    p.type_key("Escape")
+    assert stored_count(p) == count
+    // Once is enough.
+    let _ = p.stored.remove(key("sav", p.app.id))
+    p.type_key("Escape")
+    p.type_key("Escape")
+    assert !p.stored.contains(key("sav", p.app.id))
+}
+
+test "a state that could not be stored is stored at the next occasion" {
+    let p = phone_with(counting_rom(1, false))
+    p.full = true
+    pick(mut p, "Save")
+    p.step(1.0)
+    assert p.app.note == "Not saved: no room on this device" && !p.stored.contains(key("slot", p.app.id))
+    p.full = false
+    p.type_key("Escape")
+    assert p.stored.contains(key("slot", p.app.id))
+}
+
+test "an index that could not be stored is told, changes nothing here and disturbs no file" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    let rom = counting_rom(2, false)
+    p.app.receive(0, "Beta.gb", rom.len().to_u32())
+    p.app.chunk(rom[..1000])
+    p.app.receive(3, "index", 0)
+    assert p.app.note == "Not saved: no room on this device" && p.app.index.games.len() == 1 && p.app.view == .Library
+    p.app.chunk(rom[1000..])
+    p.app.received()
+    assert p.app.index.games.len() == 2
+}

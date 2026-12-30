@@ -204,6 +204,10 @@ priv fn App.thumb(mut app: App, id: u32, phase: u32, touch: bool, x: f32, y: f32
     let place = app.keys.pointers.find_index { p => p.id == id }
     let before = if place is .Some(i) { app.keys.pointers[i].keys } else { 0 }
     if phase == 0 {
+        if app.undo_zone().contains(x, y) {
+            app.take_back()
+            return
+        }
         if place is .Some(i) { app.keys.pointers.swap_remove(i) catch { NotFound {} => return } }
         if app.keys.pad_in_use {
             // This touch only brings the controls back.

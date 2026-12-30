@@ -99,6 +99,7 @@ priv fn App.target(app: App, x: f32, y: f32) -> Target {
 
 /// A pointer in the library, the menu or a question.
 fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
+    if phase == 0 || phase == 4 { app.import_to = .None }
     if phase == 4 {
         if app.view == .Library && app.target(x, y) is .Card(i) { app.show_sheet(app.index.games[i].id, false) }
         return
@@ -150,6 +151,7 @@ fn App.hold_press(mut app: App) -> f64 {
 
 /// One step with keys or a gamepad.
 fn App.go(mut app: App, to: Move) {
+    app.import_to = .None
     if app.view != .Library {
         app.go_in_list(to)
         return

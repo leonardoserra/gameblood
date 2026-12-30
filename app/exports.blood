@@ -69,7 +69,8 @@ pub fn emu_visible(h: u64, visible: u32, unix_ms: f64) {
 }
 
 /// Begins a value of `total` bytes. `kind`: 0 picked or dropped file, 1 stored value, 2 nothing is stored under this
-/// name, which is complete by itself.
+/// name, 3 this value could not be stored. 2 and 3 are complete by themselves; 3 comes for every value of a transaction
+/// that failed.
 @export("emu_open")
 pub fn emu_open(h: u64, kind: u32, name: [u8], total: u32) {
     let .Some(app) = take(h) else { return }

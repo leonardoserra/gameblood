@@ -144,8 +144,15 @@ pub fn App.data(app: App, offset: u32, mut out: [u8]) -> u32 {
     size.to_u32()
 }
 
-/// A file (0), a stored value (1), or the news that nothing is stored under this name (2).
+/// A file (0), a stored value (1), or the news that nothing is stored under this name (2) or that it could not be
+/// stored (3).
 pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
+    if kind == 3 {
+        // It may come in the middle of a file.
+        app.not_stored(name)
+        app.settle()
+        return
+    }
     app.incoming = Incoming { kind: .Nothing, name: "", data: [] }
     if kind == 2 {
         app.answer(name, [])
@@ -199,6 +206,7 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
             // Stored even when the game is known: this brings back a ROM that got lost.
             app.store(key("rom", id), move file.data)
             if app.index.find(id) is .Some(_) {
+                app.fresh.retain { known => known != id }
                 app.say("Already in the library")
                 return
             }
@@ -206,6 +214,7 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
             let game = Game { id, title, file: move file.name, system, size, played: app.wall().utc }
             app.index.games.insert(0, move game) catch { NotFound {} => return }
             app.added += 1
+            app.fresh.push(id)
             app.store_index()
         }
     }
@@ -217,16 +226,17 @@ fn App.finish_adding(mut app: App) {
     if app.saves.len() != 0 {
         let file = app.saves.remove(0) catch { NotFound {} => return }
         let stem = std.text.ascii_lower_str(stem_of(file.name))
-        let found = app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem }
+        let chosen = std.mem.replace(mut app.import_to, .None)
+        let found = if chosen is .Some(game) { app.index.find(game) } else { app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem } }
         let .Some(i) = found else {
             app.say("No game with the name of this save")
             return
         }
         let id = app.index.games[i].id
         app.save = move file.data
-        // Nothing is replaced without asking.
+        // First its game says whether it fits, then the stored one is looked at. Nothing is replaced without asking.
         app.waiting = .Import(id)
-        app.ask(.Load, key("sav", id))
+        app.ask(.Load, key("rom", id))
         return
     }
     let one = app.added == 1
@@ -282,6 +292,19 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
             app.commands.push(Command { op: .Download, name: "$stem.sav", data: move data, number: 0 })
         }
         .Import(id) => {
+            if name == key("rom", id) {
+                let now = app.wall()
+                let missing = data.len() == 0
+                let tried = try Machine.open(move data, id, app.save, [], now)
+                if tried is .Ok(opened) && !opened.save_refused {
+                    app.ask(.Load, key("sav", id))
+                    return
+                }
+                app.waiting = .Nothing
+                app.save = []
+                app.say(if missing { GONE } else { "This save does not fit the game" })
+                return
+            }
             if name != key("sav", id) { return }
             app.waiting = .Nothing
             if data.len() == 0 { app.import_save(id) } else { app.show_sheet(id, true) }
@@ -290,10 +313,38 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
 }
 
 fn App.delete(mut app: App, id: u64) {
-    let .Some(i) = app.index.find(id) else { return }
     for kind in ["rom", "sav", "now", "slot", "pic"] { app.ask(.Delete, key(kind, id)) }
+    app.forget(id)
+}
+
+/// Takes a game out of the library and leaves its values alone.
+priv fn App.forget(mut app: App, id: u64) {
+    let .Some(i) = app.index.find(id) else { return }
     let _ = app.index.games.remove(i) catch { NotFound {} => return }
     app.covers.retain { cover => cover.id != id }
     app.store_index()
     app.mark_all()
+}
+
+priv const NO_ROOM: str = "No room for this game"
+
+/// The device is full, or the browser forbids it. The page tells it of every value of a transaction that failed.
+priv fn App.not_stored(mut app: App, name: str) {
+    if app.fresh.find_index({ id => name == key("rom", id) }) is .Some(i) {
+        let id = app.fresh.remove(i) catch { NotFound {} => return }
+        // It may be on its way into the game view, or be asked about.
+        if app.view != .Library && id == (if app.view == .Sheet { app.sheet.id } else { app.id }) { app.leave(false) }
+        // It must not open another one in its place.
+        app.added = std.num.max(app.added, 1) - 1
+        app.forget(id)
+        app.scroll_to(app.scroll)
+        app.say(NO_ROOM)
+        return
+    }
+    if app.machine.len() != 0 {
+        if name == key("sav", app.id) { app.saved_failed = true }
+        if name == key("slot", app.id) { app.slot_failed = true }
+    }
+    // The index fails together with the game.
+    if app.note != NO_ROOM { app.say("Not saved: no room on this device") }
 }

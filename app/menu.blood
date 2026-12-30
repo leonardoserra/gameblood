@@ -10,6 +10,7 @@ enum Action {
     Restart
     Library
     Export
+    Import
     Delete
     Replace
     Cancel
@@ -40,7 +41,7 @@ priv fn row(label: str, action: Action) -> Row { Row { label: label.clone(), val
 fn App.rows(app: App) -> Vec<Row> {
     if app.view == .Sheet {
         if app.sheet.replace { return [row("Replace save", .Replace), row("Cancel", .Cancel)] }
-        return [row("Export save", .Export), row(if app.sheet.sure { "Tap again to delete" } else { "Delete" }, .Delete), row("Cancel", .Cancel)]
+        return [row("Export save", .Export), row("Import save", .Import), row(if app.sheet.sure { "Tap again to delete" } else { "Delete" }, .Delete), row("Cancel", .Cancel)]
     }
     let stored = state_time(app.id, app.slot)
     let age = if stored is .Some(time) { age_text(app.wall().utc, time) } else { "" }
@@ -130,6 +131,11 @@ fn App.choose(mut app: App, i: u64) {
             app.ask(.Load, key("sav", app.sheet.id))
             app.close_sheet()
         }
+        .Import => {
+            app.import_to = .Some(app.sheet.id)
+            app.ask(.Pick, "")
+            app.close_sheet()
+        }
         .Delete => {
             if app.sheet.sure {
                 app.delete(app.sheet.id)
@@ -150,7 +156,7 @@ fn App.choose(mut app: App, i: u64) {
 fn App.show_sheet(mut app: App, id: u64, replace: bool) {
     app.sheet = Sheet { id, replace, sure: false }
     app.view = .Sheet
-    app.note = ""
+    app.say("")
     app.fling = 0.0
     app.press = Press.none()
     // Not on what cannot be taken back.

@@ -7,6 +7,20 @@ struct Arrived {
     missing: u32
 }
 
+const GONE: str = "The file of this game is gone. Add it again"
+
+/// What `Save`, `Load` or `Restart` has replaced. It is there as long as the message that offers to undo it.
+struct Undo {
+    /// Empty: nothing can be undone.
+    state: Vec<u8>
+    /// `state` is the older one of the menu, not the moment before.
+    of_save: bool
+    /// The stored battery memory of that moment, if the game has replaced it since.
+    saved: Option<Vec<u8>>
+}
+
+fn Undo.none() -> Undo { Undo { state: [], of_save: false, saved: .None } }
+
 /// Battery memory is stored when the game has left it alone for so long, and after `PATIENCE` in any case: some
 /// games use it as working memory and never stop writing.
 priv const QUIET: f64 = 1000.0
@@ -26,7 +40,10 @@ fn App.open(mut app: App, i: u64) {
     app.system = app.index.games[i].system
     app.picture = app.cover_of(app.id)
     app.view = .Game
-    app.note = ""
+    app.say("")
+    app.import_to = .None
+    app.saved_failed = false
+    app.slot_failed = false
     app.fling = 0.0
     app.speed = 1
     app.started = false
@@ -44,7 +61,7 @@ fn App.start_game(mut app: App, id: u64) {
     let rom = std.mem.take(mut app.arrived.rom)
     let state = std.mem.take(mut app.arrived.state)
     if rom.len() == 0 {
-        app.give_up("The file of this game is gone. Add it again")
+        app.give_up(GONE)
         return
     }
     let now = app.wall()
@@ -72,6 +89,8 @@ fn App.save_all(mut app: App) {
     if app.machine.len() == 0 { return }
     let now = app.wall()
     app.store_save(now)
+    if app.slot_failed { app.store(key("slot", app.id), app.slot.clone()) }
+    app.slot_failed = false
     let state: Vec<u8> = []
     app.machine[0].write_state(app.id, mut state, now)
     app.store(key("now", app.id), move state)
@@ -93,20 +112,26 @@ fn App.save_all(mut app: App) {
 /// one is the newer one.
 priv fn App.store_save(mut app: App, now: Now) {
     app.written_first = 0.0
-    if !app.machine[0].save_changed() { return }
+    if !app.machine[0].save_changed() {
+        if app.saved_failed { app.store(key("sav", app.id), app.saved.clone()) }
+        app.saved_failed = false
+        return
+    }
     let data: Vec<u8> = []
     app.machine[0].write_save(mut data, now)
     // Empty: the game has not shown yet what memory it has.
     if data.len() == 0 { return }
-    app.saved.clear()
-    app.saved.push_bytes(data)
+    let old = std.mem.take(mut app.saved)
+    if app.undo.state.len() != 0 && app.undo.saved.is_none() { app.undo.saved = .Some(move old) }
+    app.saved = data.clone()
+    app.saved_failed = false
     app.store(key("sav", app.id), move data)
 }
 
 /// Stores the game and shows the library.
 fn App.leave(mut app: App, animated: bool) {
     app.motion = .None
-    app.note = ""
+    app.say("")
     if app.machine.len() != 0 {
         app.save_all()
         app.keep_cover()
@@ -164,7 +189,7 @@ fn App.open_menu(mut app: App) {
         return
     }
     app.motion = .None
-    app.note = ""
+    app.say("")
     app.save_all()
     app.keys.leave_game()
     app.press = Press.none()
@@ -182,21 +207,26 @@ fn App.resume(mut app: App) {
 
 fn App.save_state(mut app: App) {
     let now = app.wall()
+    let old = std.mem.take(mut app.slot)
     app.machine[0].write_state(app.id, mut app.slot, now)
     app.store(key("slot", app.id), app.slot.clone())
     app.resume()
     app.say("Saved")
+    app.undo = Undo { state: move old, of_save: true, saved: .None }
 }
 
 fn App.load_state(mut app: App) {
     let now = app.wall()
+    let old = app.moment()
     let loaded = app.machine[0].read_state(app.id, app.slot, now)
     app.resume()
     app.say(if loaded { "Loaded" } else { "This state cannot be used" })
+    if loaded { app.undo = move old }
 }
 
 /// Off and on again. The menu has stored the battery memory if it was newer.
 fn App.restart(mut app: App) {
+    let before = app.moment()
     let old = app.machine.pop() catch { NotFound {} => return }
     let now = app.wall()
     let fresh = Machine.restart(move old, app.saved, now) catch {
@@ -207,4 +237,33 @@ fn App.restart(mut app: App) {
     }
     app.machine.push(move fresh)
     app.resume()
+    app.say("Restarted")
+    app.undo = move before
+}
+
+/// The game as it is now, to come back to.
+priv fn App.moment(mut app: App) -> Undo {
+    let now = app.wall()
+    let undo = Undo.none()
+    app.machine[0].write_state(app.id, mut undo.state, now)
+    undo
+}
+
+/// Undoes what the message tells about. The game goes on, and what is held stays held.
+fn App.take_back(mut app: App) {
+    let undo = std.mem.replace(mut app.undo, Undo.none())
+    app.say("")
+    if undo.of_save {
+        app.slot = move undo.state
+        app.store(key("slot", app.id), app.slot.clone())
+        return
+    }
+    let now = app.wall()
+    let _ = app.machine[0].read_state(app.id, undo.state, now)
+    if undo.saved is .Some(saved) {
+        // Empty: nothing was stored at that moment.
+        if saved.len() == 0 { app.ask(.Delete, key("sav", app.id)) } else { app.store(key("sav", app.id), saved.clone()) }
+        app.saved = saved.clone()
+    }
+    app.save_all()
 }

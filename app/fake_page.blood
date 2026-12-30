@@ -22,6 +22,8 @@ pub struct FakePage {
     pub parts: Vec<u64>
     pub heard: u32
     sound: Vec<u8>
+    /// The device has no room left.
+    pub full: bool
     /// Frames of the LCD so far.
     pub frames: u32
 }
@@ -31,7 +33,7 @@ pub const START_MS: f64 = 1_800_000_000_000.0
 pub fn FakePage.new() -> FakePage {
     FakePage {
         app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
-        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), frames: 0
+        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, frames: 0
     }
 }
 
@@ -87,15 +89,20 @@ pub fn FakePage.refresh(mut p: FakePage) {
 /// Runs all commands. Returns the names of the values to load.
 pub fn FakePage.obey(mut p: FakePage) -> Vec<str> {
     let answers: Vec<str> = []
+    let failed: Vec<str> = []
     let line = [0u8; 256]
     loop {
         let length = p.app.command(mut line).to_u64()
-        if length == 0 { return answers }
+        if length == 0 { break }
         let total = std.bytes.load_u32_le(line, 1)
         let name = std.text.from_utf8_lossy(line[5..length])
         match line[0] {
             1 => {
                 let value = p.fetch(total)
+                if p.full {
+                    failed.push(move name)
+                    continue
+                }
                 p.stored.insert(move name, move value)
             }
             2 => answers.push(move name)
@@ -109,6 +116,8 @@ pub fn FakePage.obey(mut p: FakePage) -> Vec<str> {
             _ => p.playing = total != 0
         }
     }
+    for name in failed { p.app.receive(3, name, 0) }
+    answers
 }
 
 priv fn FakePage.fetch(p: FakePage, total: u32) -> Vec<u8> {

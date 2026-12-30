@@ -212,13 +212,13 @@ enum Align {
 }
 
 /// Whole pixels of a dot that is `size` css px large.
-fn Canvas.dot(canvas: Canvas, size: f32) -> i32 { std.num.max((size * canvas.scale).round().to_i32(), 1) }
+fn dot(size: f32, scale: f32) -> i32 { std.num.max((size * scale).round().to_i32(), 1) }
 
 /// One line, centred between top and bottom of `rect` and shortened to its width.
 fn Canvas.line(canvas: Canvas, mut pixels: [u8], rect: Rect, text: str, size: f32, colour: u32, align: Align) {
     let area = area_of(rect, canvas.scale)
     if area.meet(canvas.clip).is_empty() { return }
-    let dot = canvas.dot(size)
+    let dot = dot(size, canvas.scale)
     let width = area.right - area.left
     let short = fit(text, width / dot)
     let free = width - text_width(short) * dot
