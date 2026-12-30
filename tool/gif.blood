@@ -1,0 +1,32 @@
+namespace tool
+
+/// An endless GIF of pictures of one size, each shown for `delay` milliseconds.
+fn gif_animation(pictures: Vec<image.Image>, delay: u32) -> Vec<u8> fails { image.Error } {
+    let out: Vec<u8> = []
+    for picture in pictures {
+        let single = image.gif_encode(picture)?
+        if out.len() == 0 {
+            // The size, no common colour table.
+            out.push_bytes(single[..10])
+            out.push_bytes([0, 0, 0])
+            out.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
+        }
+        // The colour table of the single picture becomes the one of this frame.
+        let table_size = single[10] & 7
+        let table_end = 13 + (6u64 << table_size.to_u32())
+        let at = table_end
+        let transparent = single[at] == 0x21
+        // Each frame is cleared before the next one, as transparent pixels would let it show through.
+        out.push_bytes([0x21, 0xf9, 4, if transparent { 9 } else { 8 }])
+        push_number(mut out, delay / 10, 2)
+        out.push(if transparent { single[at + 6] } else { 0 })
+        out.push(0)
+        if transparent { at += 8 }
+        out.push_bytes(single[at..at + 9])
+        out.push(0x80 | table_size)
+        out.push_bytes(single[13..table_end])
+        out.push_bytes(single[at + 10..single.len() - 1])
+    }
+    out.push(0x3b)
+    out
+}

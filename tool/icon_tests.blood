@@ -1,0 +1,49 @@
+namespace tool
+
+test "the icon has the asked size and consists of whole squares of one colour" {
+    for size in [16u64, 32, 48, 180, 192, 512] {
+        let picture = icon(size, 0)
+        assert picture.w.to_u64() == size && picture.h.to_u64() == size && picture.pixels.len() == size * size * 4
+        let cells: u64 = if size < 32 { 16 } else { 32 }
+        let scale = size / cells
+        let start = (size - cells * scale) / 2
+        for y in start..start + cells * scale {
+            for x in start..start + cells * scale {
+                let corner = ((y - (y - start) % scale) * size + x - (x - start) % scale) * 4
+                let at = (y * size + x) * 4
+                assert picture.pixels[at..at + 4].eq(picture.pixels[corner..corner + 4])
+            }
+        }
+    }
+}
+
+test "everything drawn in the maskable icon lies in a circle of 80 % of its width" {
+    let picture = icon(512, MASK_MARGIN)
+    let drawn: u64 = 0
+    for y in 0..512i64 {
+        for x in 0..512i64 {
+            let at = (y * 512 + x).to_u64() * 4
+            if picture.pixels[at..at + 4].eq([0, 0, 0, 255]) { continue }
+            drawn += 1
+            // Twice the distance from the middle, squared.
+            let far = (2 * x - 511) * (2 * x - 511) + (2 * y - 511) * (2 * y - 511)
+            assert far * 25 <= 512 * 512 * 16
+        }
+    }
+    assert drawn > 40_000
+}
+
+test "the GIF shows every frame exactly, for 100 ms each, without end" {
+    let pictures = bleeding()
+    let file = gif_animation(pictures, 100)?
+    assert file.len() <= 100_000
+    let reader = image.gif_open(file, image.Caps.default())?
+    for picture in pictures {
+        let .Some(frame) = image.gif_next(file, mut reader)? else { assert false; return }
+        assert frame.delay_ms == 100 && frame.disposal is .Background
+        assert reader.frame().w == picture.w && reader.frame().h == picture.h
+        assert reader.frame().pixels == picture.pixels
+    }
+    assert reader.loop_count() == .Some(0)
+    assert image.gif_next(file, mut reader)? is .None
+}
