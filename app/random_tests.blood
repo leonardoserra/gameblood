@@ -72,7 +72,7 @@ test "whatever happens, drawing only what changed leaves nothing old on the scre
             anything(mut p, mut r, step.to_u8())
             let parts = p.pixels.clone()
             p.app.mark_all()
-            while p.app.draw(mut p.pixels) != 0 {}
+            while p.draw() != 0 {}
             let same = parts == p.pixels
             assert "seed $seed step $step $same" == "seed $seed step $step true"
         }

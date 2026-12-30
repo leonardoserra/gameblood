@@ -8,6 +8,8 @@ pub struct FakePage {
     pub pixels: Vec<u8>
     pub width: u64
     pub height: u64
+    /// The buffer for one part of the interface, smaller than most of them.
+    pub strip: Vec<u8>
     pub lcd: Vec<u8>
     pub lcd_width: u64
     pub now: f64
@@ -28,6 +30,8 @@ pub struct FakePage {
     pub full: bool
     /// Values are on their way until `deliver`.
     pub late: bool
+    /// Values that are there and cannot be read.
+    pub broken: Vec<str>
     pub pending: Vec<str>
     /// Frames of the LCD so far.
     pub frames: u32
@@ -37,8 +41,8 @@ pub const START_MS: f64 = 1_800_000_000_000.0
 
 pub fn FakePage.new() -> FakePage {
     FakePage {
-        app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
-        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, pending: [], frames: 0
+        app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, strip: [], lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
+        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, broken: [], pending: [], frames: 0
     }
 }
 
@@ -47,6 +51,7 @@ pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, rat
     p.width = (width * scale).to_u64()
     p.height = (height * scale).to_u64()
     p.pixels = Vec.filled<u8>(p.width * p.height * 4, 0)
+    p.strip = Vec.filled<u8>(p.width * 61 * 4, 0)
     p.app.resize(width * scale, height * scale, scale.to_f32(), ratio, insets, kind)
     p.step(0.0)
 }
@@ -74,9 +79,22 @@ pub fn FakePage.step(mut p: FakePage, ms: f64) {
 /// `count` animation frames at 60 Hz.
 pub fn FakePage.run(mut p: FakePage, count: u64) { for _ in 0..count { p.step(1000.0 / 60.0) } }
 
+/// Draws the next part of the interface and puts it at its place. Returns it, or 0.
+pub fn FakePage.draw(mut p: FakePage) -> u64 {
+    let part = p.app.draw(mut p.strip)
+    let (left, top, width, height) = (part & 0xffff, part >> 16 & 0xffff, part >> 32 & 0xffff, part >> 48)
+    // The app was told another size than the page has.
+    if left + width > p.width || top + height > p.height { return part }
+    for y in 0..height {
+        let to = ((top + y) * p.width + left) * 4
+        std.slice.copy_from(mut p.pixels[to..to + width * 4], p.strip[y * width * 4..(y + 1) * width * 4])
+    }
+    part
+}
+
 pub fn FakePage.refresh(mut p: FakePage) {
     loop {
-        let part = p.app.draw(mut p.pixels)
+        let part = p.draw()
         if part == 0 { break }
         p.parts.push(part)
     }
@@ -147,6 +165,10 @@ pub fn FakePage.deliver(mut p: FakePage) {
 
 /// Gives a stored value to the app.
 pub fn FakePage.answer(mut p: FakePage, name: str) {
+    if p.broken.contains(name) {
+        p.app.receive(4, name, 0)
+        return
+    }
     match p.stored.get_view(name) {
         .Some(value) => {
             p.app.receive(1, name, value.len().to_u32())

@@ -147,7 +147,7 @@ test "a tick of a running game allocates nothing" {
             let phase: u32 = if frame % 20 == 0 { 0 } else if frame % 20 == 10 { 2 } else { 1 }
             p.app.pointer(1, phase, false, at.b.x + at.b.w / 2.0, at.b.y + at.b.h / 2.0)
             p.app.tick(p.now, 2400, 48000)
-            while p.app.draw(mut p.pixels) != 0 {}
+            while p.draw() != 0 {}
             let _ = p.app.lcd(mut p.lcd)
             let _ = p.app.audio(mut p.sound)
             let _ = p.app.command(mut line)
@@ -288,13 +288,46 @@ test "a message of three lines leaves nothing behind" {
     assert p.app.note == "" && p.pixels == before
 }
 
+test "a small buffer gets the same picture in strips, and one without room for a row gets nothing" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    let whole = Vec.filled<u8>(p.width * p.height * 4, 0)
+    p.app.mark_all()
+    assert p.app.draw(mut whole) == p.width << 32 | p.height << 48 && p.app.draw(mut whole) == 0
+    for rows in [1u64, 7, 200] {
+        p.pixels = Vec.filled<u8>(whole.len(), 0x55)
+        p.strip = Vec.filled<u8>(p.width * rows * 4, 0)
+        p.app.mark_all()
+        let count: u64 = 0
+        while p.draw() != 0 { count += 1 }
+        assert count == (p.height + rows - 1) / rows && p.pixels == whole
+    }
+    p.app.mark_all()
+    p.strip = Vec.filled<u8>(p.width * 4 - 1, 0)
+    assert p.draw() == 0
+}
+
+test "a button that is held while the page is left is dark on the picture that stays" {
+    let p = phone_with(counting_rom(1, false))
+    p.run(30)
+    let before = p.pixels.clone()
+    let a = p.app.layout().a
+    p.finger(1, 0, a.x + a.w / 2.0, a.y + a.h / 2.0)
+    p.step(16.0)
+    assert p.pixels != before
+    p.app.show(false, START_MS)
+    p.step(16.0)
+    assert p.pixels == before && p.wait == 0
+}
+
 test "every message fits on the LCD of every console" {
     let app = App.new(START_MS, 0)
     app.view = .Game
     for system in [System.Pocket, .Advance] {
         app.system = system
         let size = lcd_size(system)
-        for text in [GONE, "The saved game does not fit", "This state cannot be used", "Not saved: no room on this device", "Too many cheats for one game", "Line 1234 is not a code for this console", "Xploder codes with 0D cannot be read"] {
+        for text in [GONE, "The saved game does not fit", "This state cannot be used", "Not saved: the device may be full", "Too many cheats for one game", "Line 1234 is not a code for this console", "Xploder codes with 0D cannot be read"] {
             app.note = text.clone()
             let note = app.note_box()
             assert note.lines.len() <= 3 && inside(note.box, Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() })

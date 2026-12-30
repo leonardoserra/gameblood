@@ -229,7 +229,9 @@ pub fn App.show(mut app: App, visible: bool, unix_ms: f64) {
     app.visible = visible
     app.keys.release()
     app.press = Press.none()
-    if visible { app.mark_all() } else { app.save_all() }
+    // Also when it is hidden: without the focus it can still be seen, and no button is held any longer.
+    app.mark_all()
+    if !visible { app.save_all() }
     app.settle()
 }
 
@@ -352,13 +354,18 @@ priv fn packed(x: i32, y: i32, w: i32, h: i32) -> u64 {
     x.to_u16().to_u64() | y.to_u16().to_u64() << 16 | w.to_u16().to_u64() << 32 | h.to_u16().to_u64() << 48
 }
 
-/// Draws one part of the interface that has changed into the buffer of the page and returns it: x, y, width and
-/// height in 16 bits each, x lowest. 0 = nothing is left to draw.
+/// Draws one part of the interface that has changed to the start of the buffer of the page and returns it: x, y, width
+/// and height in 16 bits each, x lowest. 0 = nothing is left to draw.
 pub fn App.draw(mut app: App, mut pixels: [u8]) -> u64 {
-    let screen = app.screen_area()
-    if pixels.len() < (screen.right * screen.bottom).to_u64() * 4 { return 0 }
     let clip = app.dirty.pop() catch { NotFound {} => return 0 }
-    let canvas = Canvas { width: screen.right, clip, scale: app.screen.scale, light: 256 }
+    // As many rows as the buffer holds. The others come next.
+    let rows = std.num.min(pixels.len() / 4 / (clip.right - clip.left).to_u64(), 16384).to_i32()
+    if rows == 0 { return 0 }
+    if clip.bottom - clip.top > rows {
+        app.dirty.push(Area { top: clip.top + rows, ..clip })
+        clip.bottom = clip.top + rows
+    }
+    let canvas = Canvas { part: clip, clip, scale: app.screen.scale, light: 256 }
     canvas.fill(mut pixels, clip, BLACK)
     app.draw_view(canvas, mut pixels)
     packed(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top)
@@ -372,7 +379,7 @@ pub fn App.lcd(mut app: App, mut pixels: [u8]) -> u32 {
     // Not from the machine: after a state was read it has no frame until it runs.
     write_colours(app.picture, mut pixels)
     let all = Area { left: 0, top: 0, right: size.width.to_i32(), bottom: size.height.to_i32() }
-    if app.view == .Game { app.draw_note(Canvas { width: all.right, clip: all, scale: 1.0, light: 256 }, mut pixels) }
+    if app.view == .Game { app.draw_note(Canvas { part: all, clip: all, scale: 1.0, light: 256 }, mut pixels) }
     (size.width << 16 | size.height).to_u32()
 }
 

@@ -69,8 +69,8 @@ pub fn emu_visible(h: u64, visible: u32, unix_ms: f64) {
 }
 
 /// Begins a value of `total` bytes. `kind`: 0 picked or dropped file, 1 stored value, 2 nothing is stored under this
-/// name, 3 this value could not be stored. 2 and 3 are complete by themselves; 3 comes for every value of a transaction
-/// that failed. Returns 1 when the bytes are wanted. Otherwise the page need not read them.
+/// name, 3 this value could not be stored, 4 this stored value could not be read. 2, 3 and 4 are complete by themselves;
+/// 3 comes for every value of a transaction that failed. Returns 1 when the bytes are wanted. Otherwise the page need not read them.
 @export("emu_open")
 pub fn emu_open(h: u64, kind: u32, name: [u8], total: u32) -> u32 {
     let .Some(app) = take(h) else { return 0 }
@@ -115,8 +115,9 @@ pub fn emu_tick(h: u64, now_ms: f64, queued: u32, sample_rate: u32) -> u32 {
     wait
 }
 
-/// Draws one part that has changed into the RGBA buffer and returns it as x, y, width and height, 16 bits each, x
-/// lowest. 0 = nothing is left.
+/// Draws one part that has changed and returns it as x, y, width and height, 16 bits each, x lowest. Its RGBA pixels lie
+/// at the start of the buffer, row after row without gaps. The buffer holds at least one row of the screen; a part that
+/// is too large for it comes in several pieces. 0 = nothing is left.
 @export("emu_draw")
 pub fn emu_draw(h: u64, mut pixels: [u8]) -> u64 {
     let .Some(app) = take(h) else { return 0 }

@@ -13,7 +13,7 @@ test "script and module stand in the page" {
 }
 
 test "a script that would end early and a page without a place for it are refused" {
-    for (page, script) in [(PAGE, "'</script>'"), (PAGE, "'<!--'"), (PAGE, "'<script'"), ("<script></script>", ""), ("$PAGE$PAGE", "")] {
+    for (page, script) in [(PAGE, "'</script>'"), (PAGE, "'<!--'"), (PAGE, "'<script'"), (PAGE, "'</SCRIPT>'"), (PAGE, "'<Script'"), ("<script></script>", ""), ("$PAGE$PAGE", "")] {
         let packed = try packed_page(page, script, [])
         assert packed is .Err(_)
     }

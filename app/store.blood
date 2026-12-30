@@ -148,8 +148,8 @@ pub fn App.data(app: App, offset: u32, mut out: [u8]) -> u32 {
     size.to_u32()
 }
 
-/// A file (0), a stored value (1), or the news that nothing is stored under this name (2) or that it could not be
-/// stored (3).
+/// A file (0), a stored value (1), or the news that nothing is stored under this name (2), that it could not be
+/// stored (3) or that it could not be read (4).
 pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
     if kind == 3 {
         // It may come in the middle of a file.
@@ -158,8 +158,8 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
         return
     }
     app.incoming = Incoming { kind: .Nothing, name: "", data: [] }
-    if kind == 2 {
-        app.answer(name, [])
+    if kind == 2 || kind == 4 {
+        if kind == 2 { app.answer(name, []) } else { app.not_read(name) }
         app.settle()
         return
     }
@@ -384,6 +384,36 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
     }
 }
 
+/// Something is stored, but nobody knows what. Nothing may replace it.
+priv fn App.not_read(mut app: App, name: str) {
+    // Without its index the page does not go on.
+    if name == "index" { return }
+    // A picture comes again, and adding a ROM again stores it again.
+    if name.starts_with("pic/") || name.starts_with("rom/") {
+        app.answer(name, [])
+        return
+    }
+    let message = if name.starts_with("cheat/") { "The cheats could not be read. Try again" } else { "The saved game could not be read. Try again" }
+    match app.waiting {
+        .Nothing => return
+        .Left(_) => app.answer(name, [])
+        .Game(id) => {
+            if name.ends_with(key("", id)) {
+                app.give_up(message)
+                // The other values are still on their way.
+                app.answer(name, [])
+            }
+        }
+        .Cheats(id) | .Export(id) | .Import(id) => {
+            if name.ends_with(key("", id)) {
+                app.waiting = .Nothing
+                app.save = []
+                app.report(message, true)
+            }
+        }
+    }
+}
+
 fn App.delete(mut app: App, id: u64) {
     for kind in ["rom", "sav", "now", "slot", "pic", "cheat"] { app.ask(.Delete, key(kind, id)) }
     app.forget(id)
@@ -424,5 +454,5 @@ priv fn App.not_stored(mut app: App, name: str) {
         if name == key("cheat", app.id) { app.cheats_failed = true }
     }
     // The index fails together with the game.
-    if app.note != NO_ROOM { app.report("Not saved: no room on this device", true) }
+    if app.note != NO_ROOM { app.report("Not saved: the device may be full", true) }
 }

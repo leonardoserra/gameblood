@@ -488,6 +488,111 @@ test "a save that does not fit its game replaces nothing and asks nothing" {
     assert p.app.note == GONE && stored_count(p) == count && p.app.waiting == .Nothing
 }
 
+priv fn values_of(p: FakePage) -> [Vec<u8>; 4] { [stored_value(p, "sav"), stored_value(p, "now"), stored_value(p, "slot"), stored_value(p, "cheat")] }
+
+test "a game whose saves cannot be read does not open, replaces nothing, and opens when they can be read again" {
+    for kind in ["sav", "now", "slot", "cheat"] {
+        for late in [false, true] {
+            let p = phone_with(counting_rom(1, false))
+            hold_a(mut p, 6)
+            pick(mut p, "Save")
+            p.app.store(key("cheat", p.app.id), write_cheat_list(p.app.cheats))
+            let count = counted(p)
+            pick(mut p, "Library")
+            p.run(20)
+            let before = values_of(p)
+            p.late = late
+            p.broken = [key(kind, p.app.index.games[0].id)]
+            p.tap(p.app.card(0))
+            while p.pending.len() != 0 {
+                p.deliver()
+                p.step(16.0)
+            }
+            p.late = false
+            p.run(20)
+            assert p.app.view == .Library && p.app.waiting == .Nothing && p.app.arrived.missing == 0
+            assert p.app.note == (if kind == "cheat" { "The cheats could not be read. Try again" } else { "The saved game could not be read. Try again" })
+            assert values_of(p) == before
+            p.broken.clear()
+            p.tap(p.app.card(0))
+            p.run(20)
+            assert p.app.view == .Game && counted(p) == count
+        }
+    }
+}
+
+test "a game that is left before its saves turn out to be unreadable says nothing" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(200)
+    p.late = true
+    p.broken = [key("sav", p.app.id)]
+    p.tap(p.app.card(0))
+    p.type_key("Escape")
+    while p.pending.len() != 0 { p.deliver() }
+    assert p.app.waiting == .Nothing && p.app.note == ""
+}
+
+test "a game whose file cannot be read asks for it, and its saves stay" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pick(mut p, "Library")
+    p.run(20)
+    p.broken = [key("rom", p.app.id)]
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Library && p.app.note == GONE && stored_count(p) == count
+    p.broken.clear()
+    p.give("Alpha (USA).gb", counting_rom(1, false))
+    p.step(1.0)
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && counted(p) == count
+}
+
+test "no import and no export goes on when the stored value cannot be read" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 6)
+    p.app.store(key("cheat", p.app.id), write_cheat_list(p.app.cheats))
+    pick(mut p, "Library")
+    p.run(20)
+    let before = values_of(p)
+    let id = p.app.id
+    p.broken = [key("sav", id), key("cheat", id)]
+    p.give("Alpha (USA).sav", Vec.filled<u8>(8192, 9))
+    p.step(1.0)
+    assert p.app.view == .Library && p.app.note == "The saved game could not be read. Try again"
+    p.app.say("")
+    p.give("Alpha (USA).cht", std.bytes.of_str("Moon\n019900C1"))
+    p.step(1.0)
+    assert p.app.note == "The cheats could not be read. Try again"
+    p.type_key("Delete")
+    pick(mut p, "Export save")
+    p.step(1.0)
+    assert p.app.note == "The saved game could not be read. Try again" && p.downloads.len() == 0
+    assert values_of(p) == before && p.app.waiting == .Nothing && p.app.save.len() == 0
+    // The next file is judged as always.
+    p.broken.clear()
+    p.give("Alpha (USA).sav", Vec.filled<u8>(8192, 9))
+    p.step(1.0)
+    assert p.app.view == .Sheet && p.app.sheet.replace
+}
+
+test "a picture that cannot be read counts as none, and without its index the library waits" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    p.broken = [key("pic", p.app.id)]
+    p.reload()
+    p.run(5)
+    assert p.app.covers.len() == 1 && p.app.covers[0].pixels.len() == 0 && !p.app.covers[0].asked
+    p.broken = ["index"]
+    p.reload()
+    p.run(5)
+    assert !p.app.ready && p.app.commands.len() == 0
+}
+
 test "a game that found no room leaves the library again" {
     let p = phone_with(counting_rom(1, false))
     pick(mut p, "Library")
@@ -515,7 +620,7 @@ test "battery memory that could not be stored is stored at the next occasion" {
     let count = counted(p)
     p.full = true
     p.run(70)
-    assert p.app.note == "Not saved: no room on this device" && stored_count(p) != count
+    assert p.app.note == "Not saved: the device may be full" && stored_count(p) != count
     p.full = false
     p.type_key("Escape")
     assert stored_count(p) == count
@@ -547,7 +652,7 @@ test "a state that could not be stored is stored at the next occasion" {
     p.full = true
     pick(mut p, "Save")
     p.step(1.0)
-    assert p.app.note == "Not saved: no room on this device" && !p.stored.contains(key("slot", p.app.id))
+    assert p.app.note == "Not saved: the device may be full" && !p.stored.contains(key("slot", p.app.id))
     p.full = false
     p.type_key("Escape")
     assert p.stored.contains(key("slot", p.app.id))
@@ -561,7 +666,7 @@ test "an index that could not be stored is told, changes nothing here and distur
     p.app.receive(0, "Beta.gb", rom.len().to_u32())
     p.app.chunk(rom[..1000])
     p.app.receive(3, "index", 0)
-    assert p.app.note == "Not saved: no room on this device" && p.app.index.games.len() == 1 && p.app.view == .Library
+    assert p.app.note == "Not saved: the device may be full" && p.app.index.games.len() == 1 && p.app.view == .Library
     p.app.chunk(rom[1000..])
     p.app.received()
     assert p.app.index.games.len() == 2

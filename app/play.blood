@@ -81,7 +81,7 @@ fn App.start_game(mut app: App, id: u64) {
 }
 
 /// Back to the library: there is no game to leave.
-priv fn App.give_up(mut app: App, message: str) {
+fn App.give_up(mut app: App, message: str) {
     app.leave(false)
     app.say(message)
 }

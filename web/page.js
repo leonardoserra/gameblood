@@ -4,8 +4,8 @@
 const $ = id => document.getElementById(id)
 const on = (target, types, run, options) => { for (const type of types.split(' ')) target.addEventListener(type, run, options) }
 const quiet = promise => promise?.catch(() => {})
-const PIECE = 0x40000, LINE = 1024, SOUND = 32768, LCD = 240 * 160 * 4
-let app, memory, stopped = false, handle = 0n, line, piece, sound, lcdPixels, uiPixels, uiSize = 0
+const PIECE = 0x40000, LINE = 1024, SOUND = 32768, LCD = 240 * 160 * 4, PART = 0x100000
+let app, memory, stopped = false, handle = 0n, line, piece, sound, lcdPixels, uiPixels
 
 // The memory gets a new buffer whenever it grows.
 let whole = new Uint8Array(0)
@@ -28,6 +28,7 @@ let frame = 0, timer = 0, picking = 0
 const wake = () => { frame ||= requestAnimationFrame(tick) }
 const tick = now => {
   clearTimeout(timer)
+  cancelAnimationFrame(frame)
   frame = 0
   // Between the files of one pick the app must not act.
   if (picking) return
@@ -46,20 +47,19 @@ const act = () => { obey(); wake() }
 
 // Picture
 const ui = $('ui').getContext('2d', { alpha: false }), lcd = $('lcd').getContext('2d', { alpha: false })
-let uiImage, lcdImage, place, ratio, scale
-const imageAt = (old, at, width, height) => old?.data.buffer === memory.buffer && old.data.byteOffset === at && old.width === width && old.height === height
-  ? old : new ImageData(new Uint8ClampedArray(memory.buffer, at, width * height * 4), width, height)
+let place, ratio, scale
+const imageAt = (at, width, height) => new ImageData(new Uint8ClampedArray(memory.buffer, at, width * height * 4), width, height)
 const sides = packed => [0n, 16n, 32n, 48n].map(shift => Number(packed >> shift & 0xffffn))
 const paint = () => {
-  for (let part; (part = app.emu_draw(handle, uiPixels, uiSize));) {
-    uiImage = imageAt(uiImage, uiPixels, ui.canvas.width, ui.canvas.height)
-    ui.putImageData(uiImage, 0, 0, ...sides(part))
+  for (let part; (part = app.emu_draw(handle, uiPixels, PART));) {
+    const [left, top, width, height] = sides(part)
+    ui.putImageData(imageAt(uiPixels, width, height), left, top)
   }
   const size = app.emu_lcd(handle, lcdPixels, LCD), rect = app.emu_lcd_rect(handle)
   if (size) {
-    lcdImage = imageAt(lcdImage, lcdPixels, size >>> 16, size & 0xffff)
-    if (lcd.canvas.width !== lcdImage.width) [lcd.canvas.width, lcd.canvas.height] = [lcdImage.width, lcdImage.height]
-    lcd.putImageData(lcdImage, 0, 0)
+    const image = imageAt(lcdPixels, size >>> 16, size & 0xffff)
+    if (lcd.canvas.width !== image.width) [lcd.canvas.width, lcd.canvas.height] = [image.width, image.height]
+    lcd.putImageData(image, 0, 0)
   }
   if (rect === place) return
   place = rect
@@ -73,11 +73,6 @@ const resize = () => {
   ratio = devicePixelRatio
   scale = Math.min(ratio, 2)
   const across = Math.round(width * scale), down = Math.round(height * scale)
-  if (across * down * 4 > uiSize) {
-    if (uiSize) app.blood_free(uiPixels, uiSize)
-    uiSize = across * down * 4
-    uiPixels = app.blood_alloc(uiSize, 16) >>> 0
-  }
   Object.assign(ui.canvas, { width: across, height: down })
   Object.assign(ui.canvas.style, { width: across / scale + 'px', height: down / scale + 'px' })
   const insets = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'].map(side => parseFloat(style[side]))
@@ -91,13 +86,13 @@ const resize = () => {
 const watchRatio = () => on(matchMedia(`(resolution: ${devicePixelRatio}dppx)`), 'change', () => { resize(); watchRatio() }, { once: true })
 
 // Input
-let shown = true, pads = 0, typing = false
+let shown = true, pads = 0, typing = false, atField = false
 const show = visible => {
   if (visible === shown) return
   shown = visible
   app.emu_visible(handle, visible ? 1 : 0, Date.now())
-  // A hidden page may be closed at any moment.
-  visible ? wake() : obey()
+  // A hidden page may be closed at any moment, and one without the focus shows its buttons released.
+  act()
 }
 const point = event => {
   let phase = { pointerdown: 0, pointermove: 1, pointerup: 2, pointercancel: 3 }[event.type]
@@ -116,9 +111,11 @@ const point = event => {
 }
 const press = event => {
   const down = event.type === 'keydown'
+  // A key that closes the text field may be held longer.
+  if (down && !event.repeat) atField = typing
   if (typing) return down && event.code === 'Escape' ? typed('') : undefined
   // Those belong to the browser.
-  if (down && (event.ctrlKey || event.metaKey || event.altKey)) return
+  if (down && (event.repeat && atField || event.ctrlKey || event.metaKey || event.altKey)) return
   if (down) { show(true); allowSound() }
   if (app.emu_key(handle, ...name(event.code), down ? 1 : 0)) event.preventDefault()
   act()
@@ -149,7 +146,8 @@ const listen = () => {
   // No magnifying glass on iPhones, and no click after a tap.
   on(ui.canvas, 'touchstart', event => event.preventDefault(), { passive: false })
   on(window, 'contextmenu', event => { if (!typing) event.preventDefault() })
-  on(window, 'wheel', event => { app.emu_wheel(handle, event.deltaY * [1, 20, innerHeight][event.deltaMode]); act() }, { passive: true })
+  // With Ctrl it zooms the page.
+  on(window, 'wheel', event => { if (typing || event.ctrlKey) return; app.emu_wheel(handle, event.deltaY * [1, 20, innerHeight][event.deltaMode]); act() }, { passive: true })
   on(window, 'keydown keyup', press)
   on(window, 'gamepadconnected gamepaddisconnected', () => {
     // Once more after the last one has gone: nothing is held any longer.
@@ -158,7 +156,9 @@ const listen = () => {
     wake()
   })
   on(document, 'visibilitychange', () => show(!document.hidden))
-  on(window, 'focus pageshow', () => show(true))
+  on(window, 'focus', () => show(true))
+  // A page that comes back whole may have lost the games meanwhile, and it stored all when it left.
+  on(window, 'pageshow', event => { if (event.persisted) { handle = 0n; location.reload() } })
   on(window, 'blur pagehide', () => show(false))
   on(window, 'dragover drop', event => { event.preventDefault(); if (event.type === 'drop') pick(event.dataTransfer.files) })
   on($('files'), 'change', () => pick($('files').files))
@@ -257,8 +257,10 @@ const play = start => {
 }
 
 // Commands
+/// Null when there is no memory for it.
 const valueOf = size => {
-  const data = new Uint8Array(size)
+  let data
+  try { data = new Uint8Array(size) } catch { return null }
   for (let at = 0, count; at < size; at += count) {
     count = app.emu_data(handle, at, piece, PIECE)
     data.set(bytes().subarray(piece, piece + count), at)
@@ -270,12 +272,13 @@ const obey = () => {
   for (let length; (length = app.emu_command(handle, line, LINE));) {
     const op = bytes()[line], number = new DataView(memory.buffer).getUint32(line + 1, true)
     const what = decoder.decode(bytes().subarray(line + 5, line + length))
-    if (op === 1) stores.push([what, valueOf(number)])
+    const data = op === 1 || op === 5 ? valueOf(number) : undefined
+    if (op === 1) stores.push([what, data])
     if (op === 2) loads.push(what)
     if (op === 3) stores.push([what])
     // Emptied, or the same file could not be picked twice.
     if (op === 4) { $('files').value = ''; $('files').click() }
-    if (op === 5) download(new File([valueOf(number)], what, { type: 'application/octet-stream' }))
+    if (op === 5 && data) download(new File([data], what, { type: 'application/octet-stream' }))
     if (op === 6) navigator.vibrate?.(number)
     if (op === 7) play(number === 1)
     if (op === 8) {
@@ -308,8 +311,8 @@ const give = async (kind, what, data) => {
     for (let at = 0; at < size; at += PIECE) {
       let next = data
       try { next = data.size ? new Uint8Array(await data.slice(at, at + PIECE).arrayBuffer()) : data.subarray(at, at + PIECE) } catch {
-        // A stored value that cannot be read counts as missing, a file as empty.
-        return give(kind ? 2 : 0, what)
+        // A file that cannot be read counts as empty.
+        return give(kind ? 4 : 0, what)
       }
       bytes().set(next, piece)
       if (!app.emu_chunk(handle, piece, next.length)) break
@@ -319,6 +322,7 @@ const give = async (kind, what, data) => {
   act()
 }
 const pick = files => {
+  if (typing) typed('')
   show(true)
   picking++
   for (const file of [...files]) feed(() => give(0, file.name, file))
@@ -327,29 +331,52 @@ const pick = files => {
 
 // Storage: one transaction for all that belongs together, in the order of the commands
 const jobs = []
-let base, opening = false, known = false, asked = false, settled
-const open = () => new Promise((done, fail) => {
+let base, fence, opening = false, known = false, asked = false, settled
+/// Safari may leave a question without any answer.
+const soon = ask => new Promise((done, fail) => { ask(done, fail); setTimeout(fail, 5000) })
+const open = () => soon((done, fail) => {
   const request = indexedDB.open('gameblood', 1)
   request.onupgradeneeded = () => request.result.createObjectStore('values')
   // Closed when another page deletes or changes the database. The next transaction opens it again.
   request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); done(request.result) }
   request.onerror = () => fail(request.error)
 })
-const begin = job => { jobs.push(job); if (!opening) run(job) }
-const run = job => {
-  // Another page has the games now, and this one must not write over them.
+/// The app has only texts as keys. The number n is there when the games were taken by force for the n-th time. All that
+/// a page stores begins with the number after the last one that it found. If another page has taken the games since, that
+/// number is there already, and the whole transaction is void: however long this page stood still, nothing old gets in.
+const take = async force => {
+  base = await open()
+  // The next page has already counted.
   if (stopped) return
+  await soon((done, fail) => {
+    const work = base.transaction('values', 'readwrite', { durability: 'strict' }), values = work.objectStore('values')
+    const taken = values.count(IDBKeyRange.upperBound(Infinity))
+    taken.onsuccess = () => { fence = taken.result + 1; if (force) values.add(0, fence++) }
+    work.oncomplete = done
+    work.onabort = () => fail(work.error)
+  })
+}
+const begin = job => {
+  jobs.push(job)
+  if (job.stores?.some(([, data]) => data === null)) lose(job)
+  else if (!opening) run(job)
+}
+const run = job => {
   const mine = then => () => { if (job.work === work) then() }
   let work
   try {
     work = job.work = base.transaction('values', job.stores ? 'readwrite' : 'readonly', { durability: 'strict' })
     const values = work.objectStore('values')
+    if (job.stores) { values.add(0, fence); values.delete(fence) }
     // A small value lies in the database itself, and is read whole or not at all. Only a large one needs a file.
     job.stores?.forEach(([key, data]) => data ? values.put(data.length > 0x100000 ? new Blob([data]) : data, key) : values.delete(key))
     const found = job.loads?.map(key => values.get(key))
+    // One that cannot be read must not take the others with it.
+    found?.forEach(value => { value.onerror = event => event.preventDefault() })
     work.oncomplete = mine(() => {
+      if (found?.some(value => value.error) && !(job.again && known)) return retry(job)
       known = true
-      job.loads?.forEach((key, n) => answer(key, found[n].result))
+      job.loads?.forEach((key, n) => answer(key, found[n]))
       if (job.stores && !asked) quiet(navigator.storage?.persist?.())
       asked ||= !!job.stores
       end(job)
@@ -363,13 +390,14 @@ const run = job => {
     retry(job, error)
   }
 }
-const answer = (key, data) => feed(() => give(data ? 1 : 2, key, data))
+const answer = (key, value) => feed(() => give(!value || value.error ? 4 : value.result ? 1 : 2, key, value?.result))
 const end = job => {
   jobs.splice(jobs.indexOf(job), 1)
   if (!jobs.length) settled?.()
 }
 /// Safari loses its connection now and then. All that is not finished runs again on a new one, in the same order.
 const retry = async (job, error) => {
+  if (error?.name === 'ConstraintError') return replaced()
   if (job.again || error?.name === 'QuotaExceededError') return lose(job)
   job.again = true
   if (opening) return
@@ -390,24 +418,25 @@ const lose = job => {
 }
 
 // Start
-/// Two pages would each store their own list of games, so the older one stores all it has and stops.
+const replaced = () => halt('gameblood is open in another window. Tap to play here.')
+/// Two pages would each store their own list of games, so the older one stores all it has and stops. True when it could not
+/// be asked or did not answer: then the games have to be taken by force.
 const alone = () => new Promise(go => {
-  if (!navigator.locks || !window.BroadcastChannel) return go()
-  const channel = new BroadcastChannel('gameblood')
+  if (!navigator.locks || !window.BroadcastChannel) return go(true)
+  const channel = new BroadcastChannel('gameblood'), patience = new AbortController()
   let free
-  const stop = () => halt('gameblood is open in another window. Tap to play here.')
-  const held = () => free ? undefined : new Promise(done => { free = done; go() })
-  const hold = options => navigator.locks.request('gameblood', options, held).catch(() => free ? stop() : go())
-  hold({})
+  const hold = (options, refused) => navigator.locks.request('gameblood', options, () => new Promise(done => { free = done; go(options.steal) }))
+    .catch(() => free ? replaced() : refused())
+  hold({ signal: patience.signal }, () => hold({ steal: true }, () => go(true)))
   channel.postMessage('leave')
   channel.onmessage = () => {
     if (!free) return
     show(false)
-    settled = () => { stop(); free() }
+    settled = () => { replaced(); free() }
     if (!jobs.length) settled()
   }
-  // The older one may be frozen. Then it was hidden before, and has stored everything.
-  setTimeout(() => { if (!free) hold({ steal: true }) }, 500)
+  // The older one may be frozen or busy. Once the lock is here this does nothing, so the page never takes it from itself.
+  setTimeout(() => patience.abort(), 500)
 })
 const start = async () => {
   try {
@@ -417,16 +446,17 @@ const start = async () => {
     $('wasm').remove()
   } catch { return say(TOO_OLD) }
   memory = app.memory
-  await alone()
-  // Some private windows have no storage, and without it a game could not even be added.
-  const refused = () => halt('This browser does not let gameblood store games here. Tap to try again.')
-  const patience = setTimeout(refused, 10000)
-  base = await open().catch(open).catch(refused)
-  clearTimeout(patience)
+  const force = await alone()
+  // On a full device there is no room for a number either, but the games can be played.
+  await take(force).catch(error => take(force && error?.name !== 'QuotaExceededError'))
+    // Some private windows have no storage, and without it a game could not even be added.
+    .catch(() => halt('This browser does not let gameblood store games here. Tap to try again.'))
   if (stopped) return
-  ;[line, piece, sound, lcdPixels] = [LINE, PIECE, SOUND, LCD].map(size => app.blood_alloc(size, 16) >>> 0)
+  ;[line, piece, sound, lcdPixels, uiPixels] = [LINE, PIECE, SOUND, LCD, PART].map(size => app.blood_alloc(size, 16) >>> 0)
   handle = app.emu_new(Date.now(), -new Date().getTimezoneOffset())
-  new ResizeObserver(resize).observe($('safe'))
+  const sizes = new ResizeObserver(resize)
+  sizes.observe($('safe'))
+  sizes.observe($('inset'))
   watchRatio()
   // Taps and files have to wait for the library.
   settled = () => { settled = undefined; feed(listen) }

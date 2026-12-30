@@ -11,9 +11,10 @@ struct Unpackable {
 
 /// Puts the script and the module into the page, which then needs no other file.
 fn packed_page(page: str, script: str, module: [u8]) -> str fails { Unpackable } {
-    // Each of them changes where the script ends in the page.
+    // Each of them changes where the script ends in the page, in capitals too.
+    let small = std.text.ascii_lower_str(script)
     for bad in ["</script", "<script", "<!--"] {
-        if script.contains(bad) { fail Unpackable { reason: "page.js must not contain $bad" } }
+        if small.contains(bad) { fail Unpackable { reason: "page.js must not contain $bad" } }
     }
     let with_script = replaced(page, "<script src=\"page.js\">", "<script>\n$script")?
     let place = "<script id=\"wasm\" type=\"text/plain\">"

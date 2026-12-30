@@ -18,10 +18,10 @@ pub struct Area {
     pub bottom: i32
 }
 
-/// The pixel buffer of the page and the part of it that is drawn now.
+/// The pixel buffer of the page, which holds one part of the screen: the one that is drawn now.
 @derive(Copy)
 struct Canvas {
-    width: i32
+    part: Area
     clip: Area
     /// Pixels per css px.
     scale: f32
@@ -93,15 +93,17 @@ priv fn Canvas.lit(canvas: Canvas, colour: u32) -> u32 {
 }
 
 /// Offset of a pixel in the buffer.
-priv fn Canvas.offset(canvas: Canvas, x: i32, y: i32) -> u64 { (y * canvas.width + x).to_u64() * 4 }
+priv fn Canvas.offset(canvas: Canvas, x: i32, y: i32) -> u64 {
+    ((y - canvas.part.top) * (canvas.part.right - canvas.part.left) + x - canvas.part.left).to_u64() * 4
+}
 
 /// `colour` is final here: no light is applied.
 priv fn Canvas.span(canvas: Canvas, mut pixels: [u8], from: i32, to: i32, y: i32, colour: u32) {
     let left = std.num.max(from, canvas.clip.left)
     let right = std.num.min(to, canvas.clip.right)
     if left >= right { return }
-    let row = canvas.offset(0, y)
-    for x in left..right { std.bytes.store_u32_le_slice(mut pixels, row + x.to_u64() * 4, colour) }
+    let at = canvas.offset(left, y)
+    for i in 0..(right - left).to_u64() { std.bytes.store_u32_le_slice(mut pixels, at + i * 4, colour) }
 }
 
 fn Canvas.fill(canvas: Canvas, mut pixels: [u8], area: Area, colour: u32) {
@@ -289,7 +291,7 @@ fn Canvas.picture(canvas: Canvas, mut pixels: [u8], area: Area, picture: [u16], 
         let rows = share(from_y + (y - area.top).to_u64() * step_y, step_y, size.height)
         let at = canvas.offset(seen.left, y)
         if y != seen.top && rows.first == rows.last && rows == before {
-            pixels.copy_within(at, at - canvas.width.to_u64() * 4, bytes)
+            pixels.copy_within(at, canvas.offset(seen.left, y - 1), bytes)
             continue
         }
         before = rows

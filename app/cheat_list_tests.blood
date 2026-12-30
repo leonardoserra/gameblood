@@ -471,7 +471,7 @@ test "thousands of cheats cost no more than what is in sight" {
         p.app.selected = middle
         let line = [0u8; 256]
         while p.app.command(mut line) != 0 {}
-        while p.app.draw(mut p.pixels) != 0 {}
+        while p.draw() != 0 {}
         // Each row that is looked at has to be made.
         let before = std.perf.heap_allocs()
         for _ in 0..10 {
@@ -481,7 +481,7 @@ test "thousands of cheats cost no more than what is in sight" {
             p.finger(1, 0, row.x + 9.0, row.y + 9.0)
             p.finger(1, 3, row.x + 9.0, row.y + 9.0)
             p.app.key("ArrowDown", true)
-            while p.app.draw(mut p.pixels) != 0 {}
+            while p.draw() != 0 {}
         }
         spent[round] = std.perf.heap_allocs() - before
     }
@@ -1364,5 +1364,5 @@ test "a list that found no room is told of, although the next one did" {
     p.step(16.0)
     p.full = false
     deliver_all(mut p)
-    assert kept_of(p, 1) == 0 && kept_of(p, 2) == 3 && p.app.note == "Not saved: no room on this device"
+    assert kept_of(p, 1) == 0 && kept_of(p, 2) == 3 && p.app.note == "Not saved: the device may be full"
 }
