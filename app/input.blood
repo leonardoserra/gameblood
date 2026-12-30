@@ -1,0 +1,335 @@
+namespace app
+
+const A: u32 = 1
+const B: u32 = 2
+const SELECT: u32 = 4
+const START: u32 = 8
+const RIGHT: u32 = 16
+const LEFT: u32 = 32
+const UP: u32 = 64
+const DOWN: u32 = 128
+const R: u32 = 256
+const L: u32 = 512
+
+/// A finger, or the mouse while it is pressed.
+@derive(Copy)
+struct Pointer {
+    id: u32
+    /// It began on the cross and steers it until it lifts, wherever it goes.
+    steers: bool
+    touch: bool
+    keys: u32
+}
+
+/// Everything that is held down, by source.
+struct Keys {
+    pointers: Vec<Pointer>
+    board: u32
+    pad: u32
+    space: bool
+    escape: bool
+    trigger: bool
+    /// Buttons of the gamepad at the last look.
+    pad_buttons: u32
+    pad_in_use: bool
+    /// Held since before the game was in front: they count after they were released.
+    muted: u32
+    /// Pressed since the last frame, perhaps already released.
+    fresh: u32
+    /// Held and not muted, as they are drawn.
+    shown: u32
+    chord_since: f64
+}
+
+/// What the person wants in the library, the menu or a question.
+@derive(Copy, Eq)
+enum Move {
+    Up
+    Down
+    Left
+    Right
+    Enter
+    Back
+    More
+}
+
+/// Start and Select together open the menu after this time.
+priv const CHORD: f64 = 600.0
+/// The touch zone, as a multiple of what is drawn.
+priv const ZONE: f32 = 1.35
+/// So near both A and B a thumb presses both. Their zones alone just touch each other.
+priv const ZONE_BOTH: f32 = 1.6
+
+fn Keys.none() -> Keys {
+    Keys {
+        pointers: Vec.with_capacity<Pointer>(16), board: 0, pad: 0, space: false, escape: false, trigger: false
+        pad_buttons: 0, pad_in_use: false, muted: 0, fresh: 0, shown: 0, chord_since: NEXT_TICK
+    }
+}
+
+fn Keys.held(k: Keys) -> u32 {
+    let held = k.board | k.pad
+    for p in k.pointers { held |= p.keys }
+    held
+}
+
+fn Keys.fast(k: Keys) -> bool { k.space || k.trigger }
+
+/// The keys for the next frame. A tap shorter than a frame counts for one.
+fn Keys.take(mut k: Keys) -> u32 {
+    let keys = (k.held() & ~k.muted) | k.fresh
+    k.fresh = 0
+    keys
+}
+
+/// Lets go of everything: the news that a key was released may never come.
+fn Keys.release(mut k: Keys) {
+    k.board = 0
+    k.space = false
+    k.escape = false
+    k.leave_game()
+}
+
+/// The fingers are no longer where the buttons are.
+fn Keys.lift(mut k: Keys) {
+    k.pointers.clear()
+    k.fresh = 0
+    k.shown = k.held() & ~k.muted
+}
+
+/// Outside the game only the keyboard is followed further, so that it can be told whether a key is held or new.
+fn Keys.leave_game(mut k: Keys) {
+    k.pointers.clear()
+    k.pad = 0
+    k.trigger = false
+    k.fresh = 0
+    k.shown = 0
+}
+
+/// What is held now was meant for something else.
+fn Keys.mute(mut k: Keys) {
+    k.muted = k.held() | pad_keys(k.pad_buttons)
+    k.fresh = 0
+    k.shown = 0
+    k.chord_since = NEXT_TICK
+}
+
+fn Keys.menu_chord(mut k: Keys, now: f64) -> bool {
+    if k.held() & ~k.muted != START | SELECT {
+        k.chord_since = NEXT_TICK
+        return false
+    }
+    if k.chord_since < 0.0 { k.chord_since = now }
+    now - k.chord_since >= CHORD
+}
+
+/// Call after any change to what is held.
+priv fn App.keys_changed(mut app: App) {
+    app.keys.muted &= app.keys.held()
+    let now = app.keys.held() & ~app.keys.muted
+    let changed = now ^ app.keys.shown
+    app.keys.fresh |= now & changed
+    app.keys.shown = now
+    if app.view != .Game || app.keys.pad_in_use { return }
+    let at = app.layout()
+    if changed & (LEFT | RIGHT | UP | DOWN) != 0 { app.mark(at.cross) }
+    if changed & A != 0 { app.mark(at.a) }
+    if changed & B != 0 { app.mark(at.b) }
+    if changed & L != 0 { app.mark(at.l) }
+    if changed & R != 0 { app.mark(at.r) }
+    if changed & SELECT != 0 { app.mark(at.select) }
+    if changed & START != 0 { app.mark(at.start) }
+}
+
+/// Distance from the middle, 1 = the edge of the box.
+priv fn reach(rect: Rect, x: f32, y: f32) -> f32 {
+    if rect.w == 0.0 { return std.f32.INFINITY }
+    std.f32.max((x - rect.x - rect.w / 2.0).abs() / (rect.w / 2.0), (y - rect.y - rect.h / 2.0).abs() / (rect.h / 2.0))
+}
+
+priv fn round_reach(rect: Rect, x: f32, y: f32) -> f32 {
+    if rect.w == 0.0 { return std.f32.INFINITY }
+    std.f32.hypot(x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0) / (rect.w / 2.0)
+}
+
+/// The buttons under a thumb, without the cross, and how near the nearest is.
+priv fn buttons_at(at: Layout, x: f32, y: f32) -> (u32, f32) {
+    let a = round_reach(at.a, x, y)
+    let b = round_reach(at.b, x, y)
+    let near = std.f32.min(a, b)
+    let keys: u32 = 0
+    if std.f32.max(a, b) <= ZONE_BOTH {
+        keys = A | B
+    } else if near <= ZONE {
+        keys = if a < b { A } else { B }
+    }
+    let others = [(at.select, SELECT), (at.start, START), (at.l, L), (at.r, R)]
+    for i in 0..4u64 {
+        let (rect, key) = others[i]
+        let far = reach(rect, x, y)
+        if far <= ZONE && far < near {
+            near = far
+            keys = key
+        }
+    }
+    (keys, near)
+}
+
+/// Eight directions by angle: straight ones 50 degrees wide, diagonals 40.
+priv fn cross_keys(cross: Rect, x: f32, y: f32) -> u32 {
+    let dx = x - cross.x - cross.w / 2.0
+    let dy = y - cross.y - cross.h / 2.0
+    if std.f32.hypot(dx, dy) < 0.18 * cross.w / 2.0 { return 0 }
+    // The tangent of 25 degrees.
+    let edge = std.f32.max(dx.abs(), dy.abs()) * 0.4663
+    let across = if dx.abs() < edge { 0 } else if dx < 0.0 { LEFT } else { RIGHT }
+    let along = if dy.abs() < edge { 0 } else if dy < 0.0 { UP } else { DOWN }
+    across | along
+}
+
+/// `phase`: 0 down, 1 move, 2 up, 3 cancelled, 4 right click. `across` and `down` in pixels of the buffer.
+pub fn App.pointer(mut app: App, id: u32, phase: u32, touch: bool, across: f32, down: f32) {
+    if across.is_nan() || down.is_nan() || !app.visible { return }
+    let x = across / app.screen.scale
+    let y = down / app.screen.scale
+    if app.view == .Game {
+        app.thumb(id, phase, touch, x, y)
+    } else {
+        app.touch_list(id, phase, x, y)
+    }
+    app.settle()
+}
+
+priv fn App.thumb(mut app: App, id: u32, phase: u32, touch: bool, x: f32, y: f32) {
+    let place = app.keys.pointers.find_index { p => p.id == id }
+    let before = if place is .Some(i) { app.keys.pointers[i].keys } else { 0 }
+    if phase == 0 {
+        if place is .Some(i) { app.keys.pointers.swap_remove(i) catch { NotFound {} => return } }
+        if app.keys.pad_in_use {
+            // This touch only brings the controls back.
+            app.keys.pad_in_use = false
+            app.mark_all()
+            return
+        }
+        let at = app.layout()
+        let (keys, near) = buttons_at(at, x, y)
+        let menu = reach(at.menu, x, y)
+        let cross = reach(at.cross, x, y)
+        if menu <= ZONE && menu < near && menu < cross {
+            app.open_menu()
+            return
+        }
+        let steers = cross <= ZONE && cross < near
+        if app.keys.pointers.len() < 16 {
+            app.keys.pointers.push(Pointer { id, steers, touch, keys: if steers { cross_keys(at.cross, x, y) } else { keys } })
+        }
+    } else if place is .Some(i) {
+        if phase == 1 {
+            let at = app.layout()
+            app.keys.pointers[i].keys = if app.keys.pointers[i].steers { cross_keys(at.cross, x, y) } else { buttons_at(at, x, y).0 }
+        } else {
+            app.keys.pointers.swap_remove(i) catch { NotFound {} => return }
+        }
+    }
+    if touch && phase < 2 {
+        let now = app.keys.pointers.find_index { p => p.id == id }
+        if now is .Some(i) && app.keys.pointers[i].keys & ~before != 0 { app.tell(.Vibrate, 10) }
+    }
+    app.keys_changed()
+}
+
+/// `code` is `KeyboardEvent.code`, the place of the key and not its letter. Returns whether it means something here.
+pub fn App.key(mut app: App, code: str, down: bool) -> bool {
+    let key: u32 = match code {
+        "ArrowUp" => UP
+        "ArrowDown" => DOWN
+        "ArrowLeft" => LEFT
+        "ArrowRight" => RIGHT
+        "KeyC" => A
+        "KeyX" => B
+        "KeyS" => L
+        "KeyD" => R
+        "Enter" | "NumpadEnter" => START
+        "Backspace" => SELECT
+        _ => 0
+    }
+    // The keyboard repeats a key that is held. Only arrows may do that: a second Enter could delete.
+    let again = if code == "Escape" { app.keys.escape } else { app.keys.board & key != 0 }
+    if code == "Escape" { app.keys.escape = down }
+    let used = true
+    if !down {
+        app.keys.board &= ~key
+        if code == "Space" { app.keys.space = false }
+        used = key != 0
+    } else if app.view == .Game {
+        if code == "Escape" {
+            if !again { app.open_menu() }
+        } else if code == "Space" {
+            app.keys.space = true
+        } else {
+            app.keys.board |= key
+            used = key != 0
+        }
+    } else {
+        // A key that is held since here must not count in the game.
+        app.keys.board |= key
+        let wish: Option<Move> = match code {
+            "ArrowUp" => .Some(.Up)
+            "ArrowDown" => .Some(.Down)
+            "ArrowLeft" => .Some(.Left)
+            "ArrowRight" => .Some(.Right)
+            "Enter" | "NumpadEnter" | "KeyC" => .Some(.Enter)
+            "Escape" => .Some(.Back)
+            "Delete" => .Some(.More)
+            _ => .None
+        }
+        used = wish.is_some()
+        if wish is .Some(to) && !(again && (to == .Enter || to == .Back)) { app.go(to) }
+    }
+    app.keys_changed()
+    app.settle()
+    used
+}
+
+priv fn pad_keys(buttons: u32) -> u32 {
+    let keys: u32 = 0
+    // By number of the button, as W3C orders them.
+    let table = [(0u32, A), (1, B), (2, B), (4, L), (5, R), (8, SELECT), (9, START), (12, UP), (13, DOWN), (14, LEFT), (15, RIGHT)]
+    for i in 0..11u64 { if buttons >> table[i].0 & 1 != 0 { keys |= table[i].1 } }
+    keys
+}
+
+/// Bit n of `held` is button n of the W3C standard gamepad, `x` and `y` its left stick.
+pub fn App.gamepad(mut app: App, held: u32, x: f32, y: f32) {
+    if !app.visible { return }
+    // The stick counts as the cross.
+    let buttons = held
+    if x < -0.5 { buttons |= 1 << 14 }
+    if x > 0.5 { buttons |= 1 << 15 }
+    if y < -0.5 { buttons |= 1 << 12 }
+    if y > 0.5 { buttons |= 1 << 13 }
+    let pressed = buttons & ~app.keys.pad_buttons
+    if buttons == app.keys.pad_buttons { return }
+    app.keys.pad_buttons = buttons
+    if pressed != 0 && !app.keys.pad_in_use {
+        app.keys.pad_in_use = true
+        app.keys.pointers.clear()
+        if app.view == .Game || app.view == .Menu { app.mark_all() }
+    }
+    if app.view == .Game {
+        if pressed >> 16 & 1 != 0 { app.open_menu() }
+    } else {
+        let wishes: [(u32, Move); 9] = [(12, .Up), (13, .Down), (14, .Left), (15, .Right), (0, .Enter), (9, .Enter), (1, .Back), (16, .Back), (8, .More)]
+        for i in 0..9u64 {
+            if pressed >> wishes[i].0 & 1 != 0 {
+                app.go(wishes[i].1)
+                break
+            }
+        }
+    }
+    let here = app.view == .Game
+    app.keys.pad = if here { pad_keys(buttons) } else { 0 }
+    app.keys.trigger = here && buttons >> 7 & 1 != 0
+    app.keys_changed()
+    app.settle()
+}

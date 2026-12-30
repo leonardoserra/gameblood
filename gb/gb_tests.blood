@@ -709,3 +709,16 @@ test "a write in mid-line changes the window at the edge of one of its tiles" {
         }
     }
 }
+
+test "every call runs a whole frame when the CPU sleeps until VBlank" {
+    // IE = VBlank, EI, HALT, JR to the HALT
+    for model in [Model.Pocket, .Color] {
+        let machine = Gb.new(test_rom(0, 0, [0x3e, 0x01, 0xe0, 0xff, 0xfb, 0x76, 0x00, 0x18, 0xfc]), model)?
+        machine.run_frame(true)
+        for _ in 0..10u64 {
+            let start = machine.now
+            machine.run_frame(true)
+            assert machine.now - start > FRAME - 100 && machine.now - start < FRAME + 100
+        }
+    }
+}

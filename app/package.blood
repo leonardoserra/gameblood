@@ -1,0 +1,10 @@
+Package {
+    name: "app"
+    caps: []
+    deps: [
+        Dep { name: "chip", source: .Path { path: "../chip" }, caps: [] }
+        Dep { name: "gb", source: .Path { path: "../gb" }, caps: [] }
+        Dep { name: "gba", source: .Path { path: "../gba" }, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["emu_*"] }
+}

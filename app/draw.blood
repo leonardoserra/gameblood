@@ -1,0 +1,304 @@
+namespace app
+
+/// In css px, like all numbers of the layout.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// In pixels of a buffer. `right` and `bottom` are the first ones outside.
+@derive(Copy, Eq)
+pub struct Area {
+    pub left: i32
+    pub top: i32
+    pub right: i32
+    pub bottom: i32
+}
+
+/// The pixel buffer of the page and the part of it that is drawn now.
+@derive(Copy)
+struct Canvas {
+    width: i32
+    clip: Area
+    /// Pixels per css px.
+    scale: f32
+    /// Brightness of all that is drawn, 256 = full. As everything lies on black, this fades it too.
+    light: u32
+}
+
+const BLACK: u32 = 0xff00_0000
+const FILL: u32 = colour(0x1b1d22)
+const CARD: u32 = colour(0x15171b)
+const TEXT: u32 = colour(0xf2f2f0)
+const DIM: u32 = colour(0x8a8d93)
+const HINT: u32 = colour(0x6a6d73)
+
+/// From red, green, blue as written on paper to the order in memory.
+priv fn colour(rgb: u32) -> u32 { BLACK | (rgb & 0xff) << 16 | (rgb & 0xff00) | rgb >> 16 }
+
+fn accent(system: System) -> u32 {
+    match system {
+        .Pocket => ACCENTS[0]
+        .Color => ACCENTS[1]
+        .Advance => ACCENTS[2]
+    }
+}
+
+priv const ACCENTS: [u32; 3] = [colour(0xc9cdbf), colour(0x2dd4bf), colour(0x8b7bff)]
+
+fn Rect.contains(r: Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+/// Larger by `by` on every side.
+fn Rect.grown(r: Rect, by: f32) -> Rect { Rect { x: r.x - by, y: r.y - by, w: r.w + 2.0 * by, h: r.h + 2.0 * by } }
+
+/// The way from `a` (t = 0) to `b` (t = 1).
+fn between(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect { x: std.f32.lerp(a.x, b.x, t), y: std.f32.lerp(a.y, b.y, t), w: std.f32.lerp(a.w, b.w, t), h: std.f32.lerp(a.h, b.h, t) }
+}
+
+fn Area.is_empty(a: Area) -> bool { a.left >= a.right || a.top >= a.bottom }
+
+fn Area.meet(a: Area, b: Area) -> Area {
+    Area {
+        left: std.num.max(a.left, b.left)
+        top: std.num.max(a.top, b.top)
+        right: std.num.min(a.right, b.right)
+        bottom: std.num.min(a.bottom, b.bottom)
+    }
+}
+
+fn Area.join(a: Area, b: Area) -> Area {
+    Area {
+        left: std.num.min(a.left, b.left)
+        top: std.num.min(a.top, b.top)
+        right: std.num.max(a.right, b.right)
+        bottom: std.num.max(a.bottom, b.bottom)
+    }
+}
+
+/// Size and position are rounded one after the other, so that equal sizes stay equal.
+fn area_of(rect: Rect, scale: f32) -> Area {
+    let left = (rect.x * scale).round().to_i32()
+    let top = (rect.y * scale).round().to_i32()
+    Area { left, top, right: left + (rect.w * scale).round().to_i32(), bottom: top + (rect.h * scale).round().to_i32() }
+}
+
+priv fn Canvas.lit(canvas: Canvas, colour: u32) -> u32 {
+    let red_blue = ((colour & 0xff_00ff) * canvas.light) >> 8
+    let green = ((colour & 0xff00) * canvas.light) >> 8
+    BLACK | (red_blue & 0xff_00ff) | (green & 0xff00)
+}
+
+/// Offset of a pixel in the buffer.
+priv fn Canvas.offset(canvas: Canvas, x: i32, y: i32) -> u64 { (y * canvas.width + x).to_u64() * 4 }
+
+/// `colour` is final here: no light is applied.
+priv fn Canvas.span(canvas: Canvas, mut pixels: [u8], from: i32, to: i32, y: i32, colour: u32) {
+    let left = std.num.max(from, canvas.clip.left)
+    let right = std.num.min(to, canvas.clip.right)
+    if left >= right { return }
+    let row = canvas.offset(0, y)
+    for x in left..right { std.bytes.store_u32_le_slice(mut pixels, row + x.to_u64() * 4, colour) }
+}
+
+fn Canvas.fill(canvas: Canvas, mut pixels: [u8], area: Area, colour: u32) {
+    let lit = canvas.lit(colour)
+    for y in std.num.max(area.top, canvas.clip.top)..std.num.min(area.bottom, canvas.clip.bottom) {
+        canvas.span(mut pixels, area.left, area.right, y, lit)
+    }
+}
+
+/// `cover` of 256 replaces the pixel.
+@overflow(wrap)
+priv fn Canvas.blend(canvas: Canvas, mut pixels: [u8], x: i32, y: i32, colour: u32, cover: u32) {
+    if x < canvas.clip.left || x >= canvas.clip.right || cover == 0 { return }
+    let at = canvas.offset(x, y)
+    let old = std.bytes.load_u32_le(pixels, at)
+    let red_blue = ((old & 0xff_00ff) * (256 - cover) + (colour & 0xff_00ff) * cover) >> 8
+    let green = ((old & 0xff00) * (256 - cover) + (colour & 0xff00) * cover) >> 8
+    std.bytes.store_u32_le_slice(mut pixels, at, BLACK | (red_blue & 0xff_00ff) | (green & 0xff00))
+}
+
+/// How much of pixel `x` in row `y` lies inside a circle of `radius` that touches both axes.
+priv fn corner_cover(radius: f32, x: i32, y: i32) -> u32 {
+    let across = radius - x.to_f32() - 0.5
+    let down = radius - y.to_f32() - 0.5
+    let inside = radius + 0.5 - (across * across + down * down).sqrt()
+    (std.f32.clamp(inside, 0.0, 1.0) * 256.0).to_u32()
+}
+
+/// A rounded rectangle with smooth corners. Circles, pills and the cross are made of it.
+fn Canvas.round(canvas: Canvas, mut pixels: [u8], area: Area, radius: f32, colour: u32) {
+    let lit = canvas.lit(colour)
+    canvas.each_corner(mut pixels, area, radius, lit, true)
+}
+
+/// Paints everything black that a rounded rectangle would leave out.
+fn Canvas.cut_corners(canvas: Canvas, mut pixels: [u8], area: Area, radius: f32) {
+    canvas.each_corner(mut pixels, area, radius, BLACK, false)
+}
+
+priv fn Canvas.each_corner(canvas: Canvas, mut pixels: [u8], area: Area, radius: f32, colour: u32, inside: bool) {
+    let smaller = std.num.min(area.right - area.left, area.bottom - area.top)
+    let r = std.f32.min((radius * canvas.scale).round(), smaller.to_f32() / 2.0)
+    for y in std.num.max(area.top, canvas.clip.top)..std.num.min(area.bottom, canvas.clip.bottom) {
+        let row = std.num.min(y - area.top, area.bottom - 1 - y)
+        let x: i32 = 0
+        while row.to_f32() < r && x.to_f32() < r {
+            let cover = corner_cover(r, x, row)
+            if cover == 256 { break }
+            if !inside { cover = 256 - cover }
+            canvas.blend(mut pixels, area.left + x, y, colour, cover)
+            canvas.blend(mut pixels, area.right - 1 - x, y, colour, cover)
+            x += 1
+        }
+        if inside { canvas.span(mut pixels, area.left + x, area.right - x, y, colour) }
+    }
+}
+
+/// A line of `thick` css px along the inner edge of a rounded rectangle.
+fn Canvas.ring(canvas: Canvas, mut pixels: [u8], area: Area, radius: f32, thick: f32, colour: u32) {
+    let lit = canvas.lit(colour)
+    let r = (radius * canvas.scale).round()
+    let line = (thick * canvas.scale).round()
+    let corner = r.to_i32()
+    for y in std.num.max(area.top, canvas.clip.top)..std.num.min(area.bottom, canvas.clip.bottom) {
+        let row = std.num.min(y - area.top, area.bottom - 1 - y)
+        if row >= corner {
+            canvas.span(mut pixels, area.left, area.left + line.to_i32(), y, lit)
+            canvas.span(mut pixels, area.right - line.to_i32(), area.right, y, lit)
+            continue
+        }
+        for x in 0..corner {
+            // The inner circle has the same middle.
+            let inner = if x.to_f32() < line || row.to_f32() < line { 0 } else { corner_cover(r - line, x - line.to_i32(), row - line.to_i32()) }
+            let cover = corner_cover(r, x, row) - inner
+            canvas.blend(mut pixels, area.left + x, y, lit, cover)
+            canvas.blend(mut pixels, area.right - 1 - x, y, lit, cover)
+        }
+        if row.to_f32() < line { canvas.span(mut pixels, area.left + corner, area.right - corner, y, lit) }
+    }
+}
+
+/// `x` and `y` are the upper left corner, `dot` the size of a dot, all in pixels.
+fn Canvas.letters(canvas: Canvas, mut pixels: [u8], x: i32, y: i32, text: str, dot: i32, colour: u32) {
+    if y >= canvas.clip.bottom || y + 8 * dot <= canvas.clip.top { return }
+    let lit = canvas.lit(colour)
+    let left = x
+    for i in 0..text.len() {
+        let g = glyph(text.byte(i))
+        if left < canvas.clip.right && left + g.width * dot > canvas.clip.left {
+            for line in std.num.max(y, canvas.clip.top)..std.num.min(y + 8 * dot, canvas.clip.bottom) {
+                let row = GLYPHS[g.at + ((line - y) / dot).to_u64()].to_u32()
+                for column in 0..g.width {
+                    if row & (0x10u32 >> (g.left + column.to_u32())) != 0 {
+                        canvas.span(mut pixels, left + column * dot, left + (column + 1) * dot, line, lit)
+                    }
+                }
+            }
+        }
+        left += (g.width + 1) * dot
+    }
+}
+
+@derive(Copy, Eq)
+enum Align {
+    Left
+    Center
+    Right
+}
+
+/// Whole pixels of a dot that is `size` css px large.
+fn Canvas.dot(canvas: Canvas, size: f32) -> i32 { std.num.max((size * canvas.scale).round().to_i32(), 1) }
+
+/// One line, centred between top and bottom of `rect` and shortened to its width.
+fn Canvas.line(canvas: Canvas, mut pixels: [u8], rect: Rect, text: str, size: f32, colour: u32, align: Align) {
+    let area = area_of(rect, canvas.scale)
+    if area.meet(canvas.clip).is_empty() { return }
+    let dot = canvas.dot(size)
+    let width = area.right - area.left
+    let short = fit(text, width / dot)
+    let free = width - text_width(short) * dot
+    let x = area.left + (match align { .Left => 0, .Center => free / 2, .Right => free })
+    canvas.letters(mut pixels, x, area.top + (area.bottom - area.top - 7 * dot) / 2, short, dot, colour)
+}
+
+/// What part of a source one pixel shows: the first and the last index, and the weight of the first and of
+/// those between, 256 in all.
+@derive(Copy, Eq)
+priv struct Share {
+    first: u64
+    last: u64
+    begin: u32
+    middle: u32
+}
+
+/// Sources are counted in 1/65536.
+@overflow(wrap)
+priv fn share(from: u64, step: u64, size: u64) -> Share {
+    let end = from + step
+    let first = std.num.min(from >> 16, size - 1)
+    let last = std.num.min((end - 1) >> 16, size - 1)
+    if first == last { return Share { first, last, begin: 256, middle: 0 } }
+    Share { first, last, begin: ((0x1_0000 - (from & 0xffff)) * 256 / step).to_u32(), middle: (0x100_0000 / step).to_u32() }
+}
+
+@overflow(wrap)
+priv fn Share.weight(s: Share, i: u64) -> u32 {
+    if i == s.first {
+        s.begin
+    } else if i < s.last {
+        s.middle
+    } else {
+        256 - s.begin - (s.last - s.first - 1).to_u32() * s.middle
+    }
+}
+
+/// Shows the part `crop` of a picture of 15-bit colours. Each pixel is the average of what it covers, so a
+/// whole factor stays sharp and any other one stays even.
+@overflow(wrap)
+fn Canvas.picture(canvas: Canvas, mut pixels: [u8], area: Area, picture: [u16], size: Size, crop: Rect) {
+    let seen = area.meet(canvas.clip)
+    if seen.is_empty() || crop.w <= 0.0 || crop.h <= 0.0 { return }
+    let step_x = std.num.max((crop.w * 65536.0).to_u64() / (area.right - area.left).to_u64(), 1)
+    let step_y = std.num.max((crop.h * 65536.0).to_u64() / (area.bottom - area.top).to_u64(), 1)
+    let from_x = (std.f32.max(crop.x, 0.0) * 65536.0).to_u64()
+    let from_y = (std.f32.max(crop.y, 0.0) * 65536.0).to_u64()
+    // From sums of 5 bits x 256 x 256 to 8 bits: 255 / 31 x 256.
+    let gain = 2106 * canvas.light >> 8
+    let bytes = (seen.right - seen.left).to_u64() * 4
+    let before = Share { first: 0, last: 1, begin: 0, middle: 0 }
+    for y in seen.top..seen.bottom {
+        let rows = share(from_y + (y - area.top).to_u64() * step_y, step_y, size.height)
+        let at = canvas.offset(seen.left, y)
+        if y != seen.top && rows.first == rows.last && rows == before {
+            pixels.copy_within(at, at - canvas.width.to_u64() * 4, bytes)
+            continue
+        }
+        before = rows
+        let from = from_x + (seen.left - area.left).to_u64() * step_x
+        while at < canvas.offset(seen.left, y) + bytes {
+            let columns = share(from, step_x, size.width)
+            let red: u32 = 0
+            let green: u32 = 0
+            let blue: u32 = 0
+            for j in rows.first..=rows.last {
+                let weight = rows.weight(j)
+                for i in columns.first..=columns.last {
+                    let part = weight * columns.weight(i)
+                    let x = picture[j * size.width + i].to_u32()
+                    red += (x & 0x1f) * part
+                    green += ((x >> 5) & 0x1f) * part
+                    blue += ((x >> 10) & 0x1f) * part
+                }
+            }
+            let rgb = ((red >> 8) * gain >> 16) | ((green >> 8) * gain >> 8 & 0xff00) | ((blue >> 8) * gain & 0xff_0000)
+            std.bytes.store_u32_le_slice(mut pixels, at, BLACK | rgb)
+            at += 4
+            from += step_x
+        }
+    }
+}

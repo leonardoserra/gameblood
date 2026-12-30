@@ -1,0 +1,341 @@
+namespace app
+
+@derive(Copy, Eq)
+enum View {
+    Library
+    /// A question over the library.
+    Sheet
+    /// The LCD and its controls, also while the game is still loading.
+    Game
+    Menu
+}
+
+/// For which game stored values are on their way.
+@derive(Copy, Eq)
+enum Waiting {
+    Nothing
+    Game(u64)
+    Export(u64)
+    Import(u64)
+}
+
+/// The card grows into the LCD, or shrinks back.
+@derive(Copy)
+struct Motion {
+    opening: bool
+    since: f64
+    /// The cover on the screen.
+    card: Rect
+    /// 0 = card, 1 = LCD.
+    at: f32
+}
+
+/// Starts to count with the next tick: events carry no time.
+const NEXT_TICK: f64 = -1.0
+priv const MOTION: f64 = 180.0
+priv const NOTE: f64 = 3000.0
+
+/// The page calls the functions for events as they happen, then `tick`, then `draw` until it returns 0, `lcd`,
+/// `audio`, and `command` until it returns 0.
+pub struct App {
+    screen: Screen
+    visible: bool
+    /// Time of the last tick, by the clock of the page.
+    now: f64
+    /// The clock on the wall minus that of the page.
+    wall_offset: f64
+    /// The time on the wall that an event has brought, until the next tick.
+    wall_ms: Option<f64>
+    /// Minutes that the person's time zone is ahead of UTC.
+    zone: i64
+    /// The index has come.
+    ready: bool
+    index: Index
+    view: View
+    motion: Option<Motion>
+    note: str
+    note_since: f64
+    dirty: Vec<Area>
+    commands: Vec<Command>
+    /// The value of the last command.
+    current: Vec<u8>
+    incoming: Incoming
+    waiting: Waiting
+    /// Saves of one pick, and the one that waits for an answer.
+    saves: Vec<File>
+    save: Vec<u8>
+    added: u64
+
+    scroll: f32
+    /// Css px per ms.
+    fling: f32
+    selected: u64
+    /// Keys or a gamepad are in use here.
+    outline: bool
+    press: Press
+    covers: Vec<Cover>
+    sheet: Sheet
+
+    /// The open game. Empty while it loads.
+    machine: Vec<Machine>
+    arrived: Arrived
+    id: u64
+    system: System
+    /// The last frame that was shown.
+    picture: Vec<u16>
+    /// `picture` has not been given to the page.
+    lcd_new: bool
+    /// The game has shown a frame since it was opened.
+    started: bool
+    playing: bool
+    pace: Pace
+    speed: u32
+    /// The battery memory and the state of the menu as they are stored.
+    saved: Vec<u8>
+    slot: Vec<u8>
+    /// First and last write to the battery memory that is not stored yet. 0 = none.
+    written_first: f64
+    written_last: f64
+    keys: Keys
+    sound: Vec<i16>
+}
+
+pub fn App.new(unix_ms: f64, zone: i32) -> App {
+    let app = App {
+        screen: Screen { width: 1.0, height: 1.0, scale: 1.0, ratio: 1.0, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: false, in_safari: false }
+        visible: true
+        now: 0.0
+        wall_offset: 0.0
+        wall_ms: .Some(unix_ms)
+        zone: zone.to_i64()
+        ready: false
+        index: Index.empty()
+        view: .Library
+        motion: .None
+        note: ""
+        note_since: NEXT_TICK
+        dirty: Vec.with_capacity<Area>(16)
+        commands: []
+        current: []
+        incoming: Incoming { kind: .Nothing, name: "", data: [] }
+        waiting: .Nothing
+        saves: []
+        save: []
+        added: 0
+        scroll: 0.0
+        fling: 0.0
+        selected: 0
+        outline: false
+        press: Press.none()
+        covers: []
+        sheet: Sheet { id: 0, replace: false, sure: false }
+        machine: []
+        arrived: Arrived { rom: [], state: [], missing: 0 }
+        id: 0
+        system: .Color
+        picture: []
+        lcd_new: false
+        started: false
+        playing: false
+        pace: Pace.new()
+        speed: 1
+        saved: []
+        slot: []
+        written_first: 0.0
+        written_last: 0.0
+        keys: Keys.none()
+        sound: Vec.filled<i16>(8192, 0)
+    }
+    app.ask(.Load, "index")
+    app
+}
+
+priv fn sane(x: f32, low: f32, high: f32) -> f32 { if x.is_nan() { low } else { std.f32.clamp(x, low, high) } }
+
+/// `columns` and `rows` are the pixels of the buffer, `scale` of them make a css px. The insets of the safe area in
+/// css px: top, right, bottom, left. `kind`: 0 touch device, 1 desktop, 2 iPhone or iPad in a browser tab.
+pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32, insets: [f32; 4], kind: u32) {
+    let factor = sane(scale, 0.5, 8.0)
+    let width = std.f32.clamp(columns.to_f32(), 1.0, 16384.0) / factor
+    let height = std.f32.clamp(rows.to_f32(), 1.0, 16384.0) / factor
+    app.screen = Screen {
+        width
+        height
+        scale: factor
+        ratio: sane(ratio, 0.5, 8.0)
+        top: sane(insets[0], 0.0, height / 4.0)
+        right: sane(insets[1], 0.0, width / 4.0)
+        bottom: sane(insets[2], 0.0, height / 4.0)
+        left: sane(insets[3], 0.0, width / 4.0)
+        keys: kind == 1
+        in_safari: kind == 2
+    }
+    app.keys.lift()
+    app.press = Press.none()
+    app.scroll_to(app.scroll)
+    app.mark_all()
+    app.settle()
+}
+
+/// The page comes into sight or is hidden. Hidden pages may be closed without a word.
+pub fn App.show(mut app: App, visible: bool, unix_ms: f64) {
+    app.wall_ms = .Some(unix_ms)
+    app.visible = visible
+    app.keys.release()
+    app.press = Press.none()
+    if visible { app.mark_all() } else { app.save_all() }
+    app.settle()
+}
+
+/// The time on the wall.
+fn App.wall(app: App) -> Now {
+    let ms = app.wall_ms ?? (app.wall_offset + app.now)
+    let seconds = (ms / 1000.0).to_i64()
+    Now { utc: std.num.max(seconds, 0).to_u64(), local: std.num.max(seconds.wrapping_add(app.zone * 60), 0).to_u64() }
+}
+
+/// Does what is due now. Returns when it wants to be called again: 0 = after the next event, 1 = with the next
+/// frame of the display, n = in n ms.
+pub fn App.tick(mut app: App, now: f64, queued: u32, sample_rate: u32) -> u32 {
+    let passed: f64 = 0.0
+    if now > app.now {
+        passed = now - app.now
+        app.now = now
+    }
+    if app.wall_ms is .Some(ms) {
+        app.wall_offset = ms - app.now
+        app.wall_ms = .None
+    }
+    if !app.visible { return 0 }
+    app.finish_adding()
+    app.move_on()
+    let gliding = app.glide(passed)
+    app.settle()
+    if app.playing { app.play(queued, sample_rate) }
+    let wait = app.hold_press()
+    if app.note != "" {
+        if app.note_since < 0.0 { app.note_since = app.now }
+        let left = app.note_since + NOTE - app.now
+        if left <= 0.0 { app.say("") } else { wait = sooner(wait, left) }
+    }
+    app.settle()
+    if app.playing || gliding || app.motion is .Some(_) { return 1 }
+    // 1 would mean the next frame.
+    if wait == 0.0 { 0 } else { std.num.max(wait.ceil().to_u32(), 2) }
+}
+
+/// The shorter one of two times, 0 = never.
+fn sooner(a: f64, b: f64) -> f64 { if a == 0.0 || b < a { b } else { a } }
+
+priv fn App.move_on(mut app: App) {
+    let .Some(old) = app.motion else { return }
+    let motion = old
+    if motion.since < 0.0 { motion.since = app.now }
+    let t = (app.now - motion.since) / MOTION
+    app.mark_all()
+    if t >= 1.0 {
+        app.motion = .None
+        return
+    }
+    // Fast first, gentle at the end.
+    let left = (1.0 - t).to_f32()
+    let eased = 1.0 - left * left * left
+    motion.at = if motion.opening { eased } else { 1.0 - eased }
+    app.motion = .Some(motion)
+}
+
+/// Brings everything that follows from the state up to date, after each event and each tick.
+fn App.settle(mut app: App) {
+    let playing = app.visible && app.view == .Game && app.machine.len() != 0 && app.motion is .None
+    if playing != app.playing {
+        app.playing = playing
+        app.tell(.Playing, if playing { 1 } else { 0 })
+        if playing {
+            app.pace.pause()
+            let now = app.wall()
+            app.machine[0].wake(now)
+        }
+    }
+    if app.visible && app.ready && (app.view == .Library || app.view == .Sheet) { app.find_covers() }
+}
+
+/// A short message. The next one replaces it.
+fn App.say(mut app: App, text: str) {
+    app.mark(app.note_place())
+    app.note = text.clone()
+    app.note_since = NEXT_TICK
+}
+
+fn App.screen_area(app: App) -> Area { area_of(Rect { x: 0.0, y: 0.0, w: app.screen.width, h: app.screen.height }, app.screen.scale) }
+
+/// This part has to be drawn again.
+fn App.mark(mut app: App, rect: Rect) {
+    let exact = area_of(rect, app.screen.scale)
+    let area = Area { left: exact.left - 1, top: exact.top - 1, right: exact.right + 1, bottom: exact.bottom + 1 }.meet(app.screen_area())
+    if area.is_empty() { return }
+    for i in 0..app.dirty.len() {
+        // Two thumbs at once stay two small parts.
+        if !area.meet(app.dirty[i]).is_empty() || app.dirty.len() >= 8 {
+            app.dirty[i] = area.join(app.dirty[i])
+            return
+        }
+    }
+    app.dirty.push(area)
+}
+
+fn App.mark_all(mut app: App) {
+    app.dirty.clear()
+    app.dirty.push(app.screen_area())
+}
+
+priv fn packed(x: i32, y: i32, w: i32, h: i32) -> u64 {
+    x.to_u16().to_u64() | y.to_u16().to_u64() << 16 | w.to_u16().to_u64() << 32 | h.to_u16().to_u64() << 48
+}
+
+/// Draws one part of the interface that has changed into the buffer of the page and returns it: x, y, width and
+/// height in 16 bits each, x lowest. 0 = nothing is left to draw.
+pub fn App.draw(mut app: App, mut pixels: [u8]) -> u64 {
+    let screen = app.screen_area()
+    if pixels.len() < (screen.right * screen.bottom).to_u64() * 4 { return 0 }
+    let clip = app.dirty.pop() catch { NotFound {} => return 0 }
+    let canvas = Canvas { width: screen.right, clip, scale: app.screen.scale, light: 256 }
+    canvas.fill(mut pixels, clip, BLACK)
+    app.draw_view(canvas, mut pixels)
+    packed(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top)
+}
+
+/// Writes the LCD if it shows something new. Returns width << 16 | height, or 0.
+pub fn App.lcd(mut app: App, mut pixels: [u8]) -> u32 {
+    let size = lcd_size(app.system)
+    if !app.lcd_new || app.machine.len() == 0 || pixels.len() < size.width * size.height * 4 { return 0 }
+    app.lcd_new = false
+    app.machine[0].write_rgba(mut pixels)
+    (size.width << 16 | size.height).to_u32()
+}
+
+/// Where the page shows the LCD, in pixels of the device: on a screen with 3 of them per css px the buffer of the
+/// interface has only 2, and the LCD would not lie on whole pixels. 0 = it is hidden.
+pub fn App.lcd_rect(app: App) -> u64 {
+    if !app.lcd_shown() { return 0 }
+    let area = area_of(app.layout().lcd, app.screen.ratio)
+    packed(area.left, area.top, area.right - area.left, area.bottom - area.top)
+}
+
+/// The console of the game that is open.
+pub fn App.shown_system(app: App) -> System { app.system }
+
+/// Otherwise the interface draws its picture, darkened or in motion.
+fn App.lcd_shown(app: App) -> bool { app.view == .Game && app.started && app.motion is .None }
+
+/// Writes the sound as left and right in turn, 32-bit floats. Returns the number of pairs.
+@overflow(wrap)
+pub fn App.audio(mut app: App, mut samples: [u8]) -> u32 {
+    if !app.playing { return 0 }
+    let room = std.num.min(samples.len() / 4, app.sound.len()) & ~1u64
+    let count = app.machine[0].take_sound(mut app.sound[..room])
+    for i in 0..count * 2 {
+        let level = app.sound[i].to_f32() / 32768.0
+        std.bytes.store_u32_le_slice(mut samples, i * 4, level.to_bits())
+    }
+    count.to_u32()
+}

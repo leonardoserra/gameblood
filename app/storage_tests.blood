@@ -1,0 +1,258 @@
+namespace app
+
+/// The first byte of the stored battery memory.
+priv fn stored_count(p: FakePage) -> u8 {
+    match p.stored.get_view(key("sav", id_of(counting_rom(1, false)))) {
+        .Some(bytes) => bytes[0]
+        .None => 0
+    }
+}
+
+/// Leaves the game and opens it again.
+priv fn leave_and_return(mut p: FakePage) {
+    pick(mut p, "Library")
+    p.run(20)
+    p.tap(p.app.card(0))
+    p.run(20)
+}
+
+test "battery memory is stored 1 s after the last write, with a state of the same moment" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    p.run(90)
+    let _ = p.stored.remove(key("now", id))
+    let _ = p.stored.remove(key("sav", id))
+    hold_a(mut p, 5)
+    p.run(50)
+    assert !p.stored.contains(key("sav", id)) && !p.stored.contains(key("now", id))
+    p.run(20)
+    assert stored_count(p) == counted(p)
+    assert p.stored.contains(key("now", id)) && p.stored.contains(key("pic", id))
+}
+
+test "a game that never stops writing is stored every 10 s" {
+    let p = phone_with(counting_rom(1, false))
+    p.run(90)
+    let _ = p.stored.remove(key("sav", p.app.id))
+    p.app.key("KeyC", true)
+    p.run(580)
+    assert !p.stored.contains(key("sav", p.app.id))
+    p.run(30)
+    assert p.stored.contains(key("sav", p.app.id))
+}
+
+test "a phone that kills the page loses nothing" {
+    let p = phone_with(counting_rom(1, false))
+    // An older state is in the store.
+    leave_and_return(mut p)
+    hold_a(mut p, 5)
+    let count = counted(p)
+    p.run(70)
+    p.reload()
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && counted(p) == count
+    hold_a(mut p, 3)
+    assert counted(p) > count
+    let later = counted(p)
+    p.run(70)
+    p.reload()
+    assert stored_count(p) == later
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert counted(p) == later
+}
+
+test "a hidden page stores at once and stands still" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 5)
+    p.app.show(false, START_MS + p.now)
+    let _ = p.obey()
+    assert stored_count(p) == counted(p) && !p.playing
+    let frozen = p.app.machine[0].boy[0].now
+    p.step(5000.0)
+    assert p.wait == 0 && p.app.machine[0].boy[0].now == frozen
+    p.app.show(true, START_MS + p.now)
+    p.step(1.0)
+    p.run(5)
+    assert p.playing && p.app.machine[0].boy[0].now > frozen
+}
+
+test "a newer save survives an older state" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 5)
+    pick(mut p, "Save")
+    p.run(10)
+    hold_a(mut p, 8)
+    let newer = counted(p)
+    pick(mut p, "Load")
+    assert counted(p) < newer
+    p.run(100)
+    leave_and_return(mut p)
+    assert stored_count(p) == newer
+    pick(mut p, "Restart")
+    p.run(2)
+    assert counted(p) == newer
+}
+
+test "an exported save comes back through an import that asks first" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pick(mut p, "Library")
+    p.run(20)
+    p.type_key("Delete")
+    pick(mut p, "Export save")
+    p.step(1.0)
+    assert p.downloads.len() == 1 && p.downloads[0].0 == "Alpha (USA).sav" && p.downloads[0].1.len() == 8192
+    let file = p.downloads[0].1.clone()
+    p.tap(p.app.card(0))
+    p.run(20)
+    hold_a(mut p, 9)
+    pick(mut p, "Library")
+    p.run(20)
+    let newer = stored_count(p)
+    assert newer != count
+
+    p.give("alpha (usa).sav", file)
+    p.step(1.0)
+    assert p.app.view == .Sheet && p.app.rows()[0].label == "Replace save" && stored_count(p) == newer
+    pick(mut p, "Cancel")
+    assert stored_count(p) == newer && p.stored.contains(key("now", id))
+    p.give("alpha (usa).sav", file)
+    p.step(1.0)
+    pick(mut p, "Replace save")
+    assert p.app.view == .Library && p.app.note == "Save imported"
+    assert stored_count(p) == count && !p.stored.contains(key("now", id))
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert counted(p) == count
+}
+
+test "a save beside its game is imported without a question" {
+    let p = phone()
+    let save = Vec.filled<u8>(8192, 0)
+    save[0] = 77
+    p.give("Alpha.sav", save)
+    p.give("Alpha.gb", counting_rom(1, false))
+    p.step(0.0)
+    p.run(20)
+    assert stored_count(p) == 77
+    if p.app.view == .Library { p.tap(p.app.card(0)) }
+    p.run(20)
+    assert counted(p) == 77
+    let q = phone()
+    q.give("Nobody.sav", save)
+    q.step(0.0)
+    assert q.app.note == "No game with the name of this save" && q.stored.len() == 0
+}
+
+test "a save that does not fit is kept and named" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    let id = p.app.index.games[0].id
+    p.stored.insert(key("sav", id), Vec.filled<u8>(100, 9))
+    let _ = p.stored.remove(key("now", id))
+    p.tap(p.app.card(0))
+    assert p.app.note == "The saved game does not fit"
+    p.run(100)
+    pick(mut p, "Library")
+    p.run(20)
+    assert p.stored.get_view(key("sav", id)) is .Some(bytes) && bytes.len() == 100
+}
+
+test "damaged values cost only what they held" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pick(mut p, "Save")
+    pick(mut p, "Library")
+    p.run(20)
+    let good = p.stored.clone()
+    for name in ["now", "slot", "pic"] {
+        for way in 0..3u64 {
+            p.stored = good.clone()
+            let value = p.stored.remove(key(name, id))
+            let bytes = value ?? []
+            assert bytes.len() > 100
+            let broken = match way {
+                0 => bytes[..bytes.len() / 2].to_vec()
+                1 => []
+                _ => {
+                    let changed = bytes.clone()
+                    changed[bytes.len() / 2] ^= 0x55
+                    changed
+                }
+            }
+            p.stored.insert(key(name, id), move broken)
+            p.reload()
+            assert p.app.index.games.len() == 1
+            p.tap(p.app.card(0))
+            p.run(20)
+            assert p.app.view == .Game && counted(p) == count
+        }
+    }
+    // Without its ROM a game says so. A broken one too, or it runs into nothing, but never stops the app.
+    p.stored = good.clone()
+    p.stored.insert(key("rom", id), [1, 2, 3])
+    p.reload()
+    p.tap(p.app.card(0))
+    p.step(1.0)
+    assert p.app.view == .Library && p.app.note == "Not a Game Boy file" && stored_count(p) == count
+}
+
+test "any damage to the index is noticed, and adding a game again finds its save" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 6)
+    let count = counted(p)
+    pick(mut p, "Library")
+    p.run(20)
+    let bytes = p.app.index.write()
+    for end in 0..bytes.len() { assert Index.read(bytes[..end]).games.len() == 0 }
+    for i in 0..bytes.len() {
+        let changed = bytes.clone()
+        changed[i] ^= 0xff
+        assert Index.read(changed).games.len() <= 1
+    }
+    p.stored.insert("index", [1, 2, 3])
+    p.reload()
+    assert p.app.ready && p.app.index.games.len() == 0
+    p.give("Alpha (USA).gb", counting_rom(1, false))
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && counted(p) == count
+}
+
+test "everything one tick stores goes out before the next tick" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 2)
+    while p.app.written_first != 0.0 {
+        p.app.tick(p.now, 2400, 48000)
+        p.now += 1000.0 / 60.0
+        if p.app.commands.len() == 0 { continue }
+        let names: Vec<str> = []
+        for command in p.app.commands { names.push(command.name[..3].clone()) }
+        assert names == ["sav", "now", "pic", "ind"]
+    }
+    assert p.app.commands.len() == 4
+}
+
+test "a game opened right after an export keeps its saved state" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 4)
+    pick(mut p, "Save")
+    pick(mut p, "Library")
+    p.run(20)
+    p.app.waiting = .Export(p.app.index.games[0].id)
+    p.app.ask(.Load, key("sav", p.app.index.games[0].id))
+    p.app.open(0)
+    assert p.app.view == .Library
+    p.step(1.0)
+    assert p.downloads.len() == 1
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && p.app.slot.len() != 0
+}

@@ -1,0 +1,270 @@
+namespace app
+
+/// The last frame of a game whose card is in sight.
+struct Cover {
+    id: u64
+    /// The page has been asked for it.
+    asked: bool
+    /// Empty when the game was never played.
+    pixels: Vec<u16>
+}
+
+/// What lies under a pointer outside the game.
+@derive(Copy, Eq)
+enum Target {
+    Nothing
+    Add
+    Card(u64)
+    Row(u64)
+}
+
+/// The one pointer that counts outside the game.
+@derive(Copy)
+struct Press {
+    active: bool
+    id: u32
+    x: f32
+    y: f32
+    target: Target
+    /// It scrolls and no longer chooses.
+    moved: bool
+    since: f64
+    /// Scrolled since the last tick.
+    way: f32
+}
+
+priv const SLOP: f32 = 10.0
+priv const LONG_PRESS: f64 = 450.0
+/// A glide loses two thirds of its speed in this many ms, and ends below `SLOWEST`.
+priv const GLIDE: f64 = 325.0
+priv const SLOWEST: f32 = 0.03
+
+fn Press.none() -> Press { Press { active: false, id: 0, x: 0.0, y: 0.0, target: .Nothing, moved: false, since: NEXT_TICK, way: 0.0 } }
+
+fn App.shelf(app: App) -> Shelf {
+    shelf(app.screen, if app.index.games.len() == 0 { lcd_size(.Color) } else { lcd_size(app.index.games[0].system) })
+}
+
+/// The cover of a game on the screen.
+fn App.card(app: App, i: u64) -> Rect {
+    let cover = app.shelf().cover(i)
+    Rect { y: cover.y - app.scroll, ..cover }
+}
+
+fn App.scroll_to(mut app: App, to: f32) {
+    let y = std.f32.clamp(to, 0.0, app.shelf().end(app.screen, app.index.games.len()))
+    if y == app.scroll { return }
+    app.scroll = y
+    if app.view == .Library { app.mark_all() }
+}
+
+pub fn App.wheel(mut app: App, delta: f32) {
+    if app.view != .Library || delta.is_nan() { return }
+    app.fling = 0.0
+    app.scroll_to(app.scroll + delta)
+    app.settle()
+}
+
+/// Scrolling goes on for a while after the finger has left. Returns whether something still moves.
+fn App.glide(mut app: App, passed: f64) -> bool {
+    if app.view != .Library || passed <= 0.0 { return app.fling != 0.0 }
+    if app.press.active {
+        // The speed of the finger, smoothed.
+        app.fling = (app.fling + app.press.way / passed.to_f32()) / 2.0
+        app.press.way = 0.0
+    } else if app.fling != 0.0 {
+        let before = app.scroll
+        app.scroll_to(app.scroll + app.fling * passed.to_f32())
+        app.fling *= std.f64.exp(-passed / GLIDE).to_f32()
+        if app.scroll == before { app.fling = 0.0 }
+    }
+    if app.fling.abs() < SLOWEST { app.fling = 0.0 }
+    app.fling != 0.0
+}
+
+priv fn App.target(app: App, x: f32, y: f32) -> Target {
+    if app.view != .Library {
+        for i in 0..app.rows().len() { if app.row(i).contains(x, y) { return .Row(i) } }
+        return .Nothing
+    }
+    if !app.ready { return .Nothing }
+    if app.index.games.len() == 0 || add_button(app.screen).grown(6.0).contains(x, y) { return .Add }
+    for i in 0..app.index.games.len() {
+        let card = app.card(i)
+        let whole = Rect { h: card.h + TITLE, ..card }
+        if whole.contains(x, y) { return .Card(i) }
+    }
+    .Nothing
+}
+
+/// A pointer in the library, the menu or a question.
+fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
+    if phase == 4 {
+        if app.view == .Library && app.target(x, y) is .Card(i) { app.show_sheet(app.index.games[i].id, false) }
+        return
+    }
+    if phase == 0 {
+        if app.press.active { return }
+        app.mark_selected()
+        app.outline = false
+        // A finger that stops a glide chooses nothing.
+        let target = if app.fling != 0.0 { Target.Nothing } else { app.target(x, y) }
+        app.fling = 0.0
+        app.press = Press { active: true, id, x, y, target, moved: false, since: NEXT_TICK, way: 0.0 }
+        return
+    }
+    if !app.press.active || app.press.id != id { return }
+    if phase == 1 {
+        if app.view != .Library { return }
+        if !app.press.moved && std.f32.hypot(x - app.press.x, y - app.press.y) < SLOP { return }
+        app.press.moved = true
+        let way = app.press.y - y
+        app.press.y = y
+        app.press.way += way
+        app.scroll_to(app.scroll + way)
+        return
+    }
+    let press = app.press
+    app.press = Press.none()
+    if phase != 2 || press.moved || press.target != app.target(x, y) { return }
+    match press.target {
+        .Add => app.ask(.Pick, "")
+        .Card(i) => app.open(i)
+        .Row(i) => app.choose(i)
+        // Beside the list: back to where one came from.
+        .Nothing => if app.view != .Library { app.go(.Back) }
+    }
+}
+
+/// Opens the question for a card that is held. Returns the ms until then, 0 = nothing is held.
+fn App.hold_press(mut app: App) -> f64 {
+    if !app.press.active || app.press.moved || app.view != .Library { return 0.0 }
+    let .Card(i) = app.press.target else { return 0.0 }
+    if app.press.since < 0.0 { app.press.since = app.now }
+    let left = app.press.since + LONG_PRESS - app.now
+    if left > 0.0 { return left }
+    app.press = Press.none()
+    app.show_sheet(app.index.games[i].id, false)
+    0.0
+}
+
+/// One step with keys or a gamepad.
+fn App.go(mut app: App, to: Move) {
+    if app.view != .Library {
+        app.go_in_list(to)
+        return
+    }
+    if !app.ready { return }
+    let count = app.index.games.len()
+    // The outline shows where one is before it moves.
+    let hidden = !app.outline
+    app.mark_selected()
+    app.outline = true
+    app.selected = std.num.min(app.selected, count)
+    match to {
+        .Enter => if app.selected == count { app.ask(.Pick, "") } else { app.open(app.selected) }
+        .More => if app.selected < count { app.show_sheet(app.index.games[app.selected].id, false) }
+        .Back => return
+        .Up | .Down | .Left | .Right => if !hidden { app.selected = app.neighbour(to) }
+    }
+    if app.view == .Library && app.selected < count {
+        let card = app.card(app.selected)
+        let below = card.y + card.h + TITLE - app.screen.floor()
+        let above = app.screen.top + GAP - card.y
+        if above > 0.0 { app.scroll_to(app.scroll - above) } else if below > 0.0 { app.scroll_to(app.scroll + below) }
+    }
+    app.mark_selected()
+}
+
+/// The nearest card in a direction. The round button comes after the last one.
+priv fn App.neighbour(app: App, to: Move) -> u64 {
+    let count = app.index.games.len()
+    if app.selected == count { return if count != 0 && (to == .Up || to == .Left) { count - 1 } else { count } }
+    let from = app.card(app.selected)
+    let best = std.f32.INFINITY
+    let found = if to == .Down || to == .Right { count } else { app.selected }
+    for i in 0..count {
+        let card = app.card(i)
+        let along = match to {
+            .Up => from.y - card.y - card.h
+            .Down => card.y - from.y - from.h
+            .Left => from.x - card.x - card.w
+            _ => card.x - from.x - from.w
+        }
+        if along < 0.0 { continue }
+        let aside = if to == .Up || to == .Down { gap(from.x, from.w, card.x, card.w) } else { gap(from.y, from.h, card.y, card.h) }
+        // Sideways only within the row.
+        if aside > 0.0 && (to == .Left || to == .Right) { continue }
+        if along + 3.0 * aside < best {
+            best = along + 3.0 * aside
+            found = i
+        }
+    }
+    // At the end of a row, the next one goes on.
+    if to == .Right && found == count { return app.selected + 1 }
+    if to == .Left && found == app.selected { return std.num.max(app.selected, 1) - 1 }
+    found
+}
+
+/// Between two stretches of a line, 0 where they overlap.
+priv fn gap(a: f32, a_size: f32, b: f32, b_size: f32) -> f32 { std.f32.max(std.f32.max(a - b - b_size, b - a - a_size), 0.0) }
+
+fn App.mark_selected(mut app: App) {
+    if !app.outline { return }
+    let rect = if app.view != .Library {
+        app.row(app.selected)
+    } else if app.selected < app.index.games.len() {
+        app.card(app.selected)
+    } else {
+        add_button(app.screen)
+    }
+    app.mark(rect.grown(6.0))
+}
+
+// Covers
+
+/// Asks for the covers that came into sight and drops those that left it.
+fn App.find_covers(mut app: App) {
+    let height = app.screen.height
+    let near: Vec<u64> = []
+    for i in 0..app.index.games.len() {
+        let card = app.card(i)
+        // One row ahead.
+        if card.y > height + card.h { break }
+        if card.y + card.h > -card.h { near.push(app.index.games[i].id) }
+    }
+    app.covers.retain { cover => near.contains(cover.id) }
+    for id in near {
+        if app.covers.find_index({ cover => cover.id == id }) is .Some(_) { continue }
+        app.covers.push(Cover { id, asked: true, pixels: [] })
+        app.ask(.Load, key("pic", id))
+    }
+}
+
+/// The bytes of a cover, empty when there is none.
+fn App.take_cover(mut app: App, name: str, data: [u8]) {
+    for i in 0..app.covers.len() {
+        if key("pic", app.covers[i].id) != name || !app.covers[i].asked { continue }
+        app.covers[i].asked = false
+        let .Some(place) = app.index.find(app.covers[i].id) else { return }
+        let size = lcd_size(app.index.games[place].system)
+        if data.len() == size.width * size.height * 2 {
+            app.covers[i].pixels = Vec.from_fn(data.len() / 2) { at => std.bytes.load_u16_le(data, at * 2) & 0x7fff }
+        }
+        if app.view == .Library { app.mark(app.card(place)) }
+        return
+    }
+}
+
+/// The frame on which the game was left becomes its cover.
+fn App.keep_cover(mut app: App) {
+    if app.picture.len() == 0 { return }
+    let id = app.id
+    app.covers.retain { cover => cover.id != id }
+    app.covers.push(Cover { id, asked: false, pixels: app.picture.clone() })
+}
+
+fn App.cover_of(app: App, id: u64) -> Vec<u16> {
+    for cover in app.covers { if cover.id == id { return cover.pixels.clone() } }
+    []
+}

@@ -1,0 +1,272 @@
+namespace app
+
+/// Seconds since 1970, in UTC and in the person's own time zone.
+@derive(Copy)
+pub struct Now {
+    pub utc: u64
+    pub local: u64
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum System {
+    Pocket
+    Color
+    Advance
+}
+
+/// The message is ready to be shown.
+pub struct Refused { pub message: str }
+
+/// A console with a game in it. One of the two lists holds it: what is inside an enum cannot be changed in place.
+pub struct Machine {
+    priv boy: Vec<gb.Gb>
+    priv advance: Vec<gba.Gba>
+    /// The game has saved since the last `write_save`, as far as `take_writes` has seen it.
+    priv unsaved: bool
+    priv keys: u32
+    /// Wall time at the machine's time 0, in its clock units. Only for the clock in a Game Boy cartridge.
+    priv start: u64
+}
+
+pub struct Opened {
+    pub machine: Machine
+    /// The game goes on from the state.
+    pub resumed: bool
+    /// The stored save does not belong to this cartridge. Keep it.
+    pub save_refused: bool
+}
+
+/// The shades of the Pocket's LCD as 15-bit colours: E3E6DA, A3A898, 565B50 and 14160F.
+priv const SHADES: [u16; 4] = [0x6f9c, 0x4a94, 0x296a, 0x0862]
+
+/// The console follows from the content of the ROM. Reserve `gba.padded_size` bytes before filling `rom`, or two
+/// copies are in memory while it grows.
+pub fn Machine.new(move rom: Vec<u8>) -> Machine fails { Refused } {
+    let m = Machine { boy: [], advance: [], unsaved: false, keys: 0, start: 0 }
+    if is_advance(rom) {
+        m.advance.push(gba.Gba.new(move rom) catch { gba.BadSize {} => fail Refused { message: "This file is too large" } })
+        return m
+    }
+    let model: gb.Model = if rom.len() > 0x143 && rom[0x143] & 0x80 != 0 { .Color } else { .Pocket }
+    m.boy.push(gb.Gb.new(move rom, model) catch {
+        gb.CartridgeError.TooSmall => fail Refused { message: "Not a Game Boy file" }
+        gb.CartridgeError.Unsupported(chip) => fail Refused { message: "Cartridge chip $chip is not supported" }
+    })
+    m.tint()
+    m
+}
+
+/// Puts a game in and goes on where it was. `save` and `state` are stored bytes or empty. A state that cannot be
+/// used is ignored, whatever is wrong with it; then the game starts with its save.
+pub fn Machine.open(move rom: Vec<u8>, id: u64, save: [u8], state: [u8], now: Now) -> Opened fails { Refused } {
+    let m = Machine.new(move rom)?
+    let save_refused = save.len() != 0 && !(if m.boy.len() != 0 { m.boy[0].load_data(save, now.utc) } else { m.advance[0].load_data(save) })
+    m.set_clock(now)
+    let resumed = m.read_state(id, state, now)
+    Opened { machine: move m, resumed, save_refused }
+}
+
+/// Switches the console off and on, with the stored save. If `save_changed`, store that one first.
+pub fn Machine.restart(move m: Machine, save: [u8], now: Now) -> Machine fails { Refused } {
+    let opened = Machine.open(m.take_rom(), 0, save, [], now)?
+    move opened.machine
+}
+
+priv fn Machine.take_rom(move m: Machine) -> Vec<u8> {
+    if m.boy.len() != 0 { return std.mem.take(mut m.boy[0].cartridge.rom) }
+    let advance = m.advance.pop() catch { NotFound {} => return [] }
+    advance.take_rom()
+}
+
+/// Every Advance cartridge begins with an ARM branch and holds 96h at B2. Some homebrew lacks the second.
+priv fn is_advance(rom: [u8]) -> bool { rom.len() >= 0xc0 && rom[3] == 0xea && (rom[0xb2] == 0x96 || !is_boy(rom)) }
+
+/// The header checksum, which the boot ROM checks. Homebrew without it does not start on a real console.
+@overflow(wrap)
+priv fn is_boy(rom: [u8]) -> bool {
+    if rom.len() < 0x150 { return false }
+    let sum: u8 = 0
+    for byte in rom[0x134..0x14d] { sum -= byte + 1 }
+    sum == rom[0x14d]
+}
+
+pub fn Machine.system(m: Machine) -> System {
+    if m.boy.len() == 0 { .Advance } else if m.boy[0].model == .Pocket { .Pocket } else { .Color }
+}
+
+pub fn Machine.width(m: Machine) -> u32 { if m.boy.len() != 0 { gb.WIDTH.to_u32() } else { gba.WIDTH.to_u32() } }
+
+pub fn Machine.height(m: Machine) -> u32 { if m.boy.len() != 0 { gb.HEIGHT.to_u32() } else { gba.HEIGHT.to_u32() } }
+
+/// Runs to the start of the next VBlank. Without `draw` the picture stays the last one.
+pub fn Machine.run_frame(mut m: Machine, draw: bool) {
+    if m.boy.len() != 0 { m.boy[0].run_frame(draw) } else { m.advance[0].run_frame(draw) }
+    m.tint()
+}
+
+/// Turns the shades 0 to 3 of a Pocket into colours in their place. No colour in `SHADES` is that small.
+priv fn Machine.tint(mut m: Machine) {
+    if m.system() != .Pocket { return }
+    for x in mut m.boy[0].frame { if x < 4 { x = SHADES[(x & 3).to_u64()] } }
+}
+
+/// 15-bit colours, red in the low bits, in the order of the screen.
+pub fn Machine.frame(m: Machine) -> [u16] { if m.boy.len() != 0 { m.boy[0].frame[..] } else { m.advance[0].frame[..] } }
+
+@overflow(wrap)
+pub fn Machine.write_rgba(m: Machine, mut out: [u8]) {
+    let frame = m.frame()
+    for i in 0..frame.len() {
+        let wide = frame[i].to_u32()
+        let spread = ((wide & 0x1f) << 3) | ((wide & 0x3e0) << 6) | ((wide & 0x7c00) << 9)
+        std.bytes.store_u32_le_slice(mut out, i * 4, 0xff00_0000 | spread | ((spread >> 5) & 0x0007_0707))
+    }
+}
+
+/// A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512. Opposite directions cancel out:
+/// a real D-pad cannot press both, and some games break.
+pub fn Machine.set_keys(mut m: Machine, keys: u32) {
+    m.keys = keys
+    if keys & 0x30 == 0x30 { m.keys &= ~0x30u32 }
+    if keys & 0xc0 == 0xc0 { m.keys &= ~0xc0u32 }
+    if m.boy.len() != 0 { m.boy[0].set_keys(m.keys) } else { m.advance[0].set_keys(m.keys) }
+}
+
+/// Samples per second of the machine's time, 0 for no sound.
+pub fn Machine.set_rate(mut m: Machine, rate: u32) {
+    if m.boy.len() != 0 { m.boy[0].set_rate(rate) } else { m.advance[0].set_rate(rate) }
+}
+
+/// Fills `out` with left and right in turn. Returns the number of pairs.
+pub fn Machine.take_sound(mut m: Machine, mut out: [i16]) -> u64 {
+    if m.boy.len() != 0 { m.boy[0].take_sound(mut out) } else { m.advance[0].take_sound(mut out) }
+}
+
+/// Whether the game wrote to its save memory since the last `write_save`.
+pub fn Machine.save_changed(m: Machine) -> bool { m.unsaved || m.dirty() }
+
+/// Whether the game wrote to its save memory since the last call.
+pub fn Machine.take_writes(mut m: Machine) -> bool {
+    let wrote = m.dirty()
+    if wrote {
+        m.unsaved = true
+        m.set_dirty(false)
+    }
+    wrote
+}
+
+priv fn Machine.dirty(m: Machine) -> bool { if m.boy.len() != 0 { m.boy[0].cartridge.dirty } else { m.advance[0].backup.dirty } }
+
+priv fn Machine.set_dirty(mut m: Machine, dirty: bool) {
+    if m.boy.len() != 0 { m.boy[0].cartridge.dirty = dirty } else { m.advance[0].backup.dirty = dirty }
+}
+
+/// Replaces `out` with the file other emulators use, and clears the mark. Empty: there is nothing to store.
+pub fn Machine.write_save(mut m: Machine, mut out: Vec<u8>, now: Now) {
+    if m.boy.len() != 0 {
+        m.wake(now)
+        m.boy[0].save_data(mut out, now.utc)
+    } else {
+        m.advance[0].save_data(mut out)
+    }
+    m.unsaved = false
+    m.set_dirty(false)
+}
+
+/// The machine stood still while the clock on the wall went on: after a menu, a hidden page, a pause.
+@overflow(wrap)
+pub fn Machine.wake(mut m: Machine, now: Now) {
+    if m.boy.len() == 0 {
+        m.advance[0].set_time(now.local)
+        return
+    }
+    // Negative after fast forward: the clock then waits for the one on the wall.
+    let behind = (now.utc * gb.SECOND - m.boy[0].now - m.start).to_i64()
+    if behind < gb.SECOND.to_i64() { return }
+    let seconds = behind.to_u64() / gb.SECOND
+    m.boy[0].advance_clock(seconds)
+    m.start += seconds * gb.SECOND
+}
+
+/// The clock in the cartridge is right at this moment.
+@overflow(wrap)
+priv fn Machine.set_clock(mut m: Machine, now: Now) {
+    if m.boy.len() != 0 { m.start = now.utc * gb.SECOND - m.boy[0].now } else { m.advance[0].set_time(now.local) }
+}
+
+/// A state begins with these 32 bytes, all numbers with the low byte first:
+/// "GBST", CRC-32 of all that follows, format (u32), size of the data (u32), id (u64), time of writing (u64).
+priv const HEADER: u64 = 32
+priv const MAGIC: u32 = 0x5453_4247
+
+/// By system: the CRC-32 of what a fresh machine writes. A test compares, so a change of the fields cannot be
+/// forgotten here. A state of another format is not used.
+priv const FORMATS: [u32; 3] = [0x2612_2add, 0xa486_193c, 0xdb42_93b4]
+
+fn Machine.sync(mut m: Machine, mut s: chip.Sync) {
+    if m.boy.len() != 0 { m.boy[0].sync(mut s) } else { m.advance[0].sync(mut s) }
+}
+
+/// Replaces `out`.
+pub fn Machine.write_state(mut m: Machine, id: u64, mut out: Vec<u8>, now: Now) {
+    // The state holds the clock as of `now`.
+    if m.boy.len() != 0 { m.wake(now) }
+    let s = chip.Sync.writer(std.mem.take(mut out))
+    s.data.push_bytes([0u8; 32])
+    m.sync(mut s)
+    std.mem.swap(mut out, mut s.data)
+    let size = (out.len() - HEADER).to_u32()
+    std.bytes.store_u32_le_slice(mut out, 0, MAGIC)
+    std.bytes.store_u32_le_slice(mut out, 8, FORMATS[m.system().number()])
+    std.bytes.store_u32_le_slice(mut out, 12, size)
+    std.bytes.store_u64_le_slice(mut out, 16, id)
+    std.bytes.store_u64_le_slice(mut out, 24, now.utc)
+    let sum = std.hash.crc32(out[8..])
+    std.bytes.store_u32_le_slice(mut out, 4, sum)
+}
+
+priv fn System.number(system: System) -> u64 {
+    match system {
+        .Pocket => 0
+        .Color => 1
+        .Advance => 2
+    }
+}
+
+/// Loads a state into the running game. False: it cannot be used, and the game goes on unchanged. If
+/// `save_changed`, store the save first: the memory in the state replaces it.
+pub fn Machine.read_state(mut m: Machine, id: u64, state: [u8], now: Now) -> bool {
+    let .Some(time) = state_time(id, state) else { return false }
+    if std.bytes.load_u32_le(state, 8) != FORMATS[m.system().number()] || std.bytes.load_u32_le(state, 4) != std.hash.crc32(state[8..]) { return false }
+    let picture = m.frame().to_vec()
+    let dirty = m.dirty()
+    let before = chip.Sync.writer([])
+    m.sync(mut before)
+    let s = chip.Sync.reader(state.to_vec())
+    s.at = HEADER
+    m.sync(mut s)
+    let fits = s.ok && s.at == s.data.len()
+    if !fits {
+        let back = chip.Sync.reader(std.mem.take(mut before.data))
+        m.sync(mut back)
+        if m.boy.len() != 0 { m.boy[0].frame = move picture } else { m.advance[0].frame = move picture }
+        m.set_dirty(dirty)
+        return false
+    }
+    m.tint()
+    m.set_dirty(false)
+    m.unsaved = false
+    if m.boy.len() != 0 && now.utc > time { m.boy[0].advance_clock(now.utc - time) }
+    m.set_clock(now)
+    // The keys that are held now count, not those of then.
+    m.set_keys(m.keys)
+    true
+}
+
+/// When a state was written, for the menu. None: not a usable state of this game, judged by its header alone.
+pub fn state_time(id: u64, state: [u8]) -> Option<u64> {
+    if state.len() < HEADER || std.bytes.load_u32_le(state, 0) != MAGIC { return .None }
+    let format = std.bytes.load_u32_le(state, 8)
+    if !(format == FORMATS[0] || format == FORMATS[1] || format == FORMATS[2]) || std.bytes.load_u32_le(state, 12) != state.len() - HEADER || std.bytes.load_u64_le(state, 16) != id { return .None }
+    .Some(std.bytes.load_u64_le(state, 24))
+}

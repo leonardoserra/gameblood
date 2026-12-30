@@ -1,0 +1,181 @@
+namespace app
+
+/// A page without a browser, for tests and pictures: it answers commands from a store in memory.
+pub struct FakePage {
+    pub app: App
+    pub stored: Map<str, Vec<u8>>
+    /// RGBA pixels of the interface and of the LCD.
+    pub pixels: Vec<u8>
+    pub width: u64
+    pub height: u64
+    pub lcd: Vec<u8>
+    pub lcd_width: u64
+    pub now: f64
+    /// The last answer of `tick`.
+    pub wait: u32
+    /// Name and content of what was downloaded.
+    pub downloads: Vec<(str, Vec<u8>)>
+    pub picks: u32
+    pub vibrations: u32
+    pub playing: bool
+    /// Parts that the last `step` drew, and pairs of samples that it got.
+    pub parts: Vec<u64>
+    pub heard: u32
+    sound: Vec<u8>
+    /// Frames of the LCD so far.
+    pub frames: u32
+}
+
+pub const START_MS: f64 = 1_800_000_000_000.0
+
+pub fn FakePage.new() -> FakePage {
+    FakePage {
+        app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
+        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, playing: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), frames: 0
+    }
+}
+
+/// Sizes and insets in css px.
+pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, insets: [f32; 4], kind: u32) {
+    p.width = (width * scale).to_u64()
+    p.height = (height * scale).to_u64()
+    p.pixels = Vec.filled<u8>(p.width * p.height * 4, 0)
+    p.app.resize(width * scale, height * scale, scale.to_f32(), scale.to_f32(), insets, kind)
+    p.step(0.0)
+}
+
+/// The page is closed without a word and opened again. Only the store stays.
+pub fn FakePage.reload(mut p: FakePage) {
+    p.app = App.new(START_MS + p.now, 60)
+    p.playing = false
+    let screen = [p.width.to_u32(), p.height.to_u32()]
+    p.app.resize(screen[0], screen[1], 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    p.step(0.0)
+}
+
+/// `ms` later: one tick and all that follows from it.
+pub fn FakePage.step(mut p: FakePage, ms: f64) {
+    p.now += ms
+    p.wait = p.app.tick(p.now, 2400, 48000)
+    p.parts.clear()
+    p.heard = 0
+    p.refresh()
+}
+
+/// `count` animation frames at 60 Hz.
+pub fn FakePage.run(mut p: FakePage, count: u64) { for _ in 0..count { p.step(1000.0 / 60.0) } }
+
+pub fn FakePage.refresh(mut p: FakePage) {
+    loop {
+        let part = p.app.draw(mut p.pixels)
+        if part == 0 { break }
+        p.parts.push(part)
+    }
+    let size = p.app.lcd(mut p.lcd)
+    if size != 0 {
+        p.lcd_width = (size >> 16).to_u64()
+        p.frames += 1
+    }
+    p.heard += p.app.audio(mut p.sound)
+    let answers = p.obey()
+    if answers.len() == 0 { return }
+    for name in answers { p.answer(name) }
+    p.wait = p.app.tick(p.now, 2400, 48000)
+    p.refresh()
+}
+
+/// Runs all commands. Returns the names of the values to load.
+pub fn FakePage.obey(mut p: FakePage) -> Vec<str> {
+    let answers: Vec<str> = []
+    let line = [0u8; 256]
+    loop {
+        let length = p.app.command(mut line).to_u64()
+        if length == 0 { return answers }
+        let total = std.bytes.load_u32_le(line, 1)
+        let name = std.text.from_utf8_lossy(line[5..length])
+        match line[0] {
+            1 => {
+                let value = p.fetch(total)
+                p.stored.insert(move name, move value)
+            }
+            2 => answers.push(move name)
+            3 => { let _ = p.stored.remove(name) }
+            4 => p.picks += 1
+            5 => {
+                let value = p.fetch(total)
+                p.downloads.push((move name, move value))
+            }
+            6 => p.vibrations += 1
+            _ => p.playing = total != 0
+        }
+    }
+}
+
+priv fn FakePage.fetch(p: FakePage, total: u32) -> Vec<u8> {
+    let value = Vec.filled<u8>(total.to_u64(), 0)
+    let at: u64 = 0
+    while at < value.len() { at += p.app.data(at.to_u32(), mut value[at..]).to_u64() }
+    value
+}
+
+/// Gives a stored value to the app.
+pub fn FakePage.answer(mut p: FakePage, name: str) {
+    match p.stored.get_view(name) {
+        .Some(value) => {
+            p.app.receive(1, name, value.len().to_u32())
+            p.app.chunk(value.view_of())
+            p.app.received()
+        }
+        .None => p.app.receive(2, name, 0)
+    }
+}
+
+/// One file of a pick.
+pub fn FakePage.give(mut p: FakePage, name: str, data: [u8]) {
+    p.app.receive(0, name, data.len().to_u32())
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 0x4_0000, data.len())
+        p.app.chunk(data[at..end])
+        at = end
+    }
+    p.app.received()
+    for answer in p.obey() { p.answer(answer) }
+}
+
+/// A finger touches (0), moves (1) or lifts (2) at a place in css px.
+pub fn FakePage.finger(mut p: FakePage, id: u32, phase: u32, x: f32, y: f32) {
+    p.app.pointer(id, phase, true, x * p.app.screen.scale, y * p.app.screen.scale)
+}
+
+pub fn FakePage.tap(mut p: FakePage, rect: Rect) {
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    p.finger(1, 0, x, y)
+    p.step(10.0)
+    p.finger(1, 2, x, y)
+    p.step(10.0)
+}
+
+pub fn FakePage.type_key(mut p: FakePage, code: str) {
+    p.app.key(code, true)
+    p.step(10.0)
+    p.app.key(code, false)
+    p.step(10.0)
+}
+
+/// What the person sees: the interface with the LCD on it.
+pub fn FakePage.picture(p: FakePage) -> Vec<u8> {
+    let seen = p.pixels.clone()
+    let rect = p.app.lcd_rect()
+    if rect == 0 || p.lcd_width == 0 { return seen }
+    let size = lcd_size(p.app.system)
+    let (left, top, width, height) = (rect & 0xffff, rect >> 16 & 0xffff, rect >> 32 & 0xffff, rect >> 48)
+    for y in 0..height {
+        for x in 0..width {
+            let from = (y * size.height / height * size.width + x * size.width / width) * 4
+            std.bytes.store_u32_le_slice(mut seen, ((top + y) * p.width + left + x) * 4, std.bytes.load_u32_le(p.lcd, from))
+        }
+    }
+    seen
+}

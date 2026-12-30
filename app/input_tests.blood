@@ -1,0 +1,162 @@
+namespace app
+
+priv fn middle(rect: Rect) -> (f32, f32) { (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) }
+
+/// The keys the machine got for the last frame.
+priv fn felt(mut p: FakePage) -> u32 {
+    next_frame(mut p)
+    p.app.machine[0].keys
+}
+
+test "two thumbs steer and press, and each new press vibrates" {
+    let p = phone_with(counting_rom(1, false))
+    let at = p.app.layout()
+    let (x, y) = middle(at.cross)
+    p.finger(1, 0, x + 40.0, y)
+    assert felt(mut p) == RIGHT
+    let (ax, ay) = middle(at.a)
+    p.finger(2, 0, ax, ay)
+    assert felt(mut p) == RIGHT | A && p.vibrations == 2
+    p.finger(1, 1, x + 41.0, y)
+    assert felt(mut p) == RIGHT | A && p.vibrations == 2
+    p.finger(1, 2, x + 41.0, y)
+    assert felt(mut p) == A
+    p.finger(2, 3, ax, ay)
+    assert felt(mut p) == 0
+}
+
+test "a thumb slides from B over both to A" {
+    let p = phone_with(counting_rom(1, false))
+    let at = p.app.layout()
+    let (ax, ay) = middle(at.a)
+    let (bx, by) = middle(at.b)
+    p.finger(1, 0, bx, by)
+    assert felt(mut p) == B
+    let seen: Vec<u32> = []
+    for i in 0..=20u64 {
+        let t = i.to_f32() / 20.0
+        p.finger(1, 1, bx + (ax - bx) * t, by + (ay - by) * t)
+        let keys = felt(mut p)
+        if seen.len() == 0 || seen[seen.len() - 1] != keys { seen.push(keys) }
+    }
+    assert seen == [B, A | B, A]
+}
+
+test "a thumb that began on the cross steers until it lifts, also outside" {
+    let p = phone_with(counting_rom(1, false))
+    let (x, y) = middle(p.app.layout().cross)
+    p.finger(1, 0, x, y)
+    assert felt(mut p) == 0
+    for (dx, dy, keys) in [(300.0f32, 0.0f32, RIGHT), (-300.0, 0.0, LEFT), (0.0, -500.0, UP), (0.0, 200.0, DOWN), (200.0, -200.0, UP | RIGHT), (-90.0, 90.0, DOWN | LEFT)] {
+        p.finger(1, 1, x + dx, y + dy)
+        assert felt(mut p) == keys
+    }
+    p.finger(1, 2, x + 300.0, y)
+    assert felt(mut p) == 0
+}
+
+test "straight directions are 50 degrees wide, diagonals 40" {
+    let cross = Rect { x: 0.0, y: 0.0, w: 150.0, h: 150.0 }
+    let counts = [0u32; 256]
+    for degree in 0..360u64 {
+        let angle = (degree.to_f32() + 0.5) * std.f32.PI / 180.0
+        counts[cross_keys(cross, 75.0 + 50.0 * angle.cos(), 75.0 + 50.0 * angle.sin()).to_u64()] += 1
+    }
+    for key in [RIGHT, LEFT, UP, DOWN] { assert counts[key.to_u64()] == 50 }
+    for keys in [UP | RIGHT, UP | LEFT, DOWN | RIGHT, DOWN | LEFT] { assert counts[keys.to_u64()] == 40 }
+    assert cross_keys(cross, 75.0 + 13.0, 75.0) == 0 && cross_keys(cross, 75.0 + 14.0, 75.0) == RIGHT
+}
+
+test "a tap shorter than a frame still counts" {
+    let p = phone_with(counting_rom(1, false))
+    let (x, y) = middle(p.app.layout().start)
+    p.finger(1, 0, x, y)
+    p.finger(1, 2, x, y)
+    assert felt(mut p) == START
+    assert felt(mut p) == 0
+}
+
+test "nothing stays pressed when the menu, a call or a new size comes between" {
+    let p = phone_with(counting_rom(1, false))
+    let (x, y) = middle(p.app.layout().a)
+    p.finger(1, 0, x, y)
+    assert felt(mut p) == A
+    p.type_key("Escape")
+    p.finger(1, 2, x, y)
+    p.type_key("Escape")
+    assert p.app.view == .Game && felt(mut p) == 0
+
+    p.app.key("KeyX", true)
+    assert felt(mut p) == B
+    p.app.show(false, START_MS)
+    p.app.show(true, START_MS)
+    assert felt(mut p) == 0
+
+    p.finger(3, 0, x, y)
+    p.app.resize(844, 390, 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    assert felt(mut p) == 0
+}
+
+test "a key held in the menu does not reach the game" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    p.app.key("Enter", true)
+    assert p.app.view == .Game
+    assert felt(mut p) == 0
+    p.app.key("Enter", false)
+    p.app.key("Enter", true)
+    assert felt(mut p) == START
+}
+
+test "a held key that repeats neither deletes nor flickers" {
+    let p = phone_with(counting_rom(1, false))
+    for _ in 0..5 { p.app.key("Escape", true) }
+    assert p.app.view == .Menu
+    p.app.key("Escape", false)
+    p.type_key("ArrowUp")
+    // The last row is Library.
+    for _ in 0..5 { p.app.key("Enter", true) }
+    p.step(1.0)
+    assert p.app.view == .Library
+    p.app.key("Enter", false)
+    p.type_key("Delete")
+    p.type_key("ArrowDown")
+    for _ in 0..5 { p.app.key("Enter", true) }
+    assert p.app.view == .Sheet && p.app.index.games.len() == 1 && p.app.rows()[1].label == "Tap again to delete"
+}
+
+test "opposite arrow keys cancel out" {
+    let p = phone_with(counting_rom(1, false))
+    p.app.key("ArrowLeft", true)
+    p.app.key("ArrowRight", true)
+    p.app.key("ArrowUp", true)
+    assert felt(mut p) == UP
+}
+
+test "a gamepad hides the controls until the next touch" {
+    let p = phone_with(counting_rom(1, false))
+    let small = p.app.layout().lcd
+    p.app.gamepad(1, 0.0, -1.0)
+    assert felt(mut p) == A | UP
+    let bare = p.app.layout()
+    assert bare.lcd.w * bare.lcd.h >= small.w * small.h && bare.a.w == 0.0
+    p.app.gamepad(0, 0.0, 0.0)
+    p.finger(1, 0, 200.0, 600.0)
+    assert !p.app.keys.pad_in_use && felt(mut p) == 0
+    p.app.gamepad(1 << 16, 0.0, 0.0)
+    assert p.app.view == .Menu
+    // A resumes, and is not pressed in the game until it is new.
+    p.app.gamepad(1, 0.0, 0.0)
+    assert p.app.view == .Game && felt(mut p) == 0
+    p.app.gamepad(3, 0.0, 0.0)
+    assert felt(mut p) == B
+    p.app.gamepad(0, 0.0, 0.0)
+    p.app.gamepad(1, 0.0, 0.0)
+    assert felt(mut p) == A
+}
+
+test "the menu key opens the menu" {
+    let p = phone_with(counting_rom(1, false))
+    p.tap(p.app.layout().menu)
+    assert p.app.view == .Menu
+}

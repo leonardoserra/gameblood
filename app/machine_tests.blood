@@ -1,0 +1,466 @@
+namespace app
+
+const NOW: Now = Now { utc: 1_700_000_000, local: 1_700_003_600 }
+
+fn fresh_state(system: System) -> u32 {
+    let rom = Vec.filled<u8>(0x150, 0)
+    if system == .Color { rom[0x143] = 0x80 }
+    if system == .Advance { rom[3] = 0xea }
+    let m = Machine.new(move rom) catch { Refused { message } => return 0 }
+    let s = chip.Sync.writer([])
+    m.sync(mut s)
+    std.hash.crc32(s.data)
+}
+
+// If it fails after a change of what a machine writes, put the new numbers into FORMATS.
+test "the format numbers are those of the present states" {
+    assert FORMATS[0] == fresh_state(.Pocket)
+    assert FORMATS[1] == fresh_state(.Color)
+    assert FORMATS[2] == fresh_state(.Advance)
+}
+
+/// Opens the save memory, then changes the picture all the time.
+priv const BUSY: [u8; 20] = [
+    0x3e, 0x0a, 0xea, 0x00, 0x00, // RAM on
+    0x21, 0x00, 0xc0, 0x34, // INC (C000)
+    0x7e, 0xe0, 0x47, 0xe0, 0x43, // to BGP and SCX
+    0xe0, 0x12, 0xe0, 0x14, // to the first tone channel
+    0x18, 0xf1
+]
+
+/// Writes a rising number to the palette, to the tone channel and to the external work RAM.
+priv const ADVANCE_BUSY: [u32; 9] = [
+    0xe3a0_0405 // mov r0, 0x05000000
+    0xe3a0_1402 // mov r1, 0x02000000
+    0xe3a0_3404 // mov r3, 0x04000000
+    0xe3a0_4c01 // mov r4, 0x100
+    0xe5c3_4000 // strb r4, [r3]
+    0xe282_2001 // add r2, r2, 1
+    0xe1c0_20b0 // strh r2, [r0]
+    0xe481_2004 // str r2, [r1], 4
+    0xeaff_fffb // b to the add
+]
+
+/// Battery memory of 8 KB, or SRAM.
+fn game(system: System) -> Vec<u8> {
+    match system {
+        .Pocket => boy_rom(0x1b, 2, 0, BUSY)
+        .Color => boy_rom(0x1b, 2, 0x80, BUSY)
+        .Advance => {
+            let rom = advance_rom(0x1000, ADVANCE_BUSY)
+            for i in 0..8u64 { rom[0x800 + i] = b"SRAM_V11"[i] }
+            rom
+        }
+    }
+}
+
+fn played(system: System, frames: u64) -> Machine fails { Refused } {
+    let m = Machine.open(game(system), 1, [], [], NOW)?.machine
+    for _ in 0..frames { m.run_frame(true) }
+    move m
+}
+
+/// What the game does when it saves.
+fn save_in_game(mut m: Machine, value: u8) {
+    if m.boy.len() != 0 { m.boy[0].store(0xa000, value) } else { m.advance[0].store8(0x0e00_0000, value.to_u32()) }
+}
+
+fn saved(mut m: Machine) -> Vec<u8> {
+    let out: Vec<u8> = []
+    m.write_save(mut out, NOW)
+    out
+}
+
+fn state_of(mut m: Machine) -> Vec<u8> {
+    let out: Vec<u8> = []
+    m.write_state(1, mut out, NOW)
+    out
+}
+
+fn state_after(system: System, frames: u64) -> Vec<u8> fails { Refused } {
+    let m = played(system, frames)?
+    state_of(mut m)
+}
+
+/// Loading may bring the time of timers that stand still up to date. These games start none.
+fn same(mut a: Machine, mut b: Machine) -> bool {
+    a.wake(NOW)
+    b.wake(NOW)
+    if a.boy.len() == 0 {
+        for i in 0..4u64 {
+            a.advance[0].timers[i].at = 0
+            b.advance[0].timers[i].at = 0
+        }
+    }
+    state_of(mut a) == state_of(mut b)
+}
+
+/// Makes size and checksum right again.
+fn repair(mut state: Vec<u8>) {
+    let size = (state.len() - HEADER).to_u32()
+    std.bytes.store_u32_le_slice(mut state, 12, size)
+    let sum = std.hash.crc32(state[8..])
+    std.bytes.store_u32_le_slice(mut state, 4, sum)
+}
+
+priv const SYSTEMS: [System; 3] = [.Pocket, .Color, .Advance]
+
+test "the ROM decides which console runs" {
+    for system in SYSTEMS {
+        let m = Machine.new(game(system))?
+        assert m.system() == system
+        assert (m.width(), m.height()) == (if system == .Advance { (240, 160) } else { (160, 144) })
+        assert m.frame().len() == m.width().to_u64() * m.height().to_u64()
+    }
+    // A game for both consoles runs on Color.
+    assert Machine.new(boy_rom(0, 0, 0xc0, []))?.system() == .Color
+}
+
+test "a cartridge that cannot run is refused with a message" {
+    for (rom, message) in [
+        (boy_rom(0xff, 0, 0, []), "Cartridge chip HuC1 is not supported"), ([1u8], "Not a Game Boy file"), ([], "Not a Game Boy file")
+        (advance_rom(0x200_0004, []), "This file is too large")
+    ] {
+        let made = try Machine.open(rom.clone(), 1, [], [], NOW)
+        assert match made {
+            .Ok(_) => false
+            .Err(refused) => refused.message == message
+        }
+    }
+}
+
+test "the shades of a Pocket are colours" {
+    let m = Machine.new(game(.Pocket))?
+    assert m.frame()[0] == SHADES[0]
+    for _ in 0..10u64 {
+        m.run_frame(true)
+        for x in m.frame() { assert SHADES[0] == x || SHADES[1] == x || SHADES[2] == x || SHADES[3] == x }
+    }
+    // With the LCD off
+    m.boy[0].store(0xff40, 0)
+    m.run_frame(false)
+    assert m.frame()[0] == SHADES[0] && m.frame()[23039] == SHADES[0]
+}
+
+test "RGBA pixels span the whole range" {
+    let m = Machine.new(game(.Color))?
+    m.boy[0].frame[1] = 0x001f
+    m.boy[0].frame[2] = 0x4210
+    let out = Vec.filled<u8>(160 * 144 * 4, 0)
+    m.write_rgba(mut out)
+    assert out[..12].eq([255, 255, 255, 255, 255, 0, 0, 255, 132, 132, 132, 255])
+}
+
+test "opposite directions cancel out" {
+    for system in [System.Color, .Advance] {
+        let m = Machine.new(game(system))?
+        for (keys, seen) in [(0x31u32, 0x01u32), (0xc2, 0x02), (0xf0, 0), (0x50, 0x50), (0x70, 0x40)] {
+            m.set_keys(keys)
+            assert seen == if system == .Advance { (~m.advance[0].io[0x130 / 2]).to_u32() & 0x3ff } else { m.boy[0].joypad.keys.to_u32() }
+        }
+    }
+    let m = Machine.new(game(.Advance))?
+    m.set_keys(0x300)
+    assert m.advance[0].io[0x130 / 2] == 0x0ff
+}
+
+test "a frame with sound and picture allocates nothing" {
+    for system in SYSTEMS {
+        let m = played(system, 3)?
+        m.set_rate(48000)
+        let sound = Vec.filled<i16>(8192, 0)
+        let pixels = Vec.filled<u8>(240 * 160 * 4, 0)
+        let before = std.perf.heap_allocs()
+        for _ in 0..10u64 {
+            m.set_keys(1)
+            m.set_rate(48010)
+            m.run_frame(true)
+            assert m.take_sound(mut sound) > 790
+            m.write_rgba(mut pixels)
+            assert !m.take_writes()
+        }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "a game goes on from its state as if nothing had happened" {
+    for system in SYSTEMS {
+        let m = played(system, 20)?
+        let state = state_of(mut m)
+        assert state_time(1, state) is .Some(1_700_000_000)
+        let opened = Machine.open(game(system), 1, [], state, NOW)?
+        assert opened.resumed && !opened.save_refused
+        let copy = move opened.machine
+        // White until the first frame
+        assert copy.frame()[0] == (if system == .Advance { 0 } else if system == .Color { 0x7fff } else { SHADES[0] })
+        for _ in 0..20u64 {
+            m.run_frame(true)
+            copy.run_frame(true)
+            assert m.frame().eq(copy.frame())
+        }
+        assert same(mut m, mut copy)
+    }
+}
+
+test "writing a state again needs no new memory" {
+    let m = played(.Advance, 2)?
+    let out = state_of(mut m)
+    let before = std.perf.heap_allocs()
+    m.write_state(1, mut out, NOW)
+    assert std.perf.heap_allocs() == before
+}
+
+test "a state of another game, console or format is not used" {
+    for system in SYSTEMS {
+        let m = played(system, 2)?
+        let state = state_of(mut m)
+        assert state_time(2, state).is_none() && !m.read_state(2, state, NOW)
+        assert !m.read_state(1, state_after(if system == .Color { .Pocket } else { .Color }, 2)?, NOW)
+        for at in [0u64, 8] {
+            let other = state.clone()
+            other[at] ^= 1
+            repair(mut other)
+            assert state_time(1, other).is_none() && !m.read_state(1, other, NOW)
+        }
+        // What is wrong with the data shows only when it is loaded.
+        state[state.len() - 1] ^= 1
+        assert state_time(1, state).is_some() && !m.read_state(1, state, NOW)
+    }
+}
+
+test "a refused state leaves the running game as it was" {
+    for system in SYSTEMS {
+        let m = played(system, 5)?
+        let twin = played(system, 5)?
+        let cut = state_after(system, 7)?
+        cut.truncate(cut.len() - 1)
+        repair(mut cut)
+        assert !m.read_state(1, cut, NOW) && !m.save_changed()
+        save_in_game(mut m, 9)
+        save_in_game(mut twin, 9)
+        for longer in [false, true] {
+            let state = state_after(system, 7)?
+            if longer { state.push(0) } else { state.truncate(state.len() - 1) }
+            repair(mut state)
+            assert !m.read_state(1, state, NOW)
+            assert m.frame().eq(twin.frame()) && m.save_changed()
+        }
+        for _ in 0..3u64 {
+            m.run_frame(true)
+            twin.run_frame(true)
+        }
+        assert m.frame().eq(twin.frame())
+        assert saved(mut m) == saved(mut twin) && same(mut m, mut twin)
+    }
+}
+
+test "no damage to a state is fatal" (seed: u64) {
+    let system = SYSTEMS[seed % 3]
+    let m = played(system, 5)?
+    let state = state_of(mut m)
+    let random = seed * 0x9e37_79b9 + 88172645463325252
+    for round in 0..60u64 {
+        random ^= random << 13
+        random ^= random >> 7
+        random ^= random << 17
+        let wrong = state.clone()
+        if round % 3 == 0 {
+            wrong.truncate(random % state.len())
+            assert !m.read_state(1, wrong, NOW)
+            if wrong.len() >= HEADER {
+                repair(mut wrong)
+                assert !m.read_state(1, wrong, NOW)
+            }
+        } else {
+            let at = HEADER + (random >> 8) % (state.len() - HEADER)
+            wrong[at] ^= 1 + ((random >> 40) % 255).to_u8()
+            assert !m.read_state(1, wrong, NOW)
+            repair(mut wrong)
+            assert m.read_state(1, wrong, NOW)
+        }
+        m.run_frame(true)
+    }
+}
+
+test "the keys that are held count, not those in the state" {
+    for system in SYSTEMS {
+        let m = played(system, 2)?
+        m.set_keys(9)
+        let state = state_of(mut m)
+        m.set_keys(2)
+        assert m.read_state(1, state, NOW)
+        assert (if system == .Advance { m.advance[0].io[0x98] == 0x3fd } else { m.boy[0].joypad.keys == 2 })
+    }
+}
+
+test "a save lives on in the next session" {
+    for system in SYSTEMS {
+        let m = played(system, 1)?
+        assert !m.save_changed() && !m.take_writes()
+        save_in_game(mut m, 7)
+        assert m.save_changed() && m.take_writes() && !m.take_writes() && m.save_changed()
+        let save = saved(mut m)
+        assert !m.save_changed() && !m.take_writes()
+        assert save.len() == (if system == .Advance { 0x8000 } else { 0x2000 }) && save[0] == 7
+        let next = Machine.open(game(system), 1, save, [], NOW)?
+        assert !next.resumed && !next.save_refused && !next.machine.save_changed()
+        assert saved(mut next.machine) == save
+    }
+}
+
+test "a game without save memory has nothing to store" {
+    let m = Machine.open(boy_rom(0x1a, 2, 0, BUSY), 1, [], [], NOW)?.machine
+    m.run_frame(true)
+    save_in_game(mut m, 7)
+    assert !m.save_changed() && saved(mut m).len() == 0
+    let advance = Machine.open(advance_rom(0x1000, ADVANCE_BUSY), 1, [], [], NOW)?.machine
+    assert saved(mut advance).len() == 0
+}
+
+test "a save that does not fit is reported and changes nothing" {
+    for system in SYSTEMS {
+        let opened = Machine.open(game(system), 1, [1, 2, 3], [], NOW)?
+        assert opened.save_refused && !opened.machine.save_changed()
+        let first = played(system, 0)?
+        assert saved(mut opened.machine) == saved(mut first)
+    }
+}
+
+test "a newer save survives the loading of an older state" {
+    for system in SYSTEMS {
+        let m = played(system, 2)?
+        save_in_game(mut m, 1)
+        let store = saved(mut m)
+        let state = state_of(mut m)
+        save_in_game(mut m, 2)
+        assert m.take_writes()
+        store = saved(mut m)
+        assert m.read_state(1, state, NOW)
+        // The state has brought its own memory, which is no reason to store it.
+        assert !m.save_changed() && !m.take_writes() && saved(mut m)[0] == 1
+        let again = m.restart(store, NOW)?
+        assert !again.save_changed() && saved(mut again)[0] == 2
+    }
+}
+
+test "an opened state brings its own memory and changes no save" {
+    for system in SYSTEMS {
+        let m = played(system, 2)?
+        save_in_game(mut m, 1)
+        let state = state_of(mut m)
+        save_in_game(mut m, 2)
+        let opened = Machine.open(game(system), 1, saved(mut m), state, NOW)?
+        assert opened.resumed && !opened.machine.save_changed()
+        assert saved(mut opened.machine)[0] == 1
+        // With a damaged state the save counts.
+        state[1000] ^= 1
+        let plain = Machine.open(game(system), 1, saved(mut m), state, NOW)?
+        assert !plain.resumed && saved(mut plain.machine)[0] == 2
+    }
+}
+
+test "a restart begins like a first start" {
+    for system in SYSTEMS {
+        let m = played(system, 9)?.restart([], NOW)?
+        let first = played(system, 0)?
+        assert m.system() == system && state_of(mut m) == state_of(mut first) && m.frame().eq(first.frame())
+    }
+}
+
+test "the ROM is never in memory twice" {
+    let size: u64 = 0x80_0000
+    for kind in [System.Color, .Advance] {
+        let rom = Vec.with_capacity<u8>(size)
+        rom.push_bytes(game(kind))
+        rom.resize_u8(size - 5, 0x55)
+        let save: Vec<u8> = []
+        let before = std.perf.heap_bytes()
+        let m = Machine.open(move rom, 1, [], [], NOW)?.machine
+        let state = state_of(mut m)
+        assert m.read_state(1, state, NOW)
+        state.push(1)
+        repair(mut state)
+        assert !m.read_state(1, state, NOW)
+        let again = m.restart(save, NOW)?
+        again.run_frame(true)
+        // All that was allocated in all these steps together
+        assert std.perf.heap_bytes() - before < size
+    }
+}
+
+const HOUR: u64 = 3600
+
+fn later(seconds: u64) -> Now { Now { utc: NOW.utc + seconds, local: NOW.local + seconds } }
+
+/// Seconds on the clock of an MBC3 cartridge, without its days.
+fn boy_clock(mut m: Machine) -> u64 {
+    // Up to the present
+    m.boy[0].advance_clock(0)
+    let live = m.boy[0].cartridge.clock.live
+    live[0].to_u64() + 60 * live[1].to_u64() + HOUR * live[2].to_u64()
+}
+
+test "the clock of a cartridge goes on while nobody plays" {
+    let rom = boy_rom(0x10, 3, 0x80, BUSY)
+    let m = Machine.open(rom.clone(), 1, [], [], NOW)?.machine
+    m.wake(later(100))
+    assert boy_clock(mut m) == 100
+    // The machine itself has counted a part of the next time.
+    for _ in 0..600u64 { m.run_frame(false) }
+    m.wake(later(110))
+    assert boy_clock(mut m) == 110
+    m.wake(later(110))
+    assert boy_clock(mut m) == 110
+
+    let save: Vec<u8> = []
+    let state: Vec<u8> = []
+    // Without `wake`, as at the end of a long pause
+    m.write_state(1, mut state, later(200))
+    m.write_save(mut save, later(300))
+    let from_save = Machine.open(rom.clone(), 1, save, [], later(1000))?.machine
+    // A file holds whole seconds.
+    assert boy_clock(mut from_save) >= 999 && boy_clock(mut from_save) <= 1000
+    let from_state = Machine.open(move rom, 1, save, state, later(2000))?.machine
+    assert boy_clock(mut from_state) >= 1999 && boy_clock(mut from_state) <= 2000
+    from_state.wake(later(2005))
+    assert boy_clock(mut from_state) >= 2004 && boy_clock(mut from_state) <= 2005
+    assert from_state.read_state(1, state, later(3000)) && boy_clock(mut from_state) >= 2999
+}
+
+test "after fast forward the clock of a cartridge waits for the one on the wall" {
+    let m = Machine.open(boy_rom(0x10, 3, 0x80, BUSY), 1, [], [], NOW)?.machine
+    for _ in 0..1200u64 { m.run_frame(false) }
+    m.wake(later(5))
+    let ahead = boy_clock(mut m)
+    assert ahead <= 20
+    m.wake(later(1000))
+    assert boy_clock(mut m) >= 999 && boy_clock(mut m) <= 1000
+}
+
+test "a clock on the wall that is wrong does no harm" {
+    for system in SYSTEMS {
+        let state = state_after(system, 1)?
+        for time in [0u64, 1, 0xffff_ffff_ffff_ffff] {
+            let now = Now { utc: time, local: time }
+            let m = Machine.open(game(system), 1, [], state, now)?.machine
+            m.wake(NOW)
+            m.wake(now)
+            m.run_frame(true)
+            let _ = saved(mut m)
+        }
+    }
+    let m = Machine.open(boy_rom(0x10, 3, 0x80, BUSY), 1, [], [], NOW)?.machine
+    m.wake(Now { utc: 0xffff_ffff_ffff_ffff, local: 0 })
+    m.run_frame(true)
+}
+
+test "the clock of the Advance shows local time after a start, a state and a pause" {
+    let m = played(.Advance, 1)?
+    // Seconds since 2000
+    let start = NOW.local - 946_684_800
+    assert m.advance[0].clock.seconds == start
+    let state = state_of(mut m)
+    m.wake(later(50))
+    assert m.advance[0].clock.seconds == start + 50
+    assert m.read_state(1, state, later(70)) && m.advance[0].clock.seconds == start + 70
+}

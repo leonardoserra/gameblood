@@ -1,0 +1,114 @@
+namespace app
+
+/// Milliseconds of one frame, the same on all consoles: 59.7275 per second.
+priv const FRAME: f64 = 280896.0 / 16777.216
+
+/// Decides on every animation frame of the page how many frames the console runs and how fast its sound goes.
+/// Video leads: the display cannot wait, and a sound that is up to 0.5 % faster or slower is not heard.
+@derive(Copy)
+pub struct Pace {
+    /// The clock at the last tick, 0 after a pause.
+    priv last: f64
+    /// Average time between two refreshes of the display, and how many ticks it comes from.
+    priv interval: f64
+    priv known: f64
+    /// Ticks in a row that do not fit the average.
+    priv odd: u32
+    /// Refreshes per frame when the console runs in step with the display, otherwise 0.
+    priv locked: f64
+    /// Frames of the console that are due.
+    priv owed: f64
+    /// Frames that may be added to fill the queue of the sound.
+    priv spare: f64
+    /// Too much sound waits, so none is made.
+    priv full: bool
+}
+
+@derive(Copy)
+pub struct Step {
+    pub frames: u32
+    /// For `Machine.set_rate`
+    pub rate: u32
+}
+
+pub fn Pace.new() -> Pace {
+    Pace { last: 0.0, interval: FRAME, known: 0.0, odd: 0, locked: 0.0, owed: 0.0, spare: 2.0, full: false }
+}
+
+/// The game stood still. What is owed is forgotten.
+pub fn Pace.pause(mut p: Pace) {
+    p.last = 0.0
+    p.owed = 0.0
+    p.spare = 2.0
+}
+
+/// How many frames to run now, and the rate for `set_rate`. `speed` is 1, 2 or 4. `queued` is the sound that waits
+/// to be heard in samples per output, `sample_rate` 0 without a sound device.
+pub fn Pace.tick(mut p: Pace, now_ms: f64, queued: u32, sample_rate: u32, speed: u32) -> Step {
+    let passed = FRAME
+    if p.last > 0.0 {
+        passed = if now_ms > p.last { now_ms - p.last } else { 0.0 }
+        p.learn(passed)
+        p.lock()
+    }
+    if now_ms > p.last { p.last = now_ms }
+
+    // In step with the display, a refresh is exactly one part of a frame.
+    let pull = if p.locked == 0.0 { 1.0 } else { FRAME / (p.interval * p.locked) }
+    p.owed += passed * pull * speed.to_f64() / FRAME
+
+    let sound = sample_rate != 0 && speed == 1
+    let waiting = if sound { queued.to_f64() * 1000.0 / sample_rate.to_f64() } else { 0.0 }
+    p.spare = std.num.min(p.spare + passed / 4000.0, 2.0)
+    if sound && waiting < WANTED / 2.0 && p.spare >= 1.0 {
+        p.owed += 1.0
+        p.spare -= 1.0
+    }
+
+    // Half a refresh early, so that a tick that is a little early or late changes nothing.
+    let due = std.f64.floor(p.owed + if p.locked == 0.0 { 0.0 } else { 0.5 / p.locked })
+    let most = 2 * speed + 1
+    let frames = due.to_u32()
+    if frames > most {
+        frames = most
+        p.owed = 0.0
+    } else {
+        p.owed -= due
+        // The average is not exact: stay in the middle between two refreshes.
+        if p.locked != 0.0 { p.owed -= 0.05 * (p.owed - std.f64.round(p.owed * p.locked) / p.locked) }
+    }
+
+    if waiting > 4.0 * WANTED { p.full = true }
+    if waiting <= WANTED { p.full = false }
+    if !sound || p.full { return Step { frames, rate: 0 } }
+    let steer = std.num.clamp((WANTED - waiting) / WANTED, -1.0, 1.0) * 0.003
+    Step { frames, rate: (sample_rate.to_f64() / pull * (1.0 + steer)).to_u32() }
+}
+
+/// Milliseconds of sound that wait before a tick adds more. With what the tick adds, about 50 on average.
+priv const WANTED: f64 = 40.0
+
+priv fn Pace.learn(mut p: Pace, passed: f64) {
+    // A stall or a missed refresh says nothing about the display, but many say that it has changed.
+    if p.known > 0.0 && std.f64.abs(passed - p.interval) > p.interval * 0.25 + 3.0 {
+        p.odd += 1
+        if p.odd < 8 { return }
+        p.known = 0.0
+    }
+    p.odd = 0
+    // Over up to 4 seconds
+    p.known = std.num.min(p.known + 1.0, 4000.0 / std.num.max(p.interval, 1.0))
+    p.interval += (passed - p.interval) / p.known
+}
+
+/// In step when 1 to 4 refreshes take within 1 % of a frame. An average of less than 2 seconds is too vague.
+priv fn Pace.lock(mut p: Pace) {
+    let count = std.num.clamp(std.f64.round(FRAME / std.num.max(p.interval, 1.0)), 1.0, 4.0)
+    let error = std.f64.abs(p.interval * count / FRAME - 1.0)
+    // Some distance between in and out keeps it from switching back and forth.
+    if p.known * p.interval < 2000.0 || error > 0.01 {
+        p.locked = 0.0
+    } else if error < 0.008 {
+        p.locked = count
+    }
+}

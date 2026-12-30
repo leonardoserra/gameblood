@@ -1,0 +1,251 @@
+namespace app
+
+/// Draws what lies in the clip of `canvas`, on black. Everything follows from the state.
+fn App.draw_view(app: App, canvas: Canvas, mut pixels: [u8]) {
+    if app.motion is .Some(motion) {
+        app.draw_motion(canvas, mut pixels, motion)
+    } else {
+        match app.view {
+            .Library => app.draw_library(canvas, mut pixels)
+            .Sheet => {
+                app.draw_library(Canvas { light: 72, ..canvas }, mut pixels)
+                app.draw_sheet(canvas, mut pixels)
+            }
+            .Game => {
+                app.draw_controls(canvas, mut pixels)
+                // The game is still loading: its last frame stays.
+                if !app.started { app.draw_lcd(canvas, mut pixels) }
+            }
+            .Menu => {
+                let beside = app.room() != app.screen.safe()
+                app.draw_lcd(Canvas { light: if beside { 128 } else { 44 }, ..canvas }, mut pixels)
+                app.draw_rows(canvas, mut pixels)
+            }
+        }
+    }
+    app.draw_note(canvas, mut pixels)
+}
+
+/// The library fades out in the first half, the controls fade in in the second, and the cover grows over both.
+priv fn App.draw_motion(app: App, canvas: Canvas, mut pixels: [u8], motion: Motion) {
+    let light = ((1.0 - 2.0 * motion.at).abs() * 256.0).to_u32()
+    let faded = Canvas { light, ..canvas }
+    if motion.at < 0.5 { app.draw_library(faded, mut pixels) } else { app.draw_controls(faded, mut pixels) }
+    let size = lcd_size(app.system)
+    let area = area_of(between(motion.card, app.layout().lcd, motion.at), canvas.scale)
+    let radius = 10.0 * (1.0 - motion.at)
+    if app.picture.len() == size.width * size.height {
+        let seen = between(crop(size, motion.card), whole(size), motion.at)
+        canvas.picture(mut pixels, area, app.picture, size, seen)
+        canvas.cut_corners(mut pixels, area, radius)
+    } else {
+        Canvas { light: ((1.0 - motion.at) * 256.0).to_u32(), ..canvas }.round(mut pixels, area, radius, CARD)
+    }
+}
+
+priv fn whole(size: Size) -> Rect { Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() } }
+
+priv fn App.draw_lcd(app: App, canvas: Canvas, mut pixels: [u8]) {
+    let size = lcd_size(app.system)
+    if app.picture.len() != size.width * size.height { return }
+    canvas.picture(mut pixels, area_of(app.layout().lcd, canvas.scale), app.picture, size, whole(size))
+}
+
+priv fn App.draw_library(app: App, canvas: Canvas, mut pixels: [u8]) {
+    if !app.ready { return }
+    let count = app.index.games.len()
+    if count == 0 {
+        app.draw_empty(canvas, mut pixels)
+        return
+    }
+    let bottom = canvas.clip.bottom.to_f32() / canvas.scale
+    let top = canvas.clip.top.to_f32() / canvas.scale
+    for i in 0..count {
+        let card = app.card(i)
+        if card.y - 6.0 > bottom { break }
+        if card.y + card.h + TITLE < top { continue }
+        app.draw_card(canvas, mut pixels, i, card)
+    }
+    let add = add_button(app.screen)
+    if app.outline && app.selected == count { draw_outline(canvas, mut pixels, add, 28.0, accent(.Color)) }
+    draw_plus(canvas, mut pixels, add)
+}
+
+priv fn App.draw_card(app: App, canvas: Canvas, mut pixels: [u8], i: u64, card: Rect) {
+    let game: view Game = app.index.games[i]
+    let tint = accent(game.system)
+    let area = area_of(card, canvas.scale)
+    let size = lcd_size(game.system)
+    let known = app.covers.find_index { cover => cover.id == game.id }
+    if known is .Some(c) && app.covers[c].pixels.len() == size.width * size.height {
+        canvas.picture(mut pixels, area, app.covers[c].pixels, size, crop(size, card))
+        canvas.cut_corners(mut pixels, area, 10.0)
+    } else {
+        canvas.round(mut pixels, area, 10.0, CARD)
+        // While the cover is on its way there are no letters that would jump into a picture.
+        if known is .Some(c) && !app.covers[c].asked {
+            let letters = game.title[..std.num.min(game.title.len(), 2)].clone()
+            canvas.line(mut pixels, card, letters, if i == 0 { 8.0 } else { 4.0 }, tint, .Center)
+        }
+    }
+    // Behind a question it stays around the game that is asked about.
+    if app.outline && (if app.view == .Sheet { app.sheet.id == app.index.games[i].id } else { app.selected == i }) { draw_outline(canvas, mut pixels, card, 10.0, tint) }
+    let dot = Rect { x: card.x + 2.0, y: card.y + card.h + 12.0, w: 6.0, h: 6.0 }
+    canvas.round(mut pixels, area_of(dot, canvas.scale), 3.0, tint)
+    let title = Rect { x: card.x + 14.0, y: card.y + card.h + 4.0, w: card.w - 14.0, h: 22.0 }
+    canvas.line(mut pixels, title, game.title, if i == 0 { 2.0 } else { 1.6 }, TEXT, .Left)
+}
+
+/// 2 css px wide and 2 away from the shape.
+priv fn draw_outline(canvas: Canvas, mut pixels: [u8], rect: Rect, radius: f32, colour: u32) {
+    canvas.ring(mut pixels, area_of(rect.grown(4.0), canvas.scale), radius + 4.0, 2.0, colour)
+}
+
+priv fn draw_plus(canvas: Canvas, mut pixels: [u8], round: Rect) {
+    canvas.round(mut pixels, area_of(round, canvas.scale), round.w / 2.0, TEXT)
+    let long = (round.w * canvas.scale / 6.0).round().to_i32() * 2
+    let thick = std.num.max((round.w * canvas.scale / 38.0).round().to_i32() * 2, 2)
+    let area = area_of(round, canvas.scale)
+    let x = (area.left + area.right) / 2
+    let y = (area.top + area.bottom) / 2
+    canvas.fill(mut pixels, Area { left: x - long / 2, top: y - thick / 2, right: x + long / 2, bottom: y + thick / 2 }, BLACK)
+    canvas.fill(mut pixels, Area { left: x - thick / 2, top: y - long / 2, right: x + thick / 2, bottom: y + long / 2 }, BLACK)
+}
+
+priv fn App.draw_empty(app: App, canvas: Canvas, mut pixels: [u8]) {
+    let safe = app.screen.safe()
+    let middle = safe.y + safe.h / 2.0
+    draw_plus(canvas, mut pixels, Rect { x: safe.x + safe.w / 2.0 - 44.0, y: middle - 88.0, w: 88.0, h: 88.0 })
+    canvas.line(mut pixels, Rect { y: middle + 24.0, h: 24.0, ..safe }, "Add a game", 2.0, TEXT, .Center)
+    canvas.line(mut pixels, Rect { y: middle + 56.0, h: 20.0, ..safe }, "GB  GBC  GBA  ZIP", 1.6, DIM, .Center)
+    if !app.screen.in_safari { return }
+    let width = std.f32.min(safe.w - 32.0, 300.0)
+    let lines = canvas.wrapped("First: Share > Add to Home Screen. Safari deletes games that were not opened for 7 days.", width, 1.6)
+    let y = app.screen.floor() - 20.0 * lines.len().to_f32() - 8.0
+    draw_lines(canvas, mut pixels, Rect { x: safe.x + (safe.w - width) / 2.0, y, w: width, h: 20.0 }, lines, DIM)
+}
+
+priv fn Canvas.wrapped(canvas: Canvas, text: str, width: f32, size: f32) -> Vec<str> {
+    wrap(text, (width * canvas.scale).to_i32() / canvas.dot(size))
+}
+
+/// `first` is the place of the first line.
+priv fn draw_lines(canvas: Canvas, mut pixels: [u8], first: Rect, lines: Vec<str>, colour: u32) {
+    for i in 0..lines.len() {
+        canvas.line(mut pixels, Rect { y: first.y + first.h * i.to_f32(), ..first }, lines[i], 1.6, colour, .Center)
+    }
+}
+
+// The game
+
+priv fn App.draw_controls(app: App, canvas: Canvas, mut pixels: [u8]) {
+    if app.keys.pad_in_use { return }
+    let at = app.layout()
+    let keys = app.keys.shown
+    let tint = accent(app.system)
+    draw_cross(canvas, mut pixels, at.cross, keys, tint)
+    let hints = app.screen.keys
+    let small: f32 = if at.start.w < 80.0 { 1.4 } else { 2.0 }
+    let controls = [
+        Control { rect: at.a, key: A, label: "A", hint: "C", size: 2.6 }
+        Control { rect: at.b, key: B, label: "B", hint: "X", size: 2.6 }
+        Control { rect: at.l, key: L, label: "L", hint: "S", size: 2.0 }
+        Control { rect: at.r, key: R, label: "R", hint: "D", size: 2.0 }
+        Control { rect: at.select, key: SELECT, label: "SELECT", hint: "Bksp", size: small }
+        Control { rect: at.start, key: START, label: "START", hint: "Enter", size: small }
+        Control { rect: at.menu, key: 0, label: "", hint: "Esc", size: 1.4 }
+    ]
+    for control in controls {
+        let rect = control.rect
+        if rect.w == 0.0 { continue }
+        let on = keys & control.key != 0
+        canvas.round(mut pixels, area_of(rect, canvas.scale), rect.h / 2.0, if on { tint } else { FILL })
+        canvas.line(mut pixels, rect, control.label, control.size, if on { BLACK } else { DIM }, .Center)
+        if hints {
+            canvas.line(mut pixels, Rect { x: rect.x - 10.0, y: rect.y + rect.h + 4.0, w: rect.w + 20.0, h: 16.0 }, control.hint, 2.0, HINT, .Center)
+        }
+    }
+    for i in 0..3u64 {
+        let bar = Rect { x: at.menu.x + 13.0, y: at.menu.y + 8.0 + 5.0 * i.to_f32(), w: 14.0, h: 2.0 }
+        canvas.fill(mut pixels, area_of(bar, canvas.scale), DIM)
+    }
+}
+
+priv struct Control {
+    rect: Rect
+    key: u32
+    label: str
+    /// Its key on a keyboard.
+    hint: str
+    size: f32
+}
+
+priv fn draw_cross(canvas: Canvas, mut pixels: [u8], cross: Rect, keys: u32, tint: u32) {
+    let arm = cross.w * 0.34
+    let long = (cross.w - arm) / 2.0
+    canvas.round(mut pixels, area_of(Rect { x: cross.x, y: cross.y + long, w: cross.w, h: arm }, canvas.scale), 7.0, FILL)
+    canvas.round(mut pixels, area_of(Rect { x: cross.x + long, y: cross.y, w: arm, h: cross.w }, canvas.scale), 7.0, FILL)
+    let arms = [
+        (LEFT, Rect { x: cross.x, y: cross.y + long, w: long, h: arm })
+        (RIGHT, Rect { x: cross.x + long + arm, y: cross.y + long, w: long, h: arm })
+        (UP, Rect { x: cross.x + long, y: cross.y, w: arm, h: long })
+        (DOWN, Rect { x: cross.x + long, y: cross.y + long + arm, w: arm, h: long })
+    ]
+    for i in 0..4u64 {
+        if keys & arms[i].0 != 0 { canvas.round(mut pixels, area_of(arms[i].1, canvas.scale), 7.0, tint) }
+    }
+}
+
+// Lists
+
+priv fn App.draw_rows(app: App, canvas: Canvas, mut pixels: [u8]) {
+    let rows = app.rows()
+    let tint = accent(if app.view == .Menu { app.system } else { app.sheet_system() })
+    for i in 0..rows.len() {
+        let rect = app.row(i)
+        let chosen = i == app.selected
+        if chosen && app.outline {
+            let ring = Rect { x: rect.x - 12.0, y: rect.y + 3.0, w: rect.w + 24.0, h: rect.h - 6.0 }
+            canvas.ring(mut pixels, area_of(ring, canvas.scale), 10.0, 2.0, tint)
+        }
+        canvas.line(mut pixels, rect, rows[i].label, 2.0, if rows[i].dim { DIM } else if chosen { tint } else { TEXT }, .Left)
+        canvas.line(mut pixels, rect, rows[i].value, 2.0, DIM, .Right)
+    }
+}
+
+priv fn App.sheet_system(app: App) -> System {
+    if app.index.find(app.sheet.id) is .Some(i) { app.index.games[i].system } else { .Color }
+}
+
+priv fn App.draw_sheet(app: App, canvas: Canvas, mut pixels: [u8]) {
+    let room = app.room()
+    canvas.round(mut pixels, area_of(room.grown(4.0), canvas.scale), 14.0, FILL)
+    if app.index.find(app.sheet.id) is .Some(i) {
+        canvas.line(mut pixels, list_row(room, app.rows().len() + 1, 0), app.index.games[i].title, 2.0, DIM, .Left)
+    }
+    app.draw_rows(canvas, mut pixels)
+}
+
+// Messages
+
+/// The largest place that a message can take.
+fn App.note_place(app: App) -> Rect {
+    if app.view == .Game { return app.layout().note }
+    let safe = app.screen.safe()
+    let right = if app.view == .Library && app.index.games.len() != 0 { 88.0 } else { 16.0 }
+    let floor = app.screen.floor()
+    Rect { x: safe.x + 16.0, y: floor - 56.0, w: std.f32.max(safe.w - 16.0 - right, 1.0), h: 56.0 }
+}
+
+priv fn App.draw_note(app: App, canvas: Canvas, mut pixels: [u8]) {
+    if app.note == "" { return }
+    let place = app.note_place()
+    let lines = canvas.wrapped(app.note, place.w - 24.0, 1.6)
+    let height = 20.0 * lines.len().to_f32()
+    let widest: i32 = 0
+    for line in lines { widest = std.num.max(widest, text_width(line)) }
+    let width = (widest * canvas.dot(1.6)).to_f32() / canvas.scale + 24.0
+    let box = Rect { x: place.x + (place.w - width) / 2.0, y: place.y + (place.h - height - 12.0) / 2.0, w: width, h: height + 12.0 }
+    canvas.round(mut pixels, area_of(box, canvas.scale), 12.0, FILL)
+    draw_lines(canvas, mut pixels, Rect { x: box.x, y: box.y + 6.0, w: box.w, h: 20.0 }, lines, TEXT)
+}

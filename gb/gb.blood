@@ -120,7 +120,8 @@ pub fn Gb.new(move rom: Vec<u8>, model: Model) -> Gb fails { CartridgeError } {
 pub fn Gb.run_frame(mut gb: Gb, draw: bool) {
     gb.draw = draw
     gb.frame_done = false
-    gb.frame_end = gb.now + FRAME
+    // A sleeping Pocket notices VBlank early. The time of a frame must not run out just before the next one.
+    gb.frame_end = gb.now + FRAME + if gb.video.phase == .Off { 0 } else { NOTICE }
     gb.schedule()
     while !gb.frame_done { gb.step() }
     gb.frame_end = NEVER
@@ -155,7 +156,7 @@ pub fn Gb.save_data(mut gb: Gb, mut out: Vec<u8>, unix_seconds: u64) {
 /// the stamp in the file and `unix_seconds`.
 pub fn Gb.load_data(mut gb: Gb, data: [u8], unix_seconds: u64) -> bool {
     let size = gb.cartridge.ram.len()
-    let footer = gb.cartridge.has_clock && data.len() == size + FOOTER
+    let footer = gb.cartridge.has_clock && (data.len() == size + FOOTER || data.len() == size + OLD_FOOTER)
     if !gb.cartridge.battery || !(footer || data.len() == size) { return false }
     gb.cartridge.ram.clear()
     gb.cartridge.ram.push_bytes(data[..size])

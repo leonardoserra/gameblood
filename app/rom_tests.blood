@@ -1,0 +1,97 @@
+namespace app
+
+/// A game for the Pocket (or the Color): the shade of the screen follows A and B, and while A is held it counts in
+/// its battery memory. `tag` makes it different from others.
+priv fn counting_rom(tag: u8, color: bool) -> Vec<u8> {
+    let rom = Vec.filled<u8>(0x8000, 0)
+    std.slice.copy_from(mut rom[0x100..0x104], b"\x00\xc3\x50\x01")
+    let program = b"\x3e\x0a\xea\x00\x00\x3e\x10\xe0\x00\xf0\x00\xf0\x00\x2f\xe6\x0f\x47\x3e\x00\xe0\x68\x78\xe0\x69\x78\xe0\x47\xe6\x01\x28\xe6\x0c\x79\xea\x00\xa0\x18\xdf"
+    std.slice.copy_from(mut rom[0x150..0x150 + program.len()], program)
+    rom[0x134] = tag
+    if color { rom[0x143] = 0x80 }
+    // MBC1 with battery memory of 8 KB.
+    rom[0x147] = 3
+    rom[0x149] = 2
+    let sum: u8 = 0
+    for byte in rom[0x134..0x14d] { sum = sum.wrapping_sub(byte).wrapping_sub(1) }
+    rom[0x14d] = sum
+    rom
+}
+
+/// A game for the Advance: its first pixel follows the keys.
+priv fn keypad_rom(tag: u8) -> Vec<u8> {
+    let rom = Vec.filled<u8>(0x4000, 0)
+    rom[0xa0] = tag
+    rom[0xb2] = 0x96
+    std.bytes.store_u32_le_slice(mut rom, 0, 0xea00_002e)
+    let program = [0xe3a0_0301u32, 0xe3a0_1b01, 0xe381_1003, 0xe1c0_10b0, 0xe3a0_2406, 0xe590_3130, 0xe1c2_30b0, 0xeaff_fffc]
+    for i in 0..8u64 { std.bytes.store_u32_le_slice(mut rom, 0xc0 + i * 4, program[i]) }
+    rom
+}
+
+/// A phone in portrait whose library is empty.
+priv fn phone() -> FakePage {
+    let p = FakePage.new()
+    p.resize(390, 844, 1, [59.0, 0.0, 34.0, 0.0], 0)
+    p
+}
+
+/// A phone on which a new game has just started.
+priv fn phone_with(rom: Vec<u8>) -> FakePage {
+    let p = phone()
+    p.give("Alpha (USA).gb", rom)
+    p.step(0.0)
+    p.run(20)
+    p
+}
+
+/// The byte that `counting_rom` counts in, as the machine has it.
+priv fn counted(p: FakePage) -> u8 { p.app.machine[0].boy[0].cartridge.ram[0] }
+
+/// Ticks until the machine has run once more: some ticks at 60 Hz bring no frame of 59.73 Hz.
+priv fn next_frame(mut p: FakePage) {
+    let before = p.app.machine[0].boy[0].now
+    while p.app.machine[0].boy[0].now == before { p.run(1) }
+}
+
+priv fn hold_a(mut p: FakePage, frames: u64) {
+    p.app.key("KeyC", true)
+    p.run(frames)
+    p.app.key("KeyC", false)
+    next_frame(mut p)
+}
+
+/// Opens the menu if it is closed and takes the row.
+priv fn pick(mut p: FakePage, label: str) {
+    if p.app.view == .Game { p.type_key("Escape") }
+    let i = p.app.rows().find_index { row => row.label == label }
+    if i is .Some(at) { p.tap(p.app.row(at)) } else { assert label == "a row of this list" }
+}
+
+/// An archive with one stored file.
+priv fn zip_of(name: str, data: [u8]) -> Vec<u8> {
+    let zip: Vec<u8> = []
+    for central in [false, true] {
+        let start = zip.len().to_u32()
+        zip.push_u32_le(if central { 0x0201_4b50 } else { 0x0403_4b50 })
+        if central { zip.push_u16_le(20) }
+        // Version, flags, method, time and date.
+        for x in [20u16, 0, 0, 0, 0] { zip.push_u16_le(x) }
+        for x in [std.hash.crc32(data), data.len().to_u32(), data.len().to_u32()] { zip.push_u32_le(x) }
+        zip.push_u16_le(name.len().to_u16())
+        zip.push_u16_le(0)
+        if central { zip.push_bytes([0u8; 14]) }
+        for i in 0..name.len() { zip.push(name.byte(i)) }
+        if !central {
+            zip.push_bytes(data)
+            continue
+        }
+        let size = zip.len().to_u32() - start
+        zip.push_u32_le(0x0605_4b50)
+        for x in [0u16, 0, 1, 1] { zip.push_u16_le(x) }
+        zip.push_u32_le(size)
+        zip.push_u32_le(start)
+        zip.push_u16_le(0)
+    }
+    zip
+}

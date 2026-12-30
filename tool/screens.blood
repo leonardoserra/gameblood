@@ -1,0 +1,100 @@
+namespace tool
+
+/// Size in css px, pixels per css px, insets (top, right, bottom, left), kind of device.
+priv struct Device {
+    name: str
+    width: u32
+    height: u32
+    scale: u32
+    insets: [f32; 4]
+    kind: u32
+}
+
+priv struct Rom {
+    name: str
+    data: Vec<u8>
+}
+
+/// Draws every screen on every size of device. The first game of each console is shown in the game view.
+fn draw_screens(folder: str, paths: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all(folder)?
+    let roms: Vec<Rom> = []
+    for path in paths {
+        let slash = path.rfind("/") ?? 0
+        roms.push(Rom { name: path[slash..].clone(), data: std.sys.Fs.read(path)? })
+    }
+    let devices = [
+        Device { name: "phone", width: 390, height: 844, scale: 2, insets: [59.0, 0.0, 34.0, 0.0], kind: 0 }
+        Device { name: "phone-wide", width: 844, height: 390, scale: 2, insets: [0.0, 0.0, 21.0, 0.0], kind: 0 }
+        Device { name: "phone-notch", width: 844, height: 390, scale: 2, insets: [0.0, 59.0, 21.0, 59.0], kind: 0 }
+        Device { name: "tablet", width: 820, height: 1180, scale: 2, insets: [24.0, 0.0, 20.0, 0.0], kind: 0 }
+        Device { name: "desktop", width: 1440, height: 900, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 1 }
+        Device { name: "small", width: 320, height: 480, scale: 1, insets: [0.0, 0.0, 0.0, 0.0], kind: 0 }
+    ]
+    for device in devices { device.draw(folder, roms)? }
+}
+
+priv fn Device.draw(device: Device, folder: str, roms: Vec<Rom>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    let page = app.FakePage.new()
+    page.resize(device.width, device.height, device.scale, device.insets, if device.kind == 0 { 2 } else { device.kind })
+    save(page, folder, device.name, "1-empty")?
+    page.resize(device.width, device.height, device.scale, device.insets, device.kind)
+    for i in 0..roms.len() {
+        page.give(roms[i].name, roms[i].data)
+        page.step(0.0)
+        // One was never played.
+        if i == 0 {
+            page.type_key("Escape")
+            continue
+        }
+        page.run(20)
+        for tap in 0..24u64 {
+            let code = if tap % 3 == 2 { "KeyC" } else { "Enter" }
+            page.app.key(code, true)
+            page.run(4)
+            page.app.key(code, false)
+            page.run(24)
+        }
+        let system = match page.app.shown_system() {
+            .Pocket => "pocket"
+            .Color => "color"
+            .Advance => "advance"
+        }
+        page.app.key("ArrowRight", true)
+        page.app.key("KeyC", true)
+        page.step(0.0)
+        save(page, folder, device.name, "4-game-$system-pressed-$i")?
+        page.app.key("ArrowRight", false)
+        page.app.key("KeyC", false)
+        page.step(0.0)
+        save(page, folder, device.name, "3-game-$system-$i")?
+        page.type_key("Escape")
+        save(page, folder, device.name, "5-menu-$system-$i")?
+        page.type_key("ArrowDown")
+        page.type_key("Enter")
+        save(page, folder, device.name, "5-saved-$system-$i")?
+        page.type_key("Escape")
+        page.type_key("ArrowUp")
+        page.type_key("Enter")
+        page.run(20)
+    }
+    save(page, folder, device.name, "2-library")?
+    page.type_key("ArrowRight")
+    page.type_key("ArrowRight")
+    save(page, folder, device.name, "2-library-keys")?
+    page.type_key("Delete")
+    save(page, folder, device.name, "6-sheet")?
+    page.type_key("Escape")
+    page.app.key("Enter", true)
+    page.step(16.0)
+    for i in 1..5u64 {
+        page.step(30.0)
+        save(page, folder, device.name, "7-opening-$i")?
+    }
+}
+
+priv fn save(page: app.FakePage, folder: str, device: str, screen: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    let path = "$folder/$device-$screen.png"
+    write_png(path, page.width, page.height, page.picture())?
+    std.sys.Stdio.write_out("$path\n")?
+}

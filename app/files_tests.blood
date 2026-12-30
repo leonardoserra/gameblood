@@ -1,0 +1,241 @@
+namespace app
+
+/// A cartridge with a valid header.
+fn boy_rom(kind: u8, ram: u8, color: u8, code: [u8]) -> Vec<u8> {
+    let rom = Vec.filled<u8>(0x8000, 0)
+    for i in 0..5u64 { rom[0x40 + i * 8] = 0xd9 }
+    rom[0x100] = 0xc3
+    rom[0x101] = 0x50
+    rom[0x102] = 0x01
+    rom[0x143] = color
+    rom[0x147] = kind
+    rom[0x149] = ram
+    let sum: u8 = 0
+    for i in 0x134..0x14du64 { sum = sum.wrapping_sub(rom[i]).wrapping_sub(1) }
+    rom[0x14d] = sum
+    for i in 0..code.len() { rom[0x150 + i] = code[i] }
+    rom
+}
+
+/// `size` bytes that begin with a loop of ARM instructions behind the header.
+fn advance_rom(size: u64, code: [u32]) -> Vec<u8> {
+    let rom = Vec.filled<u8>(size, 0)
+    std.bytes.store_u32_le_slice(mut rom, 0, 0xea00_002e)
+    rom[0xb2] = 0x96
+    for i in 0..code.len() { std.bytes.store_u32_le_slice(mut rom, 0xc0 + 4 * i, code[i]) }
+    rom
+}
+
+priv struct Packed {
+    name: str
+    data: Vec<u8>
+    method: u16
+}
+
+priv fn number(mut out: Vec<u8>, x: u64, count: u64) { for i in 0..count { out.push((x >> (8 * i)).to_u8()) } }
+
+fn zip(files: Vec<Packed>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let directory: Vec<u8> = []
+    for file in files {
+        let packed = if file.method == 8 { std.compress.deflate.deflate(file.data) } else { file.data.clone() }
+        let local = out.len()
+        let name = std.bytes.of_str(file.name)
+        let common: Vec<u8> = []
+        number(mut common, 20, 2)
+        number(mut common, 0, 2)
+        number(mut common, file.method.to_u64(), 2)
+        number(mut common, 0, 4)
+        number(mut common, std.hash.crc32(file.data).to_u64(), 4)
+        number(mut common, packed.len(), 4)
+        number(mut common, file.data.len(), 4)
+        number(mut common, name.len(), 2)
+        number(mut common, 0, 2)
+        out.push_bytes(b"PK\x03\x04")
+        out.push_bytes(common)
+        out.push_bytes(name)
+        out.push_bytes(packed)
+        directory.push_bytes(b"PK\x01\x02")
+        number(mut directory, 20, 2)
+        directory.push_bytes(common)
+        directory.push_bytes([0u8; 10])
+        number(mut directory, local, 4)
+        directory.push_bytes(name)
+    }
+    let at = out.len()
+    out.push_bytes(directory)
+    out.push_bytes(b"PK\x05\x06")
+    number(mut out, 0, 4)
+    number(mut out, files.len(), 2)
+    number(mut out, files.len(), 2)
+    number(mut out, directory.len(), 4)
+    number(mut out, at, 4)
+    number(mut out, 0, 2)
+    out
+}
+
+fn said(file: File) -> str {
+    match file.content {
+        .Game(system) => match system {
+            .Pocket => "pocket"
+            .Color => "color"
+            .Advance => "advance"
+        }
+        .Save => "save"
+        .Bad(message) => message.clone()
+    }
+}
+
+test "the content of a file tells the console" {
+    assert said(read_file("a.gb", boy_rom(0, 0, 0, []))) == "pocket"
+    assert said(read_file("a.gb", boy_rom(0, 0, 0x80, []))) == "color"
+    assert said(read_file("a.gb", advance_rom(0x200, []))) == "advance"
+    assert said(read_file("a", boy_rom(0, 0, 0xc0, []))) == "color"
+    assert said(read_file("a.bin", advance_rom(0x1234, []))) == "advance"
+}
+
+test "without a valid header the extension speaks for a game" {
+    let rom = boy_rom(0, 0, 0, [])
+    rom[0x14d] ^= 1
+    assert said(read_file("a.GB", rom.clone())) == "pocket"
+    assert said(read_file("a.gba", rom.clone())) == "Not a Game Boy file"
+    assert said(read_file("a.txt", move rom)) == "Not a Game Boy file"
+    let advance = advance_rom(0x1000, [])
+    advance[0xb2] = 0
+    assert said(read_file("a.gba", advance.clone())) == "advance"
+    assert said(read_file("a.gb", move advance)) == "Not a Game Boy file"
+}
+
+test "files that are no games get a message" {
+    assert said(read_file("a.gb", [])) == "This file is empty"
+    assert said(read_file("a.gb", [1, 2, 3])) == "Not a Game Boy file"
+    assert said(read_file("a.jpg", Vec.filled<u8>(0x8001, 0xff))) == "Not a Game Boy file"
+    assert said(read_file("a.gb", boy_rom(0xff, 0, 0, []))) == "Cartridge chip HuC1 is not supported"
+    assert said(read_file("a.gb", boy_rom(0x55, 0, 0, []))) == "Cartridge chip 0x55 is not supported"
+    assert said(read_file("a.gba", advance_rom(0x200_0001, []))) == "This file is too large"
+    assert said(read_file("a.zip", Vec.filled<u8>(0x400_0001, 0))) == "This file is too large"
+    assert said(read_file("a.zip", [])) == "This archive is damaged"
+    assert said(read_file("a.zip", Vec.filled<u8>(100, 0))) == "This archive is damaged"
+}
+
+test "a saved game is known by its extension" {
+    for name in ["a.SAV", "a.srm"] {
+        assert said(read_file(name, boy_rom(0, 0, 0, []))) == "save"
+        assert said(read_file("a.zip", zip([Packed { name: name.clone(), data: [7], method: 0 }]))) == "save"
+    }
+}
+
+test "the first game comes out of an archive with its own name" {
+    let rom = boy_rom(0, 0, 0, [1, 2, 3])
+    let other = boy_rom(0, 0, 0x80, [])
+    for method in [0u16, 8] {
+        let data = zip([
+            Packed { name: "__MACOSX/x/._One.gb", data: [1], method: 0 }
+            Packed { name: "__MACOSX/Two.gbc", data: [1], method: 0 }
+            Packed { name: "x/", data: [], method: 0 }
+            Packed { name: "x/.hidden.gb", data: [1], method }
+            Packed { name: "x/One.sav", data: [7, 8], method }
+            Packed { name: "x/readme.txt", data: [1, 2], method }
+            Packed { name: "x/One.gb", data: rom.clone(), method }
+            Packed { name: "x/Two.gbc", data: other.clone(), method }
+        ])
+        // Many archives carry the name of the game that they hold.
+        for name in ["pack.zip", "pack.gb"] {
+            let file = read_file(name, data.clone())
+            assert file.name == "One.gb" && said(file) == "pocket"
+            assert file.data == rom
+        }
+    }
+}
+
+test "an archive without a game gives its save" {
+    let file = read_file("a.zip", zip([Packed { name: "a.txt", data: [1], method: 0 }, Packed { name: "b/c.sav", data: [7, 8], method: 8 }, Packed { name: "d.sav", data: [9], method: 0 }]))
+    assert file.name == "c.sav" && said(file) == "save" && file.data == [7, 8]
+    assert said(read_file("a.zip", zip([Packed { name: "a.txt", data: [1], method: 0 }]))) == "No game in this archive"
+    assert said(read_file("a.zip", zip([]))) == "No game in this archive"
+    assert said(read_file("a.zip", zip([Packed { name: "a.gb", data: [], method: 0 }]))) == "This file is empty"
+}
+
+test "locked and unknown archives are named" {
+    let data = zip([Packed { name: "a.gb", data: boy_rom(0, 0, 0, []), method: 0 }])
+    let entry = data.len() - 22 - 46 - 4
+    let locked = data.clone()
+    locked[entry + 8] = 1
+    assert said(read_file("a.zip", move locked)) == "This kind of archive cannot be read"
+    data[entry + 10] = 9
+    assert said(read_file("a.zip", move data)) == "This kind of archive cannot be read"
+}
+
+test "sizes and checksums of an archive are checked" {
+    for method in [0u16, 8] {
+        let data = zip([Packed { name: "a.gb", data: boy_rom(0, 0, 0, []), method }])
+        let entry = data.len() - 22 - 46 - 4
+        // Checksum, size, place, packed size
+        for at in [16u64, 24, 42, 20] {
+            // A compressed file knows its own end.
+            if at == 20 && method == 8 { continue }
+            for change in [1u8, 0xff] {
+                let wrong = data.clone()
+                wrong[entry + at] ^= change
+                assert said(read_file("a.zip", move wrong)) == "This archive is damaged"
+            }
+        }
+        data[entry + 27] = 0x40
+        assert said(read_file("a.zip", move data)) == "This file is too large"
+    }
+}
+
+test "names in any character set are taken" {
+    let data = zip([Packed { name: "Pok_mon.gb", data: boy_rom(0, 0, 0, []), method: 0 }])
+    let entry = data.len() - 22 - 46 - 10
+    data[entry + 46 + 3] = 0x82
+    let file = read_file("a.zip", move data)
+    assert said(file) == "pocket" && file.name.ends_with("mon.gb") && title_of(file.name).ends_with("mon")
+}
+
+test "an archive with a comment is read" {
+    let data = zip([Packed { name: "a.gb", data: boy_rom(0, 0, 0, []), method: 8 }])
+    data.push_bytes(Vec.filled<u8>(0xffff, 'x'))
+    assert said(read_file("a.zip", move data)) == "pocket"
+}
+
+test "no damage to an archive is fatal, and none goes through unnoticed" {
+    let small = boy_rom(0, 0, 0, [1, 2, 3])
+    small.truncate(0x160)
+    for method in [0u16, 8] {
+        let data = zip([Packed { name: "a.gb", data: small.clone(), method }, Packed { name: "b.gb", data: small.clone(), method }])
+        for size in 0..data.len() {
+            let cut = read_file("a.zip", data[..size].to_vec())
+            assert cut.content is .Bad(_)
+        }
+        for at in 0..data.len() {
+            for change in [1u8, 0x80, 0xff] {
+                let wrong = data.clone()
+                wrong[at] ^= change
+                let file = read_file("a.zip", move wrong)
+                assert file.content is .Bad(_) || file.data == small
+            }
+        }
+    }
+}
+
+test "a title is the name without what only collectors need" {
+    assert title_of("Kirby_-_Demo (USA) [!].gb") == "Kirby - Demo"
+    assert title_of("games/x\\Dr. Mario.gb") == "Dr. Mario"
+    assert title_of("Dr. Mario") == "Dr. Mario"
+    assert title_of("(USA).gb") == "(USA)"
+    assert title_of("Half (open.gba") == "Half (open"
+    assert title_of("A (Rev 1) B.gbc") == "A B"
+    assert title_of("Pokémon.gb") == "Pokémon"
+    assert title_of(".gb") == ".gb"
+}
+
+test "a save and its game have the same stem" {
+    assert stem_of("a/b/Kirby (USA).sav") == "Kirby (USA)" && stem_of("Kirby (USA).gb") == "Kirby (USA)"
+    assert stem_of("") == "" && stem_of(".") == "." && stem_of("a.") == "a."
+}
+
+test "the number of a game is the start of its BLAKE3 hash" {
+    // Of no bytes: af1349b9f5f9a1a6...
+    assert id_of([]) == 0xaf13_49b9_f5f9_a1a6
+}

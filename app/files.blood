@@ -1,0 +1,179 @@
+namespace app
+
+priv const LARGEST_GAME: u64 = 0x200_0000
+priv const LARGEST_ARCHIVE: u64 = 0x400_0000
+
+pub enum Content {
+    Game { system: System }
+    Save
+    /// The message is ready to be shown.
+    Bad { message: str }
+}
+
+pub struct File {
+    pub name: str
+    pub content: Content
+    pub data: Vec<u8>
+}
+
+/// Judges a file by its content, and takes the first game out of an archive, or the first save if there is none.
+/// The name is then that of the file inside.
+pub fn read_file(name: str, move data: Vec<u8>) -> File {
+    // Archives come first: many carry the name of a game.
+    if data.len() >= 4 && data[..2].eq(b"PK") && (data[2..4].eq(b"\x03\x04") || data[2..4].eq(b"\x05\x06")) || extension(name) == "zip" {
+        if data.len() > LARGEST_ARCHIVE { return bad(name, "This file is too large") }
+        let inside = unpack(data) catch { Refused { message } => return bad(name, message) }
+        return judge(move inside.0, move inside.1)
+    }
+    judge(name.clone(), move data)
+}
+
+priv fn bad(name: str, message: str) -> File { File { name: name.clone(), content: .Bad(message.clone()), data: [] } }
+
+priv fn judge(move name: str, move data: Vec<u8>) -> File {
+    if data.len() == 0 { return bad(name, "This file is empty") }
+    if data.len() > LARGEST_GAME { return bad(name, "This file is too large") }
+    let kind = extension(name)
+    // Any bytes can be a saved game.
+    if is_save(kind) { return File { name, content: .Save, data } }
+    // The checksum of a Game Boy header is one byte. Under a foreign name the size of whole banks has to fit too.
+    let valid = is_advance(data) && data[0xb2] == 0x96 || is_boy(data) && (is_game(kind) || data.len() % 0x4000 == 0)
+    if !valid && !is_game(kind) { return bad(name, "Not a Game Boy file") }
+    // A console with the header alone tells what it thinks of the cartridge.
+    let made = try Machine.new(data[..std.num.min(data.len(), 0x150)].to_vec())
+    match made {
+        .Ok(m) => {
+            let system = m.system()
+            // Without a valid header only the name speaks for a game, so both have to agree.
+            if !valid && (system == .Advance) != (kind == "gba") { return bad(name, "Not a Game Boy file") }
+            File { name, content: .Game(system), data }
+        }
+        .Err(refused) => bad(name, if valid { refused.message } else { "Not a Game Boy file" })
+    }
+}
+
+priv fn is_game(kind: str) -> bool { kind == "gb" || kind == "gbc" || kind == "gba" }
+
+/// RetroArch calls the same file `.srm`.
+priv fn is_save(kind: str) -> bool { kind == "sav" || kind == "srm" }
+
+/// Takes the first game out of a ZIP archive, or the first save if it holds no game. The archive and the game are
+/// in memory together, nothing else.
+priv fn unpack(data: [u8]) -> (str, Vec<u8>) fails { Refused } {
+    let size = data.len()
+    if size < 22 { fail damaged() }
+    // The end record is the last thing in the file, before a comment of up to 64 KB.
+    let end = size - 22
+    while std.bytes.load_u32_le(data, end) != 0x0605_4b50 {
+        if end == 0 || size - end > 0x1_0016 { fail damaged() }
+        end -= 1
+    }
+    let entry = std.bytes.load_u32_le(data, end + 16).to_u64()
+    let save: Option<u64> = .None
+    for _ in 0..std.bytes.load_u16_le(data, end + 10) {
+        if entry + 46 > size || std.bytes.load_u32_le(data, entry) != 0x0201_4b50 { fail damaged() }
+        let name = entry_name(data, entry)?
+        let kind = extension(name)
+        let hidden = name.starts_with("__MACOSX/") || base_of(name).starts_with(".")
+        if !hidden && is_game(kind) { return extract(data, entry)? }
+        if !hidden && is_save(kind) && save.is_none() { save = .Some(entry) }
+        entry += 46 + field(data, entry + 28) + field(data, entry + 30) + field(data, entry + 32)
+    }
+    let .Some(at) = save else { fail Refused { message: "No game in this archive" } }
+    extract(data, at)?
+}
+
+priv fn damaged() -> Refused { Refused { message: "This archive is damaged" } }
+
+priv fn field(data: [u8], at: u64) -> u64 { std.bytes.load_u16_le(data, at).to_u64() }
+
+/// With its folders. Old archives use other character sets than UTF-8.
+priv fn entry_name(data: [u8], entry: u64) -> str fails { Refused } {
+    let end = entry + 46 + field(data, entry + 28)
+    if end > data.len() { fail damaged() }
+    std.text.from_utf8_lossy(data[entry + 46..end])
+}
+
+/// `entry` is its place in the directory, which has been checked.
+priv fn extract(data: [u8], entry: u64) -> (str, Vec<u8>) fails { Refused } {
+    let method = field(data, entry + 10)
+    let packed = std.bytes.load_u32_le(data, entry + 20).to_u64()
+    let size = std.bytes.load_u32_le(data, entry + 24).to_u64()
+    let local = std.bytes.load_u32_le(data, entry + 42).to_u64()
+    if field(data, entry + 8) & 1 != 0 || method != 0 && method != 8 { fail Refused { message: "This kind of archive cannot be read" } }
+    if size > LARGEST_GAME { fail Refused { message: "This file is too large" } }
+    if local + 30 > data.len() || std.bytes.load_u32_le(data, local) != 0x0403_4b50 { fail damaged() }
+    let start = local + 30 + field(data, local + 26) + field(data, local + 28)
+    if start + packed > data.len() { fail damaged() }
+    let content = Vec.with_capacity<u8>(gba.padded_size(size))
+    if method == 0 {
+        content.push_bytes(data[start..start + packed])
+    } else {
+        let scratch = std.compress.deflate.InflateScratch.new()
+        let options = std.compress.deflate.Options { max_out: size, size_hint: size }
+        std.compress.deflate.inflate_consumed_with_scratch_into(data[start..start + packed], options, std.compress.deflate.WINDOW, mut scratch, mut content) catch { _ => fail damaged() }
+    }
+    if content.len() != size || std.hash.crc32(content) != std.bytes.load_u32_le(data, entry + 16) { fail damaged() }
+    (base_of(entry_name(data, entry)?), move content)
+}
+
+/// The name without folders.
+priv fn base_of(name: str) -> str {
+    let start: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '/' || name.byte(i) == '\\' { start = i + 1 } }
+    name[start..].clone()
+}
+
+/// Where the extension begins, with its dot: up to 4 letters or digits behind a name. Otherwise the end.
+priv fn extension_at(name: str) -> u64 {
+    let at = name.len()
+    while at > 0 && name.len() - at < 5 {
+        at -= 1
+        let c = name.byte(at)
+        if c == '.' { return if at == 0 || at + 1 == name.len() { name.len() } else { at } }
+        if !std.text.is_ascii_alnum(c) { break }
+    }
+    name.len()
+}
+
+/// In small letters, without the dot.
+priv fn extension(name: str) -> str {
+    let at = extension_at(name)
+    if at == name.len() { return "" }
+    let letters = name[at + 1..].clone()
+    std.text.ascii_lower_str(letters)
+}
+
+/// For telling which save belongs to which game: the name without folder and extension.
+pub fn stem_of(name: str) -> str {
+    let base = base_of(name)
+    base[..extension_at(base)].clone()
+}
+
+/// `Kirby_-_Demo (USA) [!].gb` becomes `Kirby - Demo`.
+pub fn title_of(name: str) -> str {
+    let stem = stem_of(name)
+    let title: Vec<u8> = []
+    let i: u64 = 0
+    while i < stem.len() {
+        let c = stem.byte(i)
+        if c == '(' || c == '[' {
+            let close: u8 = if c == '(' { ')' } else { ']' }
+            let end = i
+            while end < stem.len() && stem.byte(end) != close { end += 1 }
+            if end < stem.len() {
+                i = end + 1
+                continue
+            }
+        }
+        if c == '_' { c = ' ' }
+        // One space at a time, and none in front
+        if c != ' ' || title.len() != 0 && title[title.len() - 1] != ' ' { title.push(c) }
+        i += 1
+    }
+    let text = std.text.from_utf8_lossy(title).trim()
+    if text == "" { stem } else { text }
+}
+
+/// First 8 bytes of the BLAKE3 hash. Its hexadecimal digits are the first 16 of the hash.
+pub fn id_of(rom: [u8]) -> u64 { std.bytes.load_u64_le(std.hash.blake3(rom), 0).swap_bytes() }

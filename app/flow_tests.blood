@@ -1,0 +1,279 @@
+namespace app
+
+test "the first start shows an empty library that asks for a game" {
+    let p = phone()
+    assert p.app.ready && p.app.view == .Library && p.wait == 0
+    p.tap(p.app.screen.safe())
+    assert p.picks == 1
+}
+
+test "one new game opens at once and plays" {
+    let p = phone_with(counting_rom(1, false))
+    assert p.app.view == .Game && p.app.machine.len() == 1 && p.playing
+    assert p.wait == 1 && p.heard > 0
+    assert p.app.index.games[0].title == "Alpha" && p.app.index.games[0].system == .Pocket
+    assert p.app.lcd_rect() != 0 && p.frames > 0
+}
+
+test "several new games stay in the library" {
+    let p = phone()
+    p.give("A.gb", counting_rom(1, false))
+    p.give("B.gbc", counting_rom(2, true))
+    p.give("C.gba", keypad_rom(3))
+    p.step(0.0)
+    p.run(3)
+    assert p.app.view == .Library && p.app.index.games.len() == 3
+    assert p.app.index.games[0].system == .Advance && p.app.index.games[1].system == .Color
+}
+
+test "a known game is not added twice, but its file comes back" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    let _ = p.stored.remove(key("rom", p.app.index.games[0].id))
+    p.tap(p.app.card(0))
+    p.step(1.0)
+    assert p.app.view == .Library && p.app.note.starts_with("The file of this game is gone")
+    p.give("Other name.gb", counting_rom(1, false))
+    p.step(1.0)
+    assert p.app.index.games.len() == 1 && p.app.view == .Library
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && p.app.machine.len() == 1
+}
+
+test "files that are no games leave a message and nothing else" {
+    let p = phone()
+    p.give("notes.txt", b"hello")
+    p.step(0.0)
+    assert p.app.note == "Not a Game Boy file" && p.app.index.games.len() == 0
+    p.give("empty.gb", [])
+    p.step(0.0)
+    assert p.app.note == "This file is empty"
+    p.app.receive(0, "huge.gba", 0xf000_0000)
+    p.app.received()
+    p.step(0.0)
+    assert p.app.note == "This file is too large" && p.app.index.games.len() == 0
+}
+
+test "a message goes after 3 seconds and wakes the page only for that" {
+    let p = phone()
+    p.give("notes.txt", b"hello")
+    p.step(0.0)
+    assert p.wait == 3000
+    p.step(2000.0)
+    assert p.wait == 1000 && p.parts.len() == 0
+    p.step(1000.0)
+    assert p.app.note == "" && p.wait == 0 && p.parts.len() == 1
+}
+
+test "leaving and coming back goes on at the identical frame and state" {
+    let p = phone_with(counting_rom(1, false))
+    p.app.key("KeyX", true)
+    p.run(9)
+    p.type_key("Escape")
+    let left = p.app.machine[0].clone()
+    let shown = p.app.picture.clone()
+    pick(mut p, "Library")
+    p.run(20)
+    assert p.app.view == .Library && !p.playing && p.app.machine.len() == 0
+    p.tap(p.app.card(0))
+    assert p.app.picture == shown
+    while p.app.motion.is_some() { p.step(16.0) }
+    p.app.machine[0].set_keys(0)
+    left.set_keys(0)
+    for _ in 0..5 {
+        left.run_frame(true)
+        p.app.machine[0].run_frame(true)
+    }
+    assert left.frame().eq(p.app.machine[0].frame())
+}
+
+test "save and load go back to the moment, and the menu tells its age" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 5)
+    pick(mut p, "Save")
+    assert p.app.view == .Game && p.app.note == "Saved"
+    let then = counted(p)
+    p.run(200)
+    hold_a(mut p, 7)
+    assert counted(p) != then
+    p.run(130 * 60)
+    p.type_key("Escape")
+    assert p.app.rows()[2].value == "2 min" && !p.app.rows()[2].dim
+    pick(mut p, "Load")
+    assert p.app.view == .Game && p.app.note == "Loaded" && counted(p) == then
+}
+
+test "without a saved state Load does nothing" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    assert p.app.rows()[2].dim
+    pick(mut p, "Load")
+    assert p.app.view == .Menu
+}
+
+test "speed and sound change in place" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Speed")
+    assert p.app.view == .Menu && p.app.speed == 2
+    pick(mut p, "Sound")
+    assert !p.app.index.sound
+    pick(mut p, "Resume")
+    let before = p.app.machine[0].boy[0].now
+    p.run(60)
+    let frames = (p.app.machine[0].boy[0].now - before) / gb.FRAME
+    assert frames >= 117 && frames <= 121 && p.heard == 0
+    p.reload()
+    p.step(1.0)
+    assert !p.app.index.sound
+}
+
+test "a touch beside the menu goes back to the game" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    assert p.app.view == .Menu && !p.playing && p.wait == 0
+    p.tap(p.app.layout().lcd)
+    assert p.app.view == .Game && p.playing
+}
+
+test "Start and Select together open the menu after 600 ms" {
+    let p = phone_with(counting_rom(1, false))
+    p.app.key("Enter", true)
+    p.app.key("Backspace", true)
+    p.run(30)
+    assert p.app.view == .Game
+    p.run(8)
+    assert p.app.view == .Menu
+}
+
+test "restart begins from the stored save and not from the memory of an old state" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 3)
+    pick(mut p, "Save")
+    p.run(10)
+    hold_a(mut p, 9)
+    let newer = counted(p)
+    pick(mut p, "Load")
+    assert counted(p) != newer
+    pick(mut p, "Library")
+    p.run(20)
+    p.tap(p.app.card(0))
+    p.run(20)
+    pick(mut p, "Restart")
+    p.run(2)
+    assert counted(p) == newer
+}
+
+test "a card that is held asks, and Delete wants a second tap" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    let card = p.app.card(0)
+    p.finger(1, 0, card.x + 20.0, card.y + 20.0)
+    p.step(0.0)
+    // Rounded up: the clock of the page has fractions.
+    assert p.wait == 450 || p.wait == 451
+    p.step(p.wait.to_f64())
+    p.finger(1, 2, card.x + 20.0, card.y + 20.0)
+    p.step(1.0)
+    assert p.app.view == .Sheet && p.wait == 0
+    pick(mut p, "Delete")
+    assert p.app.index.games.len() == 1
+    pick(mut p, "Tap again to delete")
+    assert p.app.view == .Library && p.app.index.games.len() == 0
+    assert p.stored.len() == 1 && p.stored.contains("index")
+}
+
+test "files dropped on a running game leave it stored" {
+    let p = phone_with(counting_rom(1, false))
+    hold_a(mut p, 4)
+    let count = counted(p)
+    p.give("B.gb", counting_rom(2, false))
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.index.games.len() == 2
+    let sav = p.stored.get_view(key("sav", id_of(counting_rom(1, false))))
+    assert sav is .Some(bytes) && bytes[0] == count
+}
+
+test "the library scrolls, glides and comes to rest" {
+    let p = phone()
+    for tag in 1..=20u8 { p.give("$tag.gb", counting_rom(tag, false)) }
+    p.step(0.0)
+    p.finger(1, 0, 200.0, 700.0)
+    for i in 1..=6u64 {
+        p.finger(1, 1, 200.0, 700.0 - i.to_f32() * 40.0)
+        p.step(16.0)
+    }
+    p.finger(1, 2, 200.0, 460.0)
+    let dragged = p.app.scroll
+    p.step(16.0)
+    assert dragged > 200.0 && p.wait == 1
+    let ticks: u64 = 0
+    while p.wait == 1 && ticks < 300 {
+        p.step(16.0)
+        ticks += 1
+    }
+    assert p.app.view == .Library && p.app.scroll > dragged && p.wait == 0 && ticks < 200
+    p.app.wheel(1.0e9)
+    let last = p.app.card(19)
+    assert last.y + last.h + TITLE <= add_button(p.app.screen).y
+    p.app.wheel(-1.0e9)
+    assert p.app.scroll == 0.0
+}
+
+test "covers are in memory only for cards in sight" {
+    let p = phone()
+    for tag in 1..=40u8 { p.give("$tag.gb", counting_rom(tag, false)) }
+    p.step(0.0)
+    assert p.app.covers.len() < 12
+    // Up to 7 rows in sight and one on each side.
+    p.app.wheel(2000.0)
+    p.step(1.0)
+    assert p.app.covers.len() <= 18 && p.app.covers.find_index({ cover => cover.id == p.app.index.games[0].id }).is_none()
+}
+
+test "arrows walk over all cards to the round button and Enter opens" {
+    let p = phone()
+    for tag in 1..=9u8 { p.give("$tag.gb", counting_rom(tag, false)) }
+    p.step(0.0)
+    p.type_key("ArrowRight")
+    assert p.app.selected == 0 && p.app.outline
+    for i in 1..=9u64 {
+        p.type_key("ArrowRight")
+        assert p.app.selected == i
+    }
+    p.type_key("Enter")
+    assert p.picks == 1
+    p.type_key("ArrowUp")
+    p.type_key("ArrowUp")
+    assert p.app.selected == 6
+    p.type_key("Enter")
+    assert p.app.view == .Game && p.app.id == p.app.index.games[6].id
+}
+
+test "a zip brings the game inside it, a damaged one a message" {
+    let zip = zip_of("Beta (Europe).gbc", counting_rom(5, true))
+    let p = phone()
+    p.give("download.zip", zip[..zip.len() / 2])
+    p.step(0.0)
+    assert p.app.note != "" && p.app.index.games.len() == 0
+    p.give("download.zip", zip)
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.index.games[0].title == "Beta" && p.app.index.games[0].system == .Color
+    assert p.app.id == id_of(counting_rom(5, true))
+}
+
+test "the question about a game keeps the outline on that game" {
+    let p = phone()
+    for tag in 1..=5u8 { p.give("$tag.gb", counting_rom(tag, false)) }
+    p.step(0.0)
+    for _ in 0..3 { p.type_key("ArrowRight") }
+    assert p.app.selected == 2
+    p.type_key("Delete")
+    assert p.app.view == .Sheet && p.app.sheet.id == p.app.index.games[2].id
+    p.type_key("Escape")
+    assert p.app.view == .Library && p.app.selected == 2
+}

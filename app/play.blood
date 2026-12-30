@@ -1,0 +1,210 @@
+namespace app
+
+/// The stored values of a game that is being opened. Its saves go where they are needed later.
+struct Arrived {
+    rom: Vec<u8>
+    state: Vec<u8>
+    missing: u32
+}
+
+/// Battery memory is stored when the game has left it alone for so long, and after `PATIENCE` in any case: some
+/// games use it as working memory and never stop writing.
+priv const QUIET: f64 = 1000.0
+priv const PATIENCE: f64 = 10000.0
+
+fn lcd_size(system: System) -> Size {
+    if system == .Advance { Size { width: 240, height: 160 } } else { Size { width: 160, height: 144 } }
+}
+
+fn App.layout(app: App) -> Layout { layout(app.screen, lcd_size(app.system), app.keys.pad_in_use) }
+
+/// The game at position `i` of the library grows out of its card and goes on.
+fn App.open(mut app: App, i: u64) {
+    if i >= app.index.games.len() || app.waiting != .Nothing { return }
+    app.motion = .Some(Motion { opening: true, since: NEXT_TICK, card: app.card(i), at: 0.0 })
+    app.id = app.index.games[i].id
+    app.system = app.index.games[i].system
+    app.picture = app.cover_of(app.id)
+    app.view = .Game
+    app.note = ""
+    app.fling = 0.0
+    app.speed = 1
+    app.started = false
+    app.lcd_new = false
+    app.keys.mute()
+    app.waiting = .Game(app.id)
+    app.arrived.missing = 4
+    for kind in ["rom", "sav", "now", "slot"] { app.ask(.Load, key(kind, app.id)) }
+    app.mark_all()
+}
+
+/// Everything about the game has come.
+fn App.start_game(mut app: App, id: u64) {
+    app.waiting = .Nothing
+    let rom = std.mem.take(mut app.arrived.rom)
+    let state = std.mem.take(mut app.arrived.state)
+    if rom.len() == 0 {
+        app.give_up("The file of this game is gone. Add it again")
+        return
+    }
+    let now = app.wall()
+    let opened = Machine.open(move rom, id, app.saved, state, now) catch {
+        Refused { message } => {
+            app.give_up(message)
+            return
+        }
+    }
+    if opened.save_refused { app.say("The saved game does not fit") }
+    app.machine.push(move opened.machine)
+    app.system = app.machine[0].system()
+    app.written_first = 0.0
+}
+
+/// Back to the library: there is no game to leave.
+priv fn App.give_up(mut app: App, message: str) {
+    app.leave(false)
+    app.say(message)
+}
+
+/// Stores the game as it is now. `now` goes with every `sav`: an older one would bring the old battery memory
+/// back.
+fn App.save_all(mut app: App) {
+    if app.machine.len() == 0 { return }
+    let now = app.wall()
+    app.store_save(now)
+    let state: Vec<u8> = []
+    app.machine[0].write_state(app.id, mut state, now)
+    app.store(key("now", app.id), move state)
+    if app.picture.len() != 0 {
+        let bytes = Vec.with_capacity<u8>(app.picture.len() * 2)
+        for x in app.picture { bytes.push_u16_le(x) }
+        app.store(key("pic", app.id), move bytes)
+    }
+    if app.index.find(app.id) is .Some(i) {
+        let game = app.index.games.remove(i) catch { NotFound {} => return }
+        game.played = now.utc
+        game.system = app.system
+        app.index.games.insert(0, move game) catch { NotFound {} => return }
+    }
+    app.store_index()
+}
+
+/// Battery memory is stored only when the game has written to it: after an older state was loaded, the stored
+/// one is the newer one.
+priv fn App.store_save(mut app: App, now: Now) {
+    app.written_first = 0.0
+    if !app.machine[0].save_changed() { return }
+    let data: Vec<u8> = []
+    app.machine[0].write_save(mut data, now)
+    // Empty: the game has not shown yet what memory it has.
+    if data.len() == 0 { return }
+    app.saved.clear()
+    app.saved.push_bytes(data)
+    app.store(key("sav", app.id), move data)
+}
+
+/// Stores the game and shows the library.
+fn App.leave(mut app: App, animated: bool) {
+    app.motion = .None
+    app.note = ""
+    if app.machine.len() != 0 {
+        app.save_all()
+        app.keep_cover()
+        app.scroll = 0.0
+        app.selected = 0
+        if animated { app.motion = .Some(Motion { opening: false, since: NEXT_TICK, card: app.card(0), at: 1.0 }) }
+    }
+    app.machine.clear()
+    app.arrived = Arrived { rom: [], state: [], missing: 0 }
+    app.saved = []
+    app.slot = []
+    app.waiting = .Nothing
+    app.view = .Library
+    app.fling = 0.0
+    app.press = Press.none()
+    app.keys.leave_game()
+    app.mark_all()
+}
+
+/// One tick of the game.
+fn App.play(mut app: App, queued: u32, sample_rate: u32) {
+    let speed: u32 = if app.keys.fast() { 4 } else { app.speed }
+    // At a higher speed sound would only be noise.
+    let audible = app.index.sound && speed == 1
+    let step = app.pace.tick(app.now, queued, if audible { sample_rate } else { 0 }, speed)
+    app.machine[0].set_rate(if audible { step.rate } else { 0 })
+    for i in 0..step.frames {
+        app.machine[0].set_keys(app.keys.take())
+        app.machine[0].run_frame(i + 1 == step.frames)
+    }
+    if step.frames != 0 { app.look() }
+    if app.machine[0].take_writes() {
+        if app.written_first == 0.0 { app.written_first = app.now }
+        app.written_last = app.now
+    }
+    if app.written_first != 0.0 && (app.now - app.written_last >= QUIET || app.now - app.written_first >= PATIENCE) { app.save_all() }
+    if app.keys.menu_chord(app.now) { app.open_menu() }
+}
+
+/// Keeps the frame if it differs from the last one.
+priv fn App.look(mut app: App) {
+    if app.started && app.machine[0].frame().eq(app.picture) { return }
+    let size = app.machine[0].frame().len()
+    if app.picture.len() != size { app.picture = Vec.filled<u16>(size, 0) }
+    std.slice.copy_from(mut app.picture[..], app.machine[0].frame())
+    app.lcd_new = true
+    app.started = true
+}
+
+fn App.open_menu(mut app: App) {
+    if app.view != .Game { return }
+    if app.machine.len() == 0 {
+        // Still loading: there is nothing to stop.
+        app.leave(false)
+        return
+    }
+    app.motion = .None
+    app.note = ""
+    app.save_all()
+    app.keys.leave_game()
+    app.press = Press.none()
+    app.view = .Menu
+    app.selected = 0
+    app.outline = false
+    app.mark_all()
+}
+
+fn App.resume(mut app: App) {
+    app.view = .Game
+    app.keys.mute()
+    app.mark_all()
+}
+
+fn App.save_state(mut app: App) {
+    let now = app.wall()
+    app.machine[0].write_state(app.id, mut app.slot, now)
+    app.store(key("slot", app.id), app.slot.clone())
+    app.resume()
+    app.say("Saved")
+}
+
+fn App.load_state(mut app: App) {
+    let now = app.wall()
+    let loaded = app.machine[0].read_state(app.id, app.slot, now)
+    app.resume()
+    app.say(if loaded { "Loaded" } else { "This state cannot be used" })
+}
+
+/// Off and on again. The menu has stored the battery memory if it was newer.
+fn App.restart(mut app: App) {
+    let old = app.machine.pop() catch { NotFound {} => return }
+    let now = app.wall()
+    let fresh = Machine.restart(move old, app.saved, now) catch {
+        Refused { message } => {
+            app.give_up(message)
+            return
+        }
+    }
+    app.machine.push(move fresh)
+    app.resume()
+}

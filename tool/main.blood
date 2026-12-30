@@ -6,6 +6,7 @@ const USAGE: str = """
     tool bench ROM [--frames N] [--model pocket|color]
     tool suite gb DIR
     tool suite gba DIR...
+    tool screens OUT_DIR ROM...
 
     KEYS: a b select start right left up down, on the Advance also l r. An Advance ROM ends in .gba and has no
     --model.
@@ -65,6 +66,11 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
         if args.len() >= 3 && args[1] == "gba" { return run_advance_suite(args[2..])? }
         if args.len() != 3 || args[1] != "gb" { fail Usage {} }
         return run_suite(args[2])?
+    }
+    if args[0] == "screens" {
+        if args.len() < 3 { fail Usage {} }
+        draw_screens(args[1], args[2..])?
+        return 0
     }
     let frames: u64 = 600
     let rom = std.sys.Fs.read(args[1])?

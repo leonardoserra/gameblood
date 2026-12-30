@@ -1,6 +1,8 @@
 namespace gb
 
 const FOOTER: u64 = 48
+/// Old files hold the time in 32 bits.
+const OLD_FOOTER: u64 = 44
 priv const FIELD_MASKS: [u8; 5] = [0x3f, 0x3f, 0x1f, 0xff, 0xc1]
 
 /// The MBC3 clock, driven by emulated time.
@@ -125,6 +127,6 @@ fn Clock.load_footer(mut c: Clock, footer: [u8], now: u64) -> u64 {
     c.fraction = 0
     c.counted = now
     let saved_at: u64 = 0
-    for i in 0..8u64 { saved_at |= footer[40 + i].to_u64() << (i * 8) }
+    for i in 40..footer.len() { saved_at |= footer[i].to_u64() << ((i - 40) * 8) }
     saved_at
 }

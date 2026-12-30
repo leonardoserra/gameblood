@@ -1,0 +1,299 @@
+namespace app
+
+/// One game in the library. The one played last comes first.
+@derive(bind.Pack)
+struct Game {
+    id: u64
+    title: str
+    /// Name of its file, for telling which save belongs to it.
+    file: str
+    system: System
+    /// Bytes of its ROM.
+    size: u64
+    /// Added or last played, in seconds since 1970.
+    played: u64
+}
+
+/// The value under `index`.
+@derive(bind.Pack)
+struct Index {
+    version: u64
+    sound: bool
+    games: Vec<Game>
+}
+
+priv const VERSION: u64 = 1
+
+/// What the page has to do. The numbers go over the border.
+@derive(Copy, Eq)
+enum Op {
+    Store
+    Load
+    Delete
+    Pick
+    Download
+    Vibrate
+    Playing
+}
+
+struct Command {
+    op: Op
+    name: str
+    data: Vec<u8>
+    /// Instead of the length of `data`, where that is empty.
+    number: u32
+}
+
+/// A file or a stored value that is on its way from the page.
+struct Incoming {
+    kind: Kind
+    name: str
+    data: Vec<u8>
+}
+
+@derive(Copy, Eq)
+enum Kind {
+    Nothing
+    File
+    Value
+}
+
+/// Larger than any archive that is accepted.
+const LARGEST: u64 = 0x400_0000
+
+priv fn Op.number(op: Op) -> u8 {
+    match op {
+        .Store => 1
+        .Load => 2
+        .Delete => 3
+        .Pick => 4
+        .Download => 5
+        .Vibrate => 6
+        .Playing => 7
+    }
+}
+
+fn Index.empty() -> Index { Index { version: VERSION, sound: true, games: [] } }
+
+/// Empty when the bytes are damaged. The games are still in the store then, and adding one again finds its save.
+fn Index.read(bytes: [u8]) -> Index {
+    let index: Index = try {
+        let r = bind.reader(bytes)?
+        let read: Index = bind.Pack.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        read
+    } catch {
+        Malformed { .. } | bind.TooLarge { .. } => return Index.empty()
+    }
+    if index.version != VERSION { return Index.empty() }
+    index
+}
+
+fn Index.write(index: Index) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    index.pack(mut out)
+    out.view_of().to_vec()
+}
+
+fn Index.find(index: Index, id: u64) -> Option<u64> { index.games.find_index { game => game.id == id } }
+
+/// The name of a value of a game, such as `rom/0123456789abcdef`.
+fn key(kind: str, id: u64) -> str {
+    let text: Vec<u8> = []
+    text.push_hex(id, 16, .Lower)
+    let hex = std.text.from_utf8_lossy(text)
+    "$kind/$hex"
+}
+
+fn App.ask(mut app: App, op: Op, move name: str) {
+    app.commands.push(Command { op, name: move name, data: [], number: 0 })
+}
+
+fn App.tell(mut app: App, op: Op, number: u32) {
+    app.commands.push(Command { op, name: "", data: [], number })
+}
+
+fn App.store(mut app: App, move name: str, move data: Vec<u8>) {
+    app.commands.push(Command { op: .Store, name: move name, data: move data, number: 0 })
+}
+
+fn App.store_index(mut app: App) {
+    let bytes = app.index.write()
+    app.store("index", move bytes)
+}
+
+/// Writes the next command: what to do, the size of its value or its number, its name. Returns the length.
+pub fn App.command(mut app: App, mut out: [u8]) -> u32 {
+    app.current = []
+    if app.commands.len() == 0 || out.len() < 64 { return 0 }
+    let next = app.commands.remove(0) catch { NotFound {} => return 0 }
+    let end = next.name.floor_char_boundary(std.num.min(next.name.len(), out.len() - 5))
+    let number = if next.data.len() != 0 { next.data.len().to_u32() } else { next.number }
+    out[0] = next.op.number()
+    std.bytes.store_u32_le_slice(mut out, 1, number)
+    for i in 0..end { out[5 + i] = next.name.byte(i) }
+    app.current = move next.data
+    (5 + end).to_u32()
+}
+
+/// A piece of the value that the last command carries.
+pub fn App.data(app: App, offset: u32, mut out: [u8]) -> u32 {
+    let from = std.num.min(offset.to_u64(), app.current.len())
+    let size = std.num.min(app.current.len() - from, out.len())
+    std.slice.copy_from(mut out[..size], app.current[from..from + size])
+    size.to_u32()
+}
+
+/// A file (0), a stored value (1), or the news that nothing is stored under this name (2).
+pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
+    app.incoming = Incoming { kind: .Nothing, name: "", data: [] }
+    if kind == 2 {
+        app.answer(name, [])
+        app.settle()
+        return
+    }
+    if kind == 0 {
+        if !app.ready { return }
+        // One ROM in memory at a time.
+        if app.view != .Library { app.leave(false) }
+        if total > LARGEST {
+            app.say("This file is too large")
+            return
+        }
+    }
+    // An Advance ROM grows to the next power of two. Growing later would need memory for both sizes.
+    let archive = kind == 0 && std.text.ascii_lower_str(name).ends_with(".zip")
+    let rom = kind == 0 || name.starts_with("rom/")
+    let room = if rom && !archive && total <= 0x200_0000 { gba.padded_size(total.to_u64()) } else { std.num.min(total.to_u64(), LARGEST) }
+    app.incoming = Incoming { kind: if kind == 0 { .File } else { .Value }, name: name.clone(), data: Vec.with_capacity<u8>(room) }
+}
+
+pub fn App.chunk(mut app: App, data: [u8]) {
+    if app.incoming.kind == .Nothing || app.incoming.data.len() + data.len() > LARGEST { return }
+    app.incoming.data.push_bytes(data)
+}
+
+pub fn App.received(mut app: App) {
+    let kind = app.incoming.kind
+    let name = std.mem.take(mut app.incoming.name)
+    let data = std.mem.take(mut app.incoming.data)
+    app.incoming.kind = .Nothing
+    match kind {
+        .Nothing => return
+        .File => app.add(name, move data)
+        .Value => app.answer(name, move data)
+    }
+    app.settle()
+}
+
+/// Judges a file that the person picked or dropped.
+priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
+    let file = read_file(name, move data)
+    match file.content {
+        .Bad(message) => app.say(message)
+        // Its game may come later in the same pick.
+        .Save => app.saves.push(move file)
+        .Game(system) => {
+            let id = id_of(file.data)
+            let size = file.data.len()
+            // Stored even when the game is known: this brings back a ROM that got lost.
+            app.store(key("rom", id), move file.data)
+            if app.index.find(id) is .Some(_) {
+                app.say("Already in the library")
+                return
+            }
+            let title = plain(title_of(file.name))
+            let game = Game { id, title, file: move file.name, system, size, played: app.wall().utc }
+            app.index.games.insert(0, move game) catch { NotFound {} => return }
+            app.added += 1
+            app.store_index()
+        }
+    }
+}
+
+/// The files of one pick are all here.
+fn App.finish_adding(mut app: App) {
+    if app.waiting != .Nothing || app.view != .Library { return }
+    if app.saves.len() != 0 {
+        let file = app.saves.remove(0) catch { NotFound {} => return }
+        let stem = std.text.ascii_lower_str(stem_of(file.name))
+        let found = app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem }
+        let .Some(i) = found else {
+            app.say("No game with the name of this save")
+            return
+        }
+        let id = app.index.games[i].id
+        app.save = move file.data
+        // Nothing is replaced without asking.
+        app.waiting = .Import(id)
+        app.ask(.Load, key("sav", id))
+        return
+    }
+    let one = app.added == 1
+    app.added = 0
+    if one { app.open(0) }
+}
+
+/// The state in `now` holds the old saved game, so it goes.
+fn App.import_save(mut app: App, id: u64) {
+    app.store(key("sav", id), std.mem.take(mut app.save))
+    app.ask(.Delete, key("now", id))
+    app.say("Save imported")
+}
+
+/// A stored value has come, empty when there is none.
+priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
+    if name == "index" {
+        if app.ready { return }
+        app.index = Index.read(data)
+        app.ready = true
+        app.mark_all()
+        return
+    }
+    let slash = name.find("/") catch { NotFound {} => return }
+    let kind = name[..slash]
+    if kind == "pic" {
+        app.take_cover(name, data)
+        return
+    }
+    match app.waiting {
+        .Nothing => return
+        .Game(id) => {
+            if name != key(kind, id) { return }
+            match kind {
+                "rom" => app.arrived.rom = move data
+                "sav" => app.saved = move data
+                "now" => app.arrived.state = move data
+                "slot" => app.slot = move data
+                _ => return
+            }
+            app.arrived.missing -= 1
+            if app.arrived.missing == 0 { app.start_game(id) }
+        }
+        .Export(id) => {
+            if name != key("sav", id) { return }
+            app.waiting = .Nothing
+            let .Some(i) = app.index.find(id) else { return }
+            if data.len() == 0 {
+                app.say("Nothing saved yet")
+                return
+            }
+            let stem = stem_of(app.index.games[i].file)
+            app.commands.push(Command { op: .Download, name: "$stem.sav", data: move data, number: 0 })
+        }
+        .Import(id) => {
+            if name != key("sav", id) { return }
+            app.waiting = .Nothing
+            if data.len() == 0 { app.import_save(id) } else { app.show_sheet(id, true) }
+        }
+    }
+}
+
+fn App.delete(mut app: App, id: u64) {
+    let .Some(i) = app.index.find(id) else { return }
+    for kind in ["rom", "sav", "now", "slot", "pic"] { app.ask(.Delete, key(kind, id)) }
+    let _ = app.index.games.remove(i) catch { NotFound {} => return }
+    app.covers.retain { cover => cover.id != id }
+    app.store_index()
+    app.mark_all()
+}

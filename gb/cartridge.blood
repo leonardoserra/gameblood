@@ -114,7 +114,7 @@ priv fn chip_name(kind: u8) -> str {
         0xfd => "TAMA5"
         0xfe => "HuC3"
         0xff => "HuC1"
-        _ => "unknown chip 0x${std.enc.hex_str([kind])}"
+        _ => "0x${std.enc.hex_str([kind])}"
     }
 }
 

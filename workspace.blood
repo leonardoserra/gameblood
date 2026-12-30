@@ -1,4 +1,4 @@
 Workspace {
-    members: ["chip", "gb", "gba", "tool"]
+    members: ["app", "chip", "gb", "gba", "tool"]
     toolchain: "0.0.26"
 }

@@ -1,0 +1,160 @@
+namespace app
+
+// The border to the page. `h` is the app; a wrong one does nothing. Coordinates are pixels of the interface's
+// buffer. After events the page calls `emu_tick`, then `emu_draw` until it returns 0, `emu_lcd`, `emu_audio`, and
+// `emu_command` until it returns 0. Between the files of one pick it does not call `emu_tick`: a single new game
+// opens by itself, several do not.
+
+priv fn take(h: u64) -> Option<App> { std.hot.try_box_take<App>(h) }
+
+priv fn put(h: u64, move app: App) { let _ = std.hot.try_box_put<App>(h, move app) }
+
+/// `offset_minutes`: how far the person's time zone is ahead of UTC.
+@export("emu_new")
+pub fn emu_new(unix_ms: f64, offset_minutes: i32) -> u64 {
+    match move std.hot.try_box_new<App>(App.new(unix_ms, offset_minutes)) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+/// The size in pixels of the buffer: css px x `scale`. The insets in css px. `kind`: 0 touch device, 1 desktop, 2
+/// iPhone or iPad in a browser tab.
+@export("emu_resize")
+pub fn emu_resize(h: u64, width: u32, height: u32, scale: f32, pixel_ratio: f32, top: f32, right: f32, bottom: f32, left: f32, kind: u32) {
+    let .Some(app) = take(h) else { return }
+    app.resize(width, height, scale, pixel_ratio, [top, right, bottom, left], kind)
+    put(h, move app)
+}
+
+/// `phase`: 0 down, 1 move, 2 up, 3 cancelled, 4 right click.
+@export("emu_pointer")
+pub fn emu_pointer(h: u64, id: u32, phase: u32, touch: u32, x: f32, y: f32) {
+    let .Some(app) = take(h) else { return }
+    app.pointer(id, phase, touch != 0, x, y)
+    put(h, move app)
+}
+
+/// `delta` in css px.
+@export("emu_wheel")
+pub fn emu_wheel(h: u64, delta: f32) {
+    let .Some(app) = take(h) else { return }
+    app.wheel(delta)
+    put(h, move app)
+}
+
+/// `code` of the `KeyboardEvent`. 1 = the key means something here, so the browser must not act on it.
+@export("emu_key")
+pub fn emu_key(h: u64, code: [u8], down: u32) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let used = app.key(std.text.from_utf8_lossy(code), down != 0)
+    put(h, move app)
+    if used { 1 } else { 0 }
+}
+
+/// Bit n of `buttons` is button n of the W3C standard gamepad, `x` and `y` the left stick.
+@export("emu_gamepad")
+pub fn emu_gamepad(h: u64, buttons: u32, x: f32, y: f32) {
+    let .Some(app) = take(h) else { return }
+    app.gamepad(buttons, x, y)
+    put(h, move app)
+}
+
+/// The page fetches the commands at once: after it was hidden it may be closed at any time.
+@export("emu_visible")
+pub fn emu_visible(h: u64, visible: u32, unix_ms: f64) {
+    let .Some(app) = take(h) else { return }
+    app.show(visible != 0, unix_ms)
+    put(h, move app)
+}
+
+/// Begins a value of `total` bytes. `kind`: 0 picked or dropped file, 1 stored value, 2 nothing is stored under this
+/// name, which is complete by itself.
+@export("emu_open")
+pub fn emu_open(h: u64, kind: u32, name: [u8], total: u32) {
+    let .Some(app) = take(h) else { return }
+    app.receive(kind, std.text.from_utf8_lossy(name), total)
+    put(h, move app)
+}
+
+@export("emu_chunk")
+pub fn emu_chunk(h: u64, data: [u8]) {
+    let .Some(app) = take(h) else { return }
+    app.chunk(data)
+    put(h, move app)
+}
+
+@export("emu_close")
+pub fn emu_close(h: u64) {
+    let .Some(app) = take(h) else { return }
+    app.received()
+    put(h, move app)
+}
+
+/// `now_ms`: the clock of the page, which only goes forward. `queued`: sound that waits to be heard, in pairs of
+/// samples. Returns when to call again: 0 = after the next event, 1 = with the next animation frame, n = in n ms.
+@export("emu_tick")
+pub fn emu_tick(h: u64, now_ms: f64, queued: u32, sample_rate: u32) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let wait = app.tick(now_ms, queued, sample_rate)
+    put(h, move app)
+    wait
+}
+
+/// Draws one part that has changed into the RGBA buffer and returns it as x, y, width and height, 16 bits each, x
+/// lowest. 0 = nothing is left.
+@export("emu_draw")
+pub fn emu_draw(h: u64, mut pixels: [u8]) -> u64 {
+    let .Some(app) = take(h) else { return 0 }
+    let part = app.draw(mut pixels)
+    put(h, move app)
+    part
+}
+
+/// Writes a new frame as RGBA and returns width << 16 | height. 0 = there is none.
+@export("emu_lcd")
+pub fn emu_lcd(h: u64, mut pixels: [u8]) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let size = app.lcd(mut pixels)
+    put(h, move app)
+    size
+}
+
+/// Where the LCD lies, packed like the result of `emu_draw`, but in pixels of the device: css px x `pixel_ratio`.
+/// 0 = it is hidden.
+@export("emu_lcd_rect")
+pub fn emu_lcd_rect(h: u64) -> u64 {
+    let .Some(app) = take(h) else { return 0 }
+    let rect = app.lcd_rect()
+    put(h, move app)
+    rect
+}
+
+/// Writes left and right in turn as 32-bit floats. Returns the number of pairs.
+@export("emu_audio")
+pub fn emu_audio(h: u64, mut samples: [u8]) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let count = app.audio(mut samples)
+    put(h, move app)
+    count
+}
+
+/// The next thing to do: a byte for what, the size of its value or its number in 4 bytes with the lowest first, its
+/// name. Returns the length, 0 = nothing. 1 store, 2 load, 3 delete, 4 open the file picker, 5 download, 6 vibrate
+/// (ms), 7 playing (1 or 0). All that is stored and deleted until 0 comes belongs into one transaction.
+@export("emu_command")
+pub fn emu_command(h: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let size = app.command(mut out)
+    put(h, move app)
+    size
+}
+
+/// Copies from the value of the last command. Returns the number of bytes.
+@export("emu_data")
+pub fn emu_data(h: u64, offset: u32, mut out: [u8]) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let size = app.data(offset, mut out)
+    put(h, move app)
+    size
+}

@@ -1,0 +1,247 @@
+namespace app
+
+/// A page with a display, a sound device and clocks that tick a little early or late.
+priv struct Page {
+    pace: Pace
+    /// Milliseconds: the real time of the next refresh, and between two.
+    at: f64
+    refresh: f64
+    /// The most that a tick is early or late.
+    jitter: f64
+    random: u64
+    /// Samples per second as the page knows it and as the device plays, 0 for none.
+    sample_rate: u32
+    device: f64
+    queue: f64
+    heard: f64
+    /// Milliseconds since the start in which the last sample was missing.
+    gap: f64
+    /// Extremes of the pitch, as real speed of the sound to that of the console on the display.
+    low: f64
+    high: f64
+    frames: u64
+    /// Frames of the last tick.
+    last: u32
+}
+
+priv fn Page.new(hertz: f64, jitter: f64, sample_rate: u32, drift: f64) -> Page {
+    Page {
+        pace: Pace.new(), at: 1000.0, refresh: 1000.0 / hertz, jitter, random: 88172645463325252, sample_rate
+        device: sample_rate.to_f64() * drift, queue: 0.0, heard: 1000.0, gap: 0.0, low: 9.0, high: 0.0, frames: 0, last: 0
+    }
+}
+
+@overflow(wrap)
+priv fn Page.tick(mut page: Page, speed: u32) {
+    page.random ^= page.random << 13
+    page.random ^= page.random >> 7
+    page.random ^= page.random << 17
+    let shift = ((page.random % 2001).to_f64() / 1000.0 - 1.0) * page.jitter
+    let now = page.at + shift
+    // What the device plays until this tick
+    page.queue -= (now - page.heard) * page.device / 1000.0
+    page.heard = now
+    if page.queue < 0.0 {
+        if page.sample_rate != 0 { page.gap = now - 1000.0 }
+        page.queue = 0.0
+    }
+    let step = page.pace.tick(now, page.queue.to_u32(), page.sample_rate, speed)
+    page.queue += step.frames.to_f64() * FRAME * step.rate.to_f64() / 1000.0
+    page.frames += step.frames.to_u64()
+    page.last = step.frames
+    if step.rate != 0 {
+        let pace = if page.pace.locked == 0.0 { 1.0 } else { FRAME / (page.refresh * page.pace.locked) }
+        let pitch = page.sample_rate.to_f64() / step.rate.to_f64() / pace
+        page.low = std.num.min(page.low, pitch)
+        page.high = std.num.max(page.high, pitch)
+    }
+    page.at += page.refresh
+}
+
+priv fn Page.run(mut page: Page, seconds: f64) {
+    let end = page.at + seconds * 1000.0
+    while page.at < end { page.tick(1) }
+}
+
+/// Frames in `seconds` against those of a real console
+priv fn Page.speed(mut page: Page, seconds: f64) -> f64 {
+    let before = page.frames
+    let start = page.at
+    page.run(seconds)
+    (page.frames - before).to_f64() * FRAME / (page.at - start)
+}
+
+priv const RATES: [f64; 9] = [50.0, 59.94, 60.0, 75.0, 90.0, 120.0, 144.0, 180.0, 240.0]
+/// Refreshes per frame when in step
+priv const STEPS: [f64; 9] = [0.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0, 3.0, 4.0]
+
+test "the speed is right on every display, and the sound has no gaps" {
+    for i in 0..9u64 {
+        for jitter in [0.0f64, 2.0] {
+            for drift in [0.999f64, 1.0, 1.001] {
+                let page = Page.new(RATES[i], jitter, 48000, drift)
+                page.run(5.0)
+                let speed = page.speed(120.0)
+                assert page.pace.locked == STEPS[i]
+                assert std.f64.abs(speed - 1.0) < (if STEPS[i] == 0.0 { 0.001 } else { 0.01 })
+                assert page.gap < 200.0
+                assert page.low > 0.995 && page.high < 1.005
+            }
+        }
+    }
+}
+
+test "in step with the display every frame stays equally long" {
+    for i in 0..9u64 {
+        if STEPS[i] == 0.0 { continue }
+        let page = Page.new(RATES[i], if RATES[i] > 200.0 { 1.0 } else { 2.0 }, 48000, 1.0)
+        page.run(10.0)
+        let since: u32 = 0
+        let uneven: u64 = 0
+        for _ in 0..20_000u64 {
+            page.tick(1)
+            since += 1
+            if page.last == 0 { continue }
+            if page.last != 1 || since.to_f64() != STEPS[i] { uneven += 1 }
+            since = 0
+        }
+        // The first tick may stand in the middle of a frame.
+        assert uneven <= 1
+    }
+}
+
+test "out of step, two frames in a row differ by one refresh at most" {
+    for i in 0..9u64 {
+        if STEPS[i] != 0.0 { continue }
+        let page = Page.new(RATES[i], 0.0, 48000, 1.0)
+        page.run(10.0)
+        while page.last == 0 { page.tick(1) }
+        let shortest: u32 = 99
+        let longest: u32 = 0
+        let since: u32 = 0
+        for _ in 0..20_000u64 {
+            page.tick(1)
+            since += 1
+            if page.last == 0 { continue }
+            // Slower displays show two frames at once now and then.
+            assert page.last == 1 || RATES[i] < 59.0 && page.last == 2
+            shortest = std.num.min(shortest, since)
+            longest = std.num.max(longest, since)
+            since = 0
+        }
+        assert longest - shortest <= 1
+    }
+}
+
+test "after a stall the game goes on without a rush, and the sound is back at once" {
+    for i in 0..9u64 {
+        for stall in [100.0f64, 5000.0] {
+            let page = Page.new(RATES[i], 2.0, 48000, 1.0)
+            page.run(10.0)
+            let locked = page.pace.locked
+            page.at += stall
+            let before = page.frames
+            page.tick(1)
+            assert page.frames - before <= 3
+            let start = page.at - 1000.0
+            page.run(0.5)
+            // Without the debt of the stall. A few frames fill the queue of the sound.
+            assert (page.frames - before).to_f64() <= 0.5 * 60.0 + 7.0
+            page.run(5.0)
+            assert page.gap < start + 200.0
+            assert page.pace.locked == locked
+        }
+    }
+}
+
+test "a missed refresh is made up for" {
+    let page = Page.new(60.0, 0.0, 0, 1.0)
+    page.run(10.0)
+    page.at += page.refresh
+    page.tick(1)
+    assert page.last == 2
+    page.tick(1)
+    assert page.last == 1
+}
+
+test "without a sound device the speed is right" {
+    for i in 0..9u64 {
+        let page = Page.new(RATES[i], 2.0, 0, 1.0)
+        page.run(5.0)
+        assert std.f64.abs(page.speed(120.0) - 1.0) < (if STEPS[i] == 0.0 { 0.001 } else { 0.01 })
+        assert page.high == 0.0
+    }
+}
+
+test "a sound device that never tells what waits does not hurry the game" {
+    let pace = Pace.new()
+    let frames: u64 = 0
+    for i in 1..7200u64 { frames += pace.tick(i.to_f64() * 1000.0 / 75.0, 0, 48000, 1).frames.to_u64() }
+    assert std.f64.abs(frames.to_f64() * FRAME / 96000.0 - 1.0) < 0.006
+}
+
+test "a sound device that stands still gets no more sound, and plays without a long delay later" {
+    let page = Page.new(60.0, 0.0, 48000, 0.0)
+    page.run(3.0)
+    assert page.queue < 48.0 * 190.0
+    page.device = 48000.0
+    page.run(1.0)
+    assert page.queue > 48.0 * 20.0 && page.queue < 48.0 * 80.0
+}
+
+test "fast forward runs without sound" {
+    for i in 0..9u64 {
+        for speed in [2u32, 4] {
+            let page = Page.new(RATES[i], 2.0, 48000, 1.0)
+            page.run(5.0)
+            let before = page.frames
+            let start = page.at
+            while page.at < start + 60_000.0 {
+                page.tick(speed)
+                assert page.last <= 2 * speed + 1
+            }
+            let ran = (page.frames - before).to_f64() * FRAME / (page.at - start) / speed.to_f64()
+            assert std.f64.abs(ran - 1.0) < (if STEPS[i] == 0.0 { 0.002 } else { 0.01 })
+            assert page.queue == 0.0
+            page.gap = 0.0
+            let back = page.at - 1000.0
+            page.run(5.0)
+            assert page.gap < back + 200.0
+        }
+    }
+}
+
+test "a pause owes nothing" {
+    let page = Page.new(60.0, 0.0, 0, 1.0)
+    page.run(5.0)
+    page.pace.pause()
+    page.at += 3_600_000.0
+    page.tick(1)
+    assert page.last == 1 && page.pace.locked == 1.0
+}
+
+test "a display that changes its rate is noticed" {
+    for change in [(60.0f64, 120.0f64, 2.0f64), (120.0, 60.0, 1.0), (60.0, 50.0, 0.0), (144.0, 60.0, 1.0)] {
+        let page = Page.new(change.0, 2.0, 48000, 1.0)
+        page.run(10.0)
+        page.refresh = 1000.0 / change.1
+        assert std.f64.abs(page.speed(1.0) - 1.0) < 0.08
+        page.run(8.0)
+        assert page.pace.locked == change.2
+    }
+}
+
+test "a clock that jumps or is no number does not stop the game" {
+    let pace = Pace.new()
+    for now in [5.0f64, 5.0, 4.0, 0.0, -3.0, 0.0 / 0.0, 1e300] {
+        assert pace.tick(now, 0, 48000, 1).frames <= 3
+        assert pace.tick(now, 0xffff_ffff, 0xffff_ffff, 4).frames <= 9
+    }
+}
+
+test "deciding allocates nothing" {
+    let page = Page.new(60.0, 2.0, 48000, 1.0)
+    let before = std.perf.heap_allocs()
+    for _ in 0..1000u64 { page.tick(1) }
+    assert std.perf.heap_allocs() == before
+}

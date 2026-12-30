@@ -99,6 +99,23 @@ test "the clock footer holds live and latched registers and the time of saving" 
     assert other.load_data(out[..0x2000], 0)
 }
 
+test "a clock footer with a time of 32 bits is read like one of 64 bits" {
+    let machine = open_cartridge(0x10, 2)?
+    set_clock(mut machine, [58, 59, 22, 7, 1])
+    let _ = read_clock(mut machine)
+    machine.advance_clock(1)
+    let file: Vec<u8> = []
+    // Above the signed range too
+    machine.save_data(mut file, 0xf000_0000)
+    let from_new = open_cartridge(0x10, 2)?
+    let from_old = open_cartridge(0x10, 2)?
+    assert from_new.load_data(file, 0xf000_1000) && from_old.load_data(file[..0x2000 + 44], 0xf000_1000)
+    assert from_new == from_old
+    assert !from_old.load_data(file[..0x2000 + 46], 0)
+    let without_clock = open_cartridge(0x1b, 2)?
+    assert !without_clock.load_data(file[..0x2000 + 44], 0)
+}
+
 test "the clock follows emulated time and stands still when halted" {
     let machine = open_cartridge(0x10, 2)?
     set_clock(mut machine, [0, 0, 0, 0, 0])

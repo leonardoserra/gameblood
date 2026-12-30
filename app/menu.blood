@@ -1,0 +1,167 @@
+namespace app
+
+@derive(Copy, Eq)
+enum Action {
+    Resume
+    Save
+    Load
+    Speed
+    Sound
+    Restart
+    Library
+    Export
+    Delete
+    Replace
+    Cancel
+}
+
+/// One line of a list: the menu, or a question over the library.
+struct Row {
+    label: str
+    /// At the right end, in the dim colour.
+    value: str
+    /// It does nothing now.
+    dim: bool
+    action: Action
+}
+
+/// The game that is asked about: what to do with it, or whether to replace its save.
+@derive(Copy)
+struct Sheet {
+    id: u64
+    replace: bool
+    /// The next tap deletes.
+    sure: bool
+}
+
+priv fn row(label: str, action: Action) -> Row { Row { label: label.clone(), value: "", dim: false, action } }
+
+/// The lines of the list that is open.
+fn App.rows(app: App) -> Vec<Row> {
+    if app.view == .Sheet {
+        if app.sheet.replace { return [row("Replace save", .Replace), row("Cancel", .Cancel)] }
+        return [row("Export save", .Export), row(if app.sheet.sure { "Tap again to delete" } else { "Delete" }, .Delete), row("Cancel", .Cancel)]
+    }
+    let stored = state_time(app.id, app.slot)
+    let age = if stored is .Some(time) { age_text(app.wall().utc, time) } else { "" }
+    [
+        row("Resume", .Resume)
+        row("Save", .Save)
+        Row { value: age, dim: stored.is_none(), ..row("Load", .Load) }
+        Row { value: "${app.speed}x", ..row("Speed", .Speed) }
+        Row { value: if app.index.sound { "On" } else { "Off" }, ..row("Sound", .Sound) }
+        row("Restart", .Restart)
+        row("Library", .Library)
+    ]
+}
+
+priv fn age_text(now: u64, then: u64) -> str {
+    let minutes = (std.num.max(now, then) - then) / 60
+    if minutes == 0 {
+        "now"
+    } else if minutes < 60 {
+        "$minutes min"
+    } else if minutes < 48 * 60 {
+        "${minutes / 60} h"
+    } else {
+        "${minutes / 1440} days"
+    }
+}
+
+/// Where the open list lies.
+fn App.room(app: App) -> Rect {
+    let safe = app.screen.safe()
+    if app.view == .Menu {
+        let panel = app.layout().panel
+        return if panel.h >= 44.0 * app.rows().len().to_f32() { panel } else { safe }
+    }
+    // The title takes the first line.
+    let height = std.f32.min(44.0 * (app.rows().len() + 1).to_f32(), safe.h)
+    let width = std.f32.min(safe.w - 16.0, 320.0)
+    let y = if app.screen.width < 600.0 { app.screen.floor() - height } else { safe.y + (safe.h - height) / 2.0 }
+    Rect { x: safe.x + (safe.w - width) / 2.0, y, w: width, h: height }
+}
+
+fn App.row(app: App, i: u64) -> Rect {
+    let count = app.rows().len()
+    if app.view == .Sheet { list_row(app.room(), count + 1, i + 1) } else { list_row(app.room(), count, i) }
+}
+
+fn App.go_in_list(mut app: App, to: Move) {
+    let count = app.rows().len()
+    app.mark_selected()
+    match to {
+        .Up => app.selected = (app.selected + count - 1) % count
+        .Down => app.selected = (app.selected + 1) % count
+        .Enter => {
+            app.choose(app.selected)
+            return
+        }
+        .Back => {
+            if app.view == .Menu { app.resume() } else { app.close_sheet() }
+            return
+        }
+        .Left | .Right | .More => return
+    }
+    app.outline = true
+    app.mark_all()
+}
+
+fn App.choose(mut app: App, i: u64) {
+    let rows = app.rows()
+    if i >= rows.len() || rows[i].dim { return }
+    match rows[i].action {
+        .Resume => app.resume()
+        .Save => app.save_state()
+        .Load => app.load_state()
+        .Speed => {
+            app.speed = if app.speed == 4 { 1 } else { app.speed * 2 }
+            app.mark(app.row(i))
+        }
+        .Sound => {
+            app.index.sound = !app.index.sound
+            app.store_index()
+            app.mark(app.row(i))
+        }
+        .Restart => app.restart()
+        .Library => app.leave(true)
+        .Export => {
+            app.waiting = .Export(app.sheet.id)
+            app.ask(.Load, key("sav", app.sheet.id))
+            app.close_sheet()
+        }
+        .Delete => {
+            if app.sheet.sure {
+                app.delete(app.sheet.id)
+                app.close_sheet()
+            } else {
+                app.sheet.sure = true
+                app.mark(app.row(i))
+            }
+        }
+        .Replace => {
+            app.import_save(app.sheet.id)
+            app.close_sheet()
+        }
+        .Cancel => app.close_sheet()
+    }
+}
+
+fn App.show_sheet(mut app: App, id: u64, replace: bool) {
+    app.sheet = Sheet { id, replace, sure: false }
+    app.view = .Sheet
+    app.note = ""
+    app.fling = 0.0
+    app.press = Press.none()
+    // Not on what cannot be taken back.
+    app.selected = if replace { 1 } else { 0 }
+    app.mark_all()
+}
+
+priv fn App.close_sheet(mut app: App) {
+    app.view = .Library
+    app.selected = app.index.find(app.sheet.id) ?? 0
+    app.save = []
+    app.scroll_to(app.scroll)
+    app.mark_all()
+}
