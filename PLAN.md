@@ -38,7 +38,7 @@ Served over `https`, the finished page can be installed on a phone or computer l
 - The icon is pixel art on a small grid with few colours, scaled by whole numbers so that every pixel stays sharp: a small handheld that bleeds. It is drawn by the page builder from Blood code, not from a picture file. The README shows the same picture as an animated GIF, written by the same code.
 - It needs a manifest, icons, and a service worker that keeps the page for offline use. An update replaces the page, never games, saves, states or cheats.
 - On iPhone and iPad the installed app has a storage of its own: games added in the Safari tab before do not appear in it. So the page says in such a tab: install first, then add games there.
-- `docs/` holds the built page, so GitHub Pages can serve it. The owner of the repository switches that on once: `Settings` > `Pages`.
+- `docs/` holds the built page, so GitHub Pages can serve it at `https://leonardoserra.github.io/gameblood/`. The owner of the repository switches that on once: `Settings` > `Pages`.
 
 ## Packages
 
