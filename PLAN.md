@@ -21,6 +21,21 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
   - It holds no emulator rule and no interface rule. Those are in Blood.
 - The same Blood packages also build natively. The command-line tool proves it and runs the tests.
 
+## Install as an app (PWA)
+
+Served over `https`, the finished page can be installed on a phone or computer like an app: an icon on the home screen, full screen without the bars of the browser, and it works without a network.
+
+| System | How |
+|---|---|
+| Android | Chrome > menu > `Install app` or `Add to Home screen` |
+| iPhone, iPad | Safari > `Share` > `Add to Home Screen` |
+| Windows, Linux, macOS | Chrome or Edge > install symbol in the address bar |
+| macOS | Safari > `File` > `Add to Dock` |
+
+- It needs a manifest, icons, and a service worker that keeps the page for offline use. An update replaces the page, never games, saves, states or cheats.
+- On iPhone and iPad the installed app has a storage of its own: games added in the Safari tab before do not appear in it. So the page says in such a tab: install first, then add games there.
+- `docs/` holds the built page, so GitHub Pages can serve it. The owner of the repository switches that on once: `Settings` > `Pages`.
+
 ## Packages
 
 | Package | Holds | May touch the OS |
@@ -124,8 +139,9 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 | 6 | `gba` sound, SRAM, Flash, EEPROM, clock chip, remaining BIOS calls | jsmolka `save`; mGBA suite BIOS math; random ROMs | done: 203 tests; every listed ROM passes (15 of 15 for the Advance), and the 615 BIOS math checks of the mGBA suite; pitch within 0.1 cent, notes start within 1.5 ms; a frame with sound takes 0.2 to 1.2 ms in wasm; saved games of real homebrew survive a restart with SRAM and both sizes of Flash; EEPROM is proven by own tests only, because no game on hand uses it; 282 homebrew files run twice with sound and their save file without a crash; 1,591 homebrew files of all consoles end with the same picture and save file when their state is saved and loaded back in every frame |
 | 7 | `app`: library, storage, input, pacing, menu, drawing, save states | native tests of every flow; screens rendered to PNG at phone, tablet and desktop size | done: 363 tests; screens of 9 sizes looked at; 1,000 random sessions of 300 actions end without a trap, and drawing in parts always equals drawing whole; no saved game lost in 13,164 simulated crashes; 0 gaps in the sound on displays of 24 to 240 Hz; 0 allocations in an ordinary tick; a frame of the opening motion takes at most 6 ms on a phone-sized screen; wasm module 637 KB |
 | 8 | Cheat codes: formats, engine, list in the menu, `.cht` import | tests per format with documented codes; each format changes a running game on its console; the published lists are read; cost inside the budget | |
-| 9 | `web` shim, page builder, offline install, measurements | Chromium: add, play, save, reload, resume, offline; every budget | |
-| 10 | README, final check, push | clean clone builds and passes | |
+| 9 | `web` shim, page builder, measurements | Chromium: add, play, save, reload, resume; every budget | |
+| 10 | Install as an app (PWA) on phones and computers | Chromium names no reason against installing; the installed page starts and plays without a network; an update keeps games, saves and cheats; the hint on iPhone and iPad | |
+| 11 | README, final check, push | clean clone builds and passes | |
 
 ## Out of scope
 
