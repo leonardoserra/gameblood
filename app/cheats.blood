@@ -52,6 +52,8 @@ priv struct Reader {
     name: str
     /// The name stood before the codes.
     titled: bool
+    /// It has a line of its own.
+    headed: bool
     groups: Vec<Group>
     /// An Advance code waits for its second half.
     half: bool
@@ -61,7 +63,7 @@ priv const NAME_LENGTH: u64 = 40
 
 /// Reads codes as they were printed in magazines, whole lists, and the `.cht` lists of RetroArch.
 pub fn read_cheats(text: str, system: System) -> ReadCheats {
-    let r = Reader { system, found: ReadCheats { cheats: [], problem: "" }, needless: false, key: .None, name: "", titled: false, groups: [], half: false }
+    let r = Reader { system, found: ReadCheats { cheats: [], problem: "" }, needless: false, key: .None, name: "", titled: false, headed: false, groups: [], half: false }
     // What web pages and word processors put in the place of a hyphen and a blank, and in front of a file
     let lines = text.replace("\u{2013}", "-").replace("\u{2014}", "-").replace("\u{a0}", " ").replace("\u{feff}", "").lines()
     let listed = false
@@ -137,12 +139,13 @@ priv fn Reader.read_line(mut r: Reader, line: str, number: u64) {
     let text = bare(if behind { line[to..] } else { line[..from] })
     let remark = r.titled && (enclosed(text, "(", ")") || enclosed(text, "[", "]"))
     // `$99 0199E9C0`. Under a title, this only counts the codes. On the Advance, a code can depend on the one before.
-    let numbered = !advance && behind && !has_letter(text) && !r.titled && parts[0].from != from
+    let numbered = !advance && behind && !has_letter(text) && !r.headed && parts[0].from != from
     if numbered { text = bare(line[..from]) }
     if !remark && (codes.len() == 0 || has_letter(text) || numbered) {
         r.finish()
         r.name = move text
         r.titled = !behind
+        r.headed = codes.len() == 0
     }
     for group in codes { r.groups.push(group) }
     r.half = half
@@ -273,11 +276,12 @@ priv fn Reader.finish(mut r: Reader) {
     let name = std.mem.take(mut r.name)
     let groups = std.mem.take(mut r.groups)
     r.titled = false
+    r.headed = false
     r.half = false
     if groups.len() == 0 { return }
     if groups.any({ group => group.count == 8 }) {
         // Nobody mixes the codes of two devices in one cheat: this is `Pokemon 001-149`.
-        for group in groups { if is_range(group) { name = "$name ${hex(group.digits >> 12, 3)}-${hex(group.digits & 0xfff, 3)}" } }
+        for group in groups { if is_range(group) { name.push(" ${hex(group.digits >> 12, 3)}-${hex(group.digits & 0xfff, 3)}") } }
         groups = [group for group in groups if !is_range(group)]
         name = name.trim().clone()
     }

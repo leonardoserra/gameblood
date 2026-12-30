@@ -261,10 +261,24 @@ test "a range of numbers in a name is no Game Genie code" {
     for code in ["149-22A", "149-222-268"] { assert read("Chips $code\n32001234 0009", .Advance) == "Line 1 is not a code for this console" }
 }
 
+test "thousands of ranges in a name cost no more than their length" {
+    let spent = [0u64, 0]
+    for round in 0..2u64 {
+        let text = "Lives\n${"001-149\n".repeat([500u64, 5000][round])}01FF16D0"
+        let before = std.perf.heap_bytes()
+        assert read_cheats(text, .Pocket).cheats[0].codes.trim() == "01FF16D0"
+        spent[round] = std.perf.heap_bytes() - before
+    }
+    assert spent[1] < spent[0] * 20
+}
+
 test "a number before a code is a name, and under a title it counts" {
     assert read("$$9 0109E9C0\n$$99 0199E9C0", .Pocket) == "$$9: 0109E9C0; $$99: 0199E9C0; "
     assert read("1 01094DDC\n2 01004EDC", .Pocket) == "1: 01094DDC; 2: 01004EDC; "
     assert read("Lives\n1. 01FF16D0\n2. 01FF17D0", .Pocket) == "Lives: 01FF16D0/01FF17D0; "
+    // A name in the line of its code is no title for the lines below.
+    assert read("Lives 01FF16D0\n$$9 0109E9C0\n$$99 0199E9C0", .Pocket) == "Lives: 01FF16D0; $$9: 0109E9C0; $$99: 0199E9C0; "
+    assert read("Lives\n1. 01FF16D0\nTime 01FF17D0\n2. 01FF18D0", .Pocket) == "Lives: 01FF16D0; Time: 01FF17D0; 2: 01FF18D0; "
     assert read("1. 74000130 03FE\n2. 32001234 0009", .Advance) == "Cheat 1: 74000130 03FE/32001234 0009; "
     assert read("- 01FF16D0\n• 01FF17D0\n* 01FF18D0", .Pocket) == "Cheat 1: 01FF16D0/01FF17D0/01FF18D0; "
 }
