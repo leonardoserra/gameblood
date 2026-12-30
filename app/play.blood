@@ -34,7 +34,8 @@ fn App.layout(app: App) -> Layout { layout(app.screen, lcd_size(app.system), app
 
 /// The game at position `i` of the library grows out of its card and goes on.
 fn App.open(mut app: App, i: u64) {
-    if i >= app.index.games.len() || app.waiting != .Nothing { return }
+    // The files of a pick go to their games first. A list of cheats would go to this one.
+    if i >= app.index.games.len() || app.waiting != .Nothing || app.saves.len() != 0 { return }
     app.motion = .Some(Motion { opening: true, since: NEXT_TICK, card: app.card(i), at: 0.0 })
     app.id = app.index.games[i].id
     app.system = app.index.games[i].system

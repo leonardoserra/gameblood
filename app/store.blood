@@ -167,10 +167,7 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
         if !app.ready { return }
         // One ROM in memory at a time.
         // A list of cheats goes to the open game.
-        if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) {
-            if app.view != .Sheet { app.dropped_on = .Some(app.id) }
-            app.leave(false)
-        }
+        if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
         if total > LARGEST_ARCHIVE {
             app.say("This file is too large")
             return
@@ -246,38 +243,40 @@ priv fn App.take_cheats(mut app: App) {
 /// The files of one pick are all here.
 fn App.finish_adding(mut app: App) {
     app.take_cheats()
-    if app.waiting != .Nothing || app.view != .Library { return }
-    if app.saves.len() != 0 {
-        let file = app.saves.remove(0) catch { NotFound {} => return }
+    if app.view != .Library { return }
+    let files = std.mem.take(mut app.saves)
+    for file in move files {
+        if app.waiting != .Nothing {
+            app.saves.push(move file)
+            continue
+        }
         let stem = std.text.ascii_lower_str(stem_of(file.name))
         let codes = file.content is .Cheats
         let chosen = std.mem.replace(mut app.import_to, .None)
         let found = if chosen is .Some(game) {
             app.index.find(game)
         } else if codes {
-            let named = app.index.game_of_list(file.name)
-            if app.dropped_on is .Some(game) && named.is_none() { app.index.find(game) } else { named }
+            app.index.game_of_list(file.name)
         } else {
             app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem }
         }
         let .Some(i) = found else {
             // Perhaps it just left for want of room.
             if app.note != NO_ROOM { app.say(if codes { "Open the game first" } else { "No game with the name of this save" }) }
-            return
+            continue
         }
         let id = app.index.games[i].id
         app.save = move file.data
         if codes {
             app.waiting = .Cheats(id)
             app.ask(.Load, key("cheat", id))
-            return
+            continue
         }
         // First its game says whether it fits, then the stored one is looked at. Nothing is replaced without asking.
         app.waiting = .Import(id)
         app.ask(.Load, key("rom", id))
-        return
     }
-    app.dropped_on = .None
+    if app.waiting != .Nothing { return }
     let one = app.added == 1
     app.added = 0
     if one {

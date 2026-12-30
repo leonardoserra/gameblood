@@ -74,8 +74,6 @@ pub struct App {
     save: Vec<u8>
     /// The next save goes to this game, whatever its name is.
     import_to: Option<u64>
-    /// The game that files of this pick have ended.
-    dropped_on: Option<u64>
     added: u64
 
     /// Of the library, or of the cheats while a game is open.
@@ -153,7 +151,6 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         saves: []
         save: []
         import_to: .None
-        dropped_on: .None
         added: 0
         scroll: 0.0
         fling: 0.0

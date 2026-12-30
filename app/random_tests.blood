@@ -78,3 +78,50 @@ test "whatever happens, drawing only what changed leaves nothing old on the scre
         }
     }
 }
+
+test "whatever comes between, a list reaches the game with its name or the one that runs, and no other" {
+    let ids = [id_of(counting_rom(1, false)), id_of(counting_rom(2, false))]
+    for seed in 0..40u64 {
+        let r = std.rand.seeded(seed)
+        let p = FakePage.new()
+        p.resize(320, 480, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        for tag in 1..=2u8 { p.give("G$tag.gb", counting_rom(tag, false)) }
+        p.step(1.0)
+        p.late = true
+        // The code of each list, and the game it is for: 2 = none.
+        let lists: Vec<(str, u64)> = []
+        for step in 0..80u64 {
+            let running = p.app.machine.len() != 0
+            match r.below(8) {
+                0 | 1 | 2 => p.deliver()
+                3 => if p.app.view == .Library { p.app.open(r.below(2)) } else { p.app.key("Escape", true) }
+                4 => if p.app.view == .Menu { p.app.choose(7) }
+                5 | 6 => if running || p.app.view == .Library || p.app.view == .Sheet {
+                    let named = r.below(3)
+                    let code = "01${10 + step}00C1"
+                    p.give(["G1 (GameShark).cht", "G2.cht", "nobody.cht"][named], std.bytes.of_str(code))
+                    lists.push((code.clone(), if running { ids.find_index({ id => id == p.app.id }) ?? 2 } else { named }))
+                    if running { p.step(16.0) }
+                }
+                _ => p.give(["G1.sav", "G2.sav", "nobody.sav"][r.below(3)], Vec.filled<u8>(0x2000, 7))
+            }
+            p.app.keys.release()
+            if r.below(2) == 0 { p.step(16.0) }
+        }
+        p.late = false
+        for _ in 0..200 {
+            if p.app.view == .Sheet { p.type_key("Escape") }
+            p.deliver()
+            p.step(200.0)
+        }
+        assert p.app.saves.len() == 0 && p.pending.len() == 0
+        for i in 0..2u64 {
+            let stored = p.stored.get(key("cheat", ids[i])) ?? []
+            let cheats = read_cheat_list(stored)
+            for list in lists {
+                let there = cheats.any({ cheat => cheat.codes.contains(list.0) })
+                assert "seed $seed ${list.0} in ${i + 1}: $there" == "seed $seed ${list.0} in ${i + 1}: ${list.1 == i}"
+            }
+        }
+    }
+}
