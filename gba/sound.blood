@@ -77,15 +77,11 @@ priv fn Queue.push(mut q: Queue, value: u8) {
 /// sound one.
 @overflow(wrap)
 fn Gba.bound_sound(mut gba: Gba) {
-    gba.sound.psg.now &= 0x01ff_ffff_ffff_ffff
     if !gba.has_sound() {
         // Nothing plays then, and nothing brings `psg.now` up to now.
         gba.sound.psg.on = 0
     } else if !gba.cpu.stopped && gba.sound_time(gba.now) - gba.sound.psg.now > 0x1_0000 {
         gba.sound.slept = gba.now - (gba.sound.psg.now << TICK)
-    }
-    for i in 0..2u64 {
-        if gba.sound.queues[i].count() > 32 { gba.sound.queues[i].read = gba.sound.queues[i].written }
     }
     gba.schedule_sound()
     gba.start_speaker()
@@ -123,7 +119,7 @@ fn Gba.has_sound(gba: Gba) -> bool { gba.io[SOUNDCNT_X] & 0x80 != 0 }
 
 @inline(always)
 @overflow(wrap)
-priv fn Gba.sound_time(gba: Gba, time: u64) -> u64 { (time - gba.sound.slept) >> TICK }
+fn Gba.sound_time(gba: Gba, time: u64) -> u64 { (time - gba.sound.slept) >> TICK }
 
 fn Gba.catch_up_sound(mut gba: Gba) {
     gba.settle()

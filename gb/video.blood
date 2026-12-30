@@ -191,6 +191,18 @@ fn Video.sync(mut v: Video, mut s: chip.Sync) {
     s.u8(mut v.object_count)
 }
 
+/// Expects `now` in bounds. See `Gb.bound`.
+@overflow(wrap)
+fn Video.bound(mut v: Video, now: u64) {
+    if v.phase != .Off && now - v.line_at > 2 * LINE { v.line_at = now }
+    match v.phase {
+        .FirstScan | .LineStart | .Scan | .Draw => v.line = std.num.min(v.line, 143)
+        _ => {}
+    }
+    v.settled = std.num.min(v.settled, 168)
+    v.object_count = std.num.min(v.object_count, 10)
+}
+
 /// The PPU keeps video memory to itself. At normal speed it lets go one dot before HBlank begins.
 @overflow(wrap)
 fn Gb.drawing(gb: Gb) -> bool {

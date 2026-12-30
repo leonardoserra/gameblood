@@ -161,6 +161,7 @@ test "a loaded state equals the original in every field and stays equal, and sav
         // The picture is not part of the state, and the old one must not stay.
         assert copy.frame == blank
         copy.frame = machine.frame.clone()
+        copy.sound.speaker = machine.sound.speaker.clone()
         assert machine == copy
         if machine.video.phase == .Draw && machine.video.drawn > 0 { mid_line += 1 }
         let same = state
@@ -189,6 +190,36 @@ test "a truncated state is refused wherever it is cut" {
         let r = chip.Sync.reader(state[..cut].to_vec())
         machine.sync(mut r)
         assert !r.ok
+    }
+}
+
+test "a damaged state neither traps nor holds up the emulator" {
+    let samples: Vec<i16> = Vec.filled(4096, 0)
+    for seed in 1..1500u64 {
+        let state = seed * 0x9e37_79b9
+        let kind = [0x00u8, 0x10, 0x1b, 0x0f][seed % 4]
+        let machine = Gb.new(if seed % 3 == 0 { test_rom(kind, 0, NOTES) } else { test_rom(kind, 0, BUSY) }, if seed % 2 == 0 { .Pocket } else { .Color })?
+        if seed % 5 < 3 { machine.set_rate(48000) }
+        stir(mut machine, mut state, 60)
+        // Stands between the two memories, which the damage below leaves out
+        if seed % 7 == 0 { machine.vram_bank = random(mut state).to_u8() }
+        // Leads astray only while a line is drawn
+        if machine.video.phase == .Draw { machine.video.settled = random(mut state).to_u8() }
+        let data = saved(mut machine)
+        // Everything but video and work RAM is registers and times. 294 bytes follow them.
+        let small = data.len() - 0xc000
+        for _ in 0..1 + seed % 20 {
+            let at = random(mut state) % (small - 8)
+            if at >= small - 294 { at += 0xc000 }
+            for i in at..at + 8 { data[i] = if seed % 3 == 0 { 0xff } else { (random(mut state) & 0xff).to_u8() } }
+        }
+        let r = chip.Sync.reader(move data)
+        machine.sync(mut r)
+        machine.run_frame(true)
+        machine.take_sound(mut samples)
+        stir(mut machine, mut state, 20)
+        machine.run_frame(true)
+        machine.take_sound(mut samples)
     }
 }
 

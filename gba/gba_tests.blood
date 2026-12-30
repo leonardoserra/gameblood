@@ -705,18 +705,31 @@ test "the calls for sound and for other consoles return what is documented" {
     }
     machine.call_bios(0, 0x25)
     assert machine.cpu.r[0] == 1
-    // Every function of the list can be called.
-    let caller = boot([0xef2a_0000, 0xe590_f08c, 0xeaff_fffe])?
-    caller.cpu.r[0] = 0x0200_0000
-    caller.cpu.r[14] = 0x0800_00c8
-    finish(mut caller)
-    for i in 0..36u32 { assert caller.load32(0x0200_0000 + 4 * i, WORD) == 0x1b4 }
-    assert caller.load32(0x0200_0090, WORD) == 0
     // The driver is not there and leaves everything as it is.
     for number in [0x1au32, 0x1b, 0x1c, 0x1d, 0x1e, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28, 0x29] {
         let before = machine.cpu.r
         let memory = machine.ram.clone()
         machine.call_bios(0, number)
         assert machine.cpu.r[..15].eq(before[..15]) && machine.ram == memory
+    }
+}
+
+test "the functions that SWI 2Ah lists return to the program and change nothing" {
+    for entry in [0u32, 13, 31] {
+        // SWI; LDR R1, [R0, 4 * entry]; MOV R14, R15; BX R1; then B to itself
+        let arm = [0xef2a_0000u32, 0xe590_1000 | (4 * entry), 0xe1a0_e00f, 0xe12f_ff11, 0xeaff_fffe]
+        // The same with a BL to BX R1, which stands behind the last branch
+        let thumb = [0xdf2au16, 0x6801 | (entry << 6).to_u16(), 0xf000, 0xf801, 0xe7fe, 0x4708]
+        for case in [(boot(arm)?, 0x0800_00d0u32), (boot_thumb(thumb)?, 0x0800_00d1)] {
+            let machine = case.0.clone()
+            while case.1 & 1 != 0 && !machine.cpu.thumb { machine.step() }
+            for i in 0..14u32 { machine.cpu.r[i.to_u64()] = 0x1111_1111 * i }
+            machine.cpu.r[0] = 0x0200_0000
+            let before = machine.cpu.r
+            finish(mut machine)
+            assert machine.cpu.r[14] == case.1 && machine.cpu.r[0] == before[0] && machine.cpu.r[2..14].eq(before[2..14])
+            for i in 0..36u32 { assert machine.load32(0x0200_0000 + 4 * i, WORD) == machine.cpu.r[1] }
+            assert machine.cpu.r[1] != 0 && machine.load32(0x0200_0090, WORD) == 0
+        }
     }
 }

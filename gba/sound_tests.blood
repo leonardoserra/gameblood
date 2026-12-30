@@ -530,17 +530,24 @@ test "a tone ends when the sound is switched off, also when a state is saved bef
 }
 
 test "a damaged state whose channels lag far behind does not catch up for years" {
-    for switched_off in 0..2u64 {
+    for case in 0..3u64 {
         let machine = band()?
         machine.run_frame(false)
         machine.now = 1 << 58
         machine.video.line_at = machine.now
         machine.video.due = machine.now + 100
-        if switched_off == 0 {
-            for i in 0..4u64 { machine.sound.psg.channels[i].due = 0 }
-            machine.sound.psg.now = 1 << 55
-        } else {
-            machine.io[0x084 / 2] = 0
+        match case {
+            0 => {
+                for i in 0..4u64 { machine.sound.psg.channels[i].due = 0 }
+                machine.sound.psg.now = 1 << 55
+            }
+            1 => {
+                // Close to each other, but only across the end of the count
+                for i in 0..4u64 { machine.sound.psg.channels[i].due = 500 }
+                machine.sound.psg.now = 0xffff_ffff_ffff_ff9c
+            }
+            // Switched off, with channels that still play
+            _ => machine.io[0x084 / 2] = 0
         }
         let r = chip.Sync.reader(saved(mut machine))
         let copy = band()?
@@ -548,7 +555,7 @@ test "a damaged state whose channels lag far behind does not catch up for years"
         copy.sync(mut r)
         copy.run_frame(false)
         copy.catch_up_sound()
-        assert copy.sound.psg.now == (copy.now - copy.sound.slept) >> 3
+        assert copy.sound.psg.now == copy.sound_time(copy.now)
     }
 }
 

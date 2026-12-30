@@ -169,6 +169,37 @@ test "levels that change while the sound is off make no click when it comes back
     for sample in samples[..count * 2] { assert sample == 0 }
 }
 
+test "a damaged state whose clocks are far apart does not catch up for years" {
+    for bit in [40u64, 62] {
+        for clock in 0..3u64 {
+            let machine = Gb.new(test_rom(0, 0, NOTES), .Color)?
+            for _ in 0..10u64 { machine.run_frame(false) }
+            match clock {
+                0 => machine.now ^= 1 << bit
+                1 => machine.sound.slept ^= 1 << bit
+                _ => machine.sound.psg.now ^= 1 << bit
+            }
+            let r = chip.Sync.reader(saved(mut machine))
+            let copy = Gb.new(test_rom(0, 0, NOTES), .Color)?
+            copy.set_rate(48000)
+            copy.sync(mut r)
+            assert listen(mut copy, 3).0 < 3000
+        }
+    }
+}
+
+test "a loaded state whose sound has been off for long does not begin with a pause" {
+    let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), .Color)?
+    machine.store_sound(0x26, 0)
+    for _ in 0..20u64 { machine.run_frame(false) }
+    let copy = Gb.new(test_rom(0, 0, [0x18, 0xfe]), .Color)?
+    copy.set_rate(48000)
+    let r = chip.Sync.reader(saved(mut machine))
+    copy.sync(mut r)
+    copy.run_sound()
+    assert copy.sound.speaker.ready() < 2
+}
+
 test "loading a state makes no click" {
     let other = idle(0)?
     let machine = Gb.new(test_rom(0, 0, [0x18, 0xfe]), .Pocket)?

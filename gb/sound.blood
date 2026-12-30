@@ -37,14 +37,27 @@ fn Sound.sync(mut sound: Sound, mut s: chip.Sync) {
     sound.psg.sync(mut s)
     s.u64(mut sound.due)
     s.u64(mut sound.slept)
-    if !s.saving { sound.start_speaker() }
+}
+
+/// After a state was loaded. A damaged one must not make the sound catch up for years. Changes nothing in a
+/// sound one.
+@overflow(wrap)
+fn Gb.bound_sound(mut gb: Gb) {
+    if !gb.sound.psg.powered() {
+        // Nothing plays then, and nothing brings `psg.now` up to now.
+        gb.sound.psg.on = 0
+    } else if gb.cpu.mode != .Stopped && gb.sound_time() - gb.sound.psg.now > 0x1_0000 {
+        gb.sound.slept = gb.now - (gb.sound.psg.now << TICK)
+    }
+    gb.start_speaker()
 }
 
 /// Tells the speaker the present levels.
-fn Sound.start_speaker(mut sound: Sound) {
-    let now = sound.psg.now
-    sound.psg.run(now, mut sound.speaker)
-    sound.speaker.settle(now)
+priv fn Gb.start_speaker(mut gb: Gb) {
+    let now = gb.sound.psg.now
+    gb.sound.psg.run(now, mut gb.sound.speaker)
+    // Without power `now` can be long ago, and all of that time would be heard as a pause.
+    gb.sound.speaker.settle(if gb.sound.psg.powered() || gb.cpu.mode == .Stopped { now } else { gb.sound_time() })
 }
 
 /// Samples per second and output, or 0 to emulate without sound, which is faster. Small changes of
@@ -53,7 +66,7 @@ pub fn Gb.set_rate(mut gb: Gb, rate: u32) {
     gb.run_sound()
     let start = gb.sound.speaker.off()
     gb.sound.speaker.set_rate(rate)
-    if start { gb.sound.start_speaker() }
+    if start { gb.start_speaker() }
 }
 
 /// Fills `out` with the sound made since the last call, left and right in turn, and returns the number
