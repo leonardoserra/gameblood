@@ -526,6 +526,22 @@ test "battery memory that could not be stored is stored at the next occasion" {
     assert !p.stored.contains(key("sav", p.app.id))
 }
 
+test "a save that failed is made good by the next one of the game" {
+    let p = phone_with(counting_rom(1, false))
+    p.run(90)
+    p.full = true
+    hold_a(mut p, 6)
+    p.run(70)
+    p.full = false
+    hold_a(mut p, 6)
+    p.run(70)
+    assert stored_count(p) == counted(p)
+    // Once is enough.
+    let _ = p.stored.remove(key("sav", p.app.id))
+    p.type_key("Escape")
+    assert !p.stored.contains(key("sav", p.app.id))
+}
+
 test "a state that could not be stored is stored at the next occasion" {
     let p = phone_with(counting_rom(1, false))
     p.full = true

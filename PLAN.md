@@ -75,12 +75,14 @@ One WebAssembly module written in [Blood](https://github.com/anomalyco/blood) em
 - Two views: **library** and **game**. One menu.
 - Library: one card per game with the last frame seen as its cover, and one `+`.
   - Tap a card: the game resumes at that exact frame.
+  - Press a card longer: export its save, import one, or delete the game.
 - Game: the LCD, the buttons, one small menu key.
   - Portrait puts the LCD on top and the buttons under it. Landscape puts the LCD between them.
   - The D-pad takes 8 directions and follows a sliding thumb. One thumb can roll over A and B.
   - A pressed button lights up and vibrates. With a keyboard, each button shows its key, so no help screen is needed.
   - `L` and `R` appear only for Advance games.
 - Menu: Resume, Save, Load, Speed, Sound, Cheats, Restart, Library.
+  - `Save`, `Load` and `Restart` act at once, and the message that follows offers `Undo` for 5 seconds.
 - Leaving a game, hiding the page or closing it saves by itself.
 - LCD pixels scale by whole numbers, except on dense phone screens where that would waste more than 15 % of the width.
 
@@ -120,7 +122,7 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 | 4 | `gba` CPU, bus, wait states, scheduler, bitmap modes, core BIOS calls | jsmolka `arm`, `thumb`, `memory`, `bios`, `nes` | done: 102 tests; every listed ROM and all five FuzzARM ROMs pass; the CPU agrees with a second model written from the documents in 520,000 random cases; 282 homebrew files run without a crash |
 | 5 | `gba` full PPU, DMA, timers, interrupts, keypad | jsmolka `ppu`; mGBA suite DMA, timer, memory and I/O parts | done: 138 tests; mGBA suite: memory, I/O, timing, timer, DMA and serial parts pass in full (6,066 checks), and 6 of its 7 pictures are equal; the seventh differs in 16 pixels, because it writes in the middle of a line (see "Out of scope"); a second renderer written from the documents agrees in 8,000 random scenes; 282 homebrew files run without a crash |
 | 6 | `gba` sound, SRAM, Flash, EEPROM, clock chip, remaining BIOS calls | jsmolka `save`; mGBA suite BIOS math; random ROMs | done: 203 tests; every listed ROM passes (15 of 15 for the Advance), and the 615 BIOS math checks of the mGBA suite; pitch within 0.1 cent, notes start within 1.5 ms; a frame with sound takes 0.2 to 1.2 ms in wasm; saved games of real homebrew survive a restart with SRAM and both sizes of Flash; EEPROM is proven by own tests only, because no game on hand uses it; 282 homebrew files run twice with sound and their save file without a crash; 1,591 homebrew files of all consoles end with the same picture and save file when their state is saved and loaded back in every frame |
-| 7 | `app`: library, storage, input, pacing, menu, drawing, save states | native tests of every flow; screens rendered to PNG at phone, tablet and desktop size | |
+| 7 | `app`: library, storage, input, pacing, menu, drawing, save states | native tests of every flow; screens rendered to PNG at phone, tablet and desktop size | done: 363 tests; screens of 9 sizes looked at; 1,000 random sessions of 300 actions end without a trap, and drawing in parts always equals drawing whole; no saved game lost in 13,164 simulated crashes; 0 gaps in the sound on displays of 24 to 240 Hz; 0 allocations in an ordinary tick; a frame of the opening motion takes at most 6 ms on a phone-sized screen; wasm module 637 KB |
 | 8 | Cheat codes: formats, engine, list in the menu, `.cht` import | tests per format with documented codes; each format changes a running game on its console; the published lists are read; cost inside the budget | |
 | 9 | `web` shim, page builder, offline install, measurements | Chromium: add, play, save, reload, resume, offline; every budget | |
 | 10 | README, final check, push | clean clone builds and passes | |
