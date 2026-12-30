@@ -1251,6 +1251,57 @@ test "a problem beside one new game is told in that game" {
     }
 }
 
+test "a problem beside a new game that loads slowly is seen for its full time, and waiting for it costs nothing" {
+    let p = phone()
+    p.late = true
+    p.deliver()
+    for name in ["nobody.cht", "G1.gb"] { p.give(name, content(name)) }
+    p.step(0.0)
+    p.step(500.0)
+    p.step(3000.0)
+    assert p.app.view == .Game && !p.app.started && p.wait == 0
+    p.late = false
+    while p.pending.len() != 0 { p.deliver() }
+    while !p.app.started { p.run(1) }
+    assert p.app.note == "Open the game first"
+    p.step(2900.0)
+    assert p.app.note == "Open the game first"
+    p.step(200.0)
+    assert p.app.note == ""
+}
+
+test "a problem beside a new game that is left while it loads is told in the library" {
+    let p = phone()
+    p.late = true
+    p.deliver()
+    for name in ["nobody.cht", "G1.gb"] { p.give(name, content(name)) }
+    p.step(0.0)
+    p.step(5000.0)
+    p.app.key("Escape", true)
+    p.step(0.0)
+    assert p.app.view == .Library && p.app.note == "Open the game first"
+    p.step(2900.0)
+    assert p.app.note == "Open the game first"
+    p.step(200.0)
+    assert p.app.note == ""
+}
+
+test "a message that was seen goes when its view is left" {
+    for menu in [false, true] {
+        let p = phone_with(counting_rom(1, false))
+        if menu { p.type_key("Escape") }
+        p.app.say("Saved")
+        p.app.leave(false)
+        assert p.app.view == .Library && p.app.note == ""
+    }
+    // No game has run yet.
+    let p = library_of_two()
+    p.app.show_sheet(id_of(counting_rom(1, false)), false)
+    p.app.say("Saved")
+    p.app.leave(false)
+    assert p.app.view == .Library && p.app.note == ""
+}
+
 test "no other problem of the pick hides that a game found no room, and the next pick does" {
     let p = library_of_two()
     p.full = true

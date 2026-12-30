@@ -260,7 +260,8 @@ pub fn App.tick(mut app: App, now: f64, queued: u32, sample_rate: u32) -> u32 {
     app.settle()
     if app.playing { app.play(queued, sample_rate) }
     let wait = app.hold_press()
-    if app.note != "" {
+    // While a game loads nobody sees the message.
+    if app.note != "" && (app.view != .Game || app.started) {
         if app.note_since < 0.0 { app.note_since = app.now }
         let left = app.note_since + (if app.undo.state.len() != 0 { NOTE_WITH_UNDO } else { NOTE }) - app.now
         if left <= 0.0 { app.say("") } else { wait = sooner(wait, left) }

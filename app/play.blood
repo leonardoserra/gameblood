@@ -151,7 +151,8 @@ priv fn App.store_save(mut app: App, now: Now) -> bool {
 /// Stores the game and shows the library.
 fn App.leave(mut app: App, animated: bool) {
     app.motion = .None
-    app.report("", false)
+    // What nobody could see yet is told in the library.
+    if app.view != .Game || app.started { app.report("", false) }
     if app.machine.len() != 0 {
         app.save_all()
         app.keep_cover()
