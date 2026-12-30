@@ -17,6 +17,8 @@ pub struct Gba {
     pub next: u64
     /// Time of the first event of video, timers, sound and serial port. Follows from their state.
     pub due: u64
+    /// Its part for the timers and the queues that they drive.
+    pub overflow_due: u64
     /// Time at which the prefetch buffer has the next halfword of the cartridge.
     pub stream: u64
     /// Cycles of the next opcode fetch when the prefetch buffer is not in use.
@@ -77,6 +79,7 @@ pub fn Gba.new(move rom: Vec<u8>) -> Gba fails { BadSize } {
         now
         next: 0
         due: 0
+        overflow_due: NEVER
         stream: now
         fetch_time: 0
         code: Code.unmapped()
@@ -248,14 +251,21 @@ priv fn Gba.run_events(mut gba: Gba) {
             gba.clock_sound()
         } else {
             gba.count_timers(gba.due)
+            gba.overflow_due = gba.timer_due()
         }
-        gba.plan()
+        gba.pick_due()
     }
     gba.schedule()
 }
 
 /// Call after any change to the time of an event.
 fn Gba.plan(mut gba: Gba) {
-    gba.due = std.num.min(std.num.min(gba.video.due, gba.serial_due), std.num.min(gba.sound.due, gba.timer_due()))
+    gba.overflow_due = gba.timer_due()
+    gba.pick_due()
     gba.schedule()
+}
+
+/// Enough after an event that changes nothing for the timers and the queues.
+priv fn Gba.pick_due(mut gba: Gba) {
+    gba.due = std.num.min(std.num.min(gba.video.due, gba.serial_due), std.num.min(gba.sound.due, gba.overflow_due))
 }

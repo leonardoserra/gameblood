@@ -10,9 +10,6 @@ priv const TICK: u64 = 3
 /// log2 of the CPU cycles between two edges of the 512 Hz clock of their sequencer.
 priv const EDGE: u64 = 14
 
-/// Sample value of one of the 1024 steps of the output. Each tone or noise channel of `chip.Psg` then spans a
-/// quarter of them, each queue all.
-priv const STEP: i32 = 34
 /// Sources of the speaker behind the four channels.
 priv const QUEUE_SOURCE: u64 = 4
 priv const BIAS_SOURCE: u64 = 6
@@ -48,11 +45,8 @@ pub struct Sound {
 }
 
 fn Sound.silent(now: u64) -> Sound {
-    let speaker = chip.Speaker.new()
-    speaker.lowest = 0
-    speaker.highest = (0x3ff * STEP).to_i64() << chip.FRACTION
     let queue = Queue { bytes: [0u8; 32], written: 0, read: 0, sample: 0 }
-    Sound { psg: chip.Psg.new(.Advance, now >> TICK), queues: [queue; 2], speaker: move speaker, due: NEVER, slept: 0 }
+    Sound { psg: chip.Psg.new(.Advance, now >> TICK), queues: [queue; 2], speaker: chip.Speaker.new(), due: NEVER, slept: 0 }
 }
 
 fn Gba.sync_sound(mut gba: Gba, mut s: chip.Sync) {
@@ -86,7 +80,12 @@ priv fn Queue.push(mut q: Queue, value: u8) {
 @overflow(wrap)
 fn Gba.bound_sound(mut gba: Gba, loaded: bool) {
     gba.sound.psg.now &= 0x01ff_ffff_ffff_ffff
-    if !gba.cpu.stopped && gba.sound_time(gba.now) - gba.sound.psg.now > 0x1_0000 { gba.sound.slept = gba.now - (gba.sound.psg.now << TICK) }
+    if !gba.has_sound() {
+        // Then nobody may have caught up for long, which costs nothing.
+        gba.sound.psg.on = 0
+    } else if !gba.cpu.stopped && gba.sound_time(gba.now) - gba.sound.psg.now > 0x1_0000 {
+        gba.sound.slept = gba.now - (gba.sound.psg.now << TICK)
+    }
     for i in 0..2u64 {
         if gba.sound.queues[i].count() > 32 { gba.sound.queues[i].read = gba.sound.queues[i].written }
     }
@@ -142,8 +141,9 @@ priv fn Gba.run_sound(mut gba: Gba, time: u64) {
 
 @overflow(wrap)
 priv fn Gba.schedule_sound(mut gba: Gba) {
-    let slept = gba.sound.slept
-    gba.sound.due = if gba.has_sound() && !gba.cpu.stopped { slept + ((((gba.now - slept) >> EDGE) + 1) << EDGE) } else { NEVER }
+    // The edge of this moment may still be to come, so `now` would not do.
+    let edges = gba.sound.psg.now >> (EDGE - TICK)
+    gba.sound.due = if gba.has_sound() && !gba.cpu.stopped { gba.sound.slept + ((edges + 1) << EDGE) } else { NEVER }
 }
 
 @overflow(wrap)
@@ -160,7 +160,13 @@ fn Gba.clock_sound(mut gba: Gba) {
 /// STOP begins or ends. The sound stands still meanwhile.
 @overflow(wrap)
 fn Gba.stop_sound(mut gba: Gba, stop: bool) {
-    if stop { gba.catch_up_sound() } else { gba.sound.slept = gba.now - (gba.sound.psg.now << TICK) }
+    if stop {
+        gba.catch_up_sound()
+    } else {
+        // While the queues still stand still
+        gba.count_timers(gba.now)
+        gba.sound.slept = gba.now - (gba.sound.psg.now << TICK)
+    }
     gba.cpu.stopped = stop
     gba.schedule_sound()
     gba.plan()
@@ -221,14 +227,14 @@ priv fn Gba.tell_queue(mut gba: Gba, i: u64, at: u64) {
     if gba.sound.speaker.off() { return }
     let control = if gba.has_sound() { gba.io[SOUNDCNT_H] } else { 0 }
     let sample = gba.sound.queues[i].sample.to_i8().to_i32()
-    let level = sample * STEP * if (control >> (2 + i).to_u16()) & 1 != 0 { 4 } else { 2 }
+    let level = sample * chip.STEP * if (control >> (2 + i).to_u16()) & 1 != 0 { 4 } else { 2 }
     let sides = control >> (8 + 4 * i).to_u16()
     gba.sound.speaker.set_level(QUEUE_SOURCE + i, at, if sides & 2 != 0 { level } else { 0 }, if sides & 1 != 0 { level } else { 0 })
 }
 
 priv fn Gba.tell_bias(mut gba: Gba) {
     if gba.sound.speaker.off() { return }
-    let level = (gba.io[SOUNDBIAS] & 0x3fe).to_i32() * STEP
+    let level = ((gba.io[SOUNDBIAS] & 0x3fe).to_i32() - 0x200) * chip.STEP
     gba.sound.speaker.set_level(BIAS_SOURCE, gba.sound.psg.now, level, level)
 }
 

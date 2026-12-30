@@ -128,30 +128,43 @@ fn stir(mut machine: Gba, mut state: u64, rounds: u64) {
     }
 }
 
-test "a loaded state equals the original in every field and stays equal" {
+/// A past full of accidents, and what is rare in random programs.
+fn prepare(mut machine: Gba, mut state: u64, seed: u64) {
+    stir(mut machine, mut state, 200 + seed)
+    // `stir` writes to R15 without a jump, which no program can.
+    machine.jump()
+    machine.now += 1
+    machine.sound.queues[seed % 2].sample = (seed % 255 + 1).to_u8()
+    machine.sound.psg.sweep_due = machine.sound.psg.now + 9 * seed
+    if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
+    if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
+    if seed % 4 == 3 {
+        machine.store16(0x0400_0128, 0x1000, HALF)
+        machine.store16(0x0400_0128, 0x1081, HALF)
+    }
+    // The frame ended late, with an edge of the sequencer still to come.
+    if seed % 5 == 0 && machine.sound.due != NEVER { machine.now = std.num.max(machine.now, machine.sound.due + 3) }
+}
+
+test "a loaded state equals the original in every field, and both go on like a machine that was never saved" {
     let asleep: u64 = 0
     let copying: u64 = 0
+    let late: u64 = 0
     for seed in 1..300u64 {
         let state = seed * 0x9e37_79b9
         let rom = random_cartridge(seed, mut state)
         let machine = Gba.new(rom.clone())?
+        let unsaved = Gba.new(rom.clone())?
         let copy = Gba.new(move rom)?
         // The copy has a different past, so a field the state leaves out keeps its own value.
-        stir(mut machine, mut state, 200 + seed)
+        let same_past = state
+        prepare(mut machine, mut state, seed)
+        prepare(mut unsaved, mut same_past, seed)
         stir(mut copy, mut state, 300)
-        machine.now += 1
-        // Rare in random programs
-        machine.sound.queues[seed % 2].sample = (seed % 255 + 1).to_u8()
-        machine.sound.psg.sweep_due = machine.sound.psg.now + 9 * seed
-        if seed % 4 == 1 { machine.halt(seed % 8 == 1) }
-        if seed % 4 == 2 { machine.store32(0x0400_00b8, 0x8000_0010, WORD) }
-        if seed % 4 == 3 {
-            machine.store16(0x0400_0128, 0x1000, HALF)
-            machine.store16(0x0400_0128, 0x1081, HALF)
-        }
         if machine.cpu.halted { asleep += 1 }
         if machine.dma.waiting != 0 { copying += 1 }
-        assert machine != copy
+        if machine.now >= machine.sound.due { late += 1 }
+        assert machine == unsaved && machine != copy
         let blank = copy.frame.clone()
         let r = chip.Sync.reader(saved(mut machine))
         copy.sync(mut r)
@@ -166,14 +179,21 @@ test "a loaded state equals the original in every field and stays equal" {
         // Whatever the state brings has to be saved.
         machine.backup.dirty = machine.backup.data.len() != 0
         assert machine == copy
+        unsaved.backup.dirty = machine.backup.dirty
+        unsaved.frame_done = machine.frame_done
+        unsaved.draw = machine.draw
         let same = state
+        let same_again = state
         stir(mut machine, mut state, 60)
         stir(mut copy, mut same, 60)
+        stir(mut unsaved, mut same_again, 60)
         machine.run_frame(true)
         copy.run_frame(true)
+        unsaved.run_frame(true)
         assert machine == copy
+        assert machine == unsaved
     }
-    assert asleep > 50 && copying > 50
+    assert asleep > 50 && copying > 50 && late > 20
 }
 
 test "a truncated state is refused wherever it is cut" {

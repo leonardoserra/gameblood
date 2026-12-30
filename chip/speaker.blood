@@ -4,10 +4,16 @@ namespace chip
 priv const WAITING: u64 = 3500
 priv const ROOM: u64 = 4096
 /// Ticks in which the capacitors behind the outputs take on all but 1/e of a new level: bass passes from
-/// 28 Hz up, as on the first Game Boy. Pocket and Color cut more of it, which is left out on purpose.
+/// 28 Hz up, as on the first Game Boy. Pocket, Color and Advance cut more of it, which is left out on purpose.
 priv const INERTIA: u64 = 11905
 /// Fraction bits of a level in `changes` and `sum`.
-pub const FRACTION: i64 = 12
+priv const FRACTION: i64 = 12
+/// Sample value of one of the 1024 steps in the output of the Advance. Each tone or noise channel of `Psg` then
+/// spans a quarter of them.
+pub const STEP: i32 = 34
+/// The Advance cuts off what goes beyond these steps. The Game Boy stays inside.
+priv const LOWEST: i64 = (-0x200 * STEP).to_i64() << FRACTION
+priv const HIGHEST: i64 = (0x1ff * STEP).to_i64() << FRACTION
 
 /// Turns levels that change at any time into samples: each sample is the average of the level over its
 /// period. A change of level is stored as what it adds to the sample it falls in and to the next one.
@@ -26,21 +32,17 @@ pub struct Speaker {
     /// Of the sources that can be heard at the same time.
     pub levels: [[i32; 2]; 7]
     pub sum: [i64; 2]
-    /// The range of the outputs, as `sum`. What goes beyond is cut off.
-    pub lowest: i64
-    pub highest: i64
     /// Charge of the capacitors behind the outputs, in 2^16 parts of a sample value.
     pub charge: [i64; 2]
     /// The part of the difference that it takes on per sample, in 2^16 parts.
     pub leak: i64
 }
 
-/// The sound is off until `set_rate`. Nothing is allocated later. The outputs take the range of a sample.
+/// The sound is off until `set_rate`. Nothing is allocated later.
 pub fn Speaker.new() -> Speaker {
     Speaker {
         pace: 0, now: 0, place: 0, taken: 0, changes: Vec.filled<i32>(2 * ROOM, 0)
-        levels: [[0, 0]; 7], sum: [0, 0]
-        lowest: -0x8000 << FRACTION, highest: 0x7fff << FRACTION, charge: [0, 0], leak: 0
+        levels: [[0, 0]; 7], sum: [0, 0], charge: [0, 0], leak: 0
     }
 }
 
@@ -122,7 +124,7 @@ priv fn Speaker.take_sum(mut s: Speaker, side: u64) {
 /// Level of an output, in 2^16 parts of a sample value.
 @inline(always)
 @overflow(wrap)
-priv fn Speaker.output(s: Speaker, side: u64) -> i64 { std.num.clamp(s.sum[side], s.lowest, s.highest) << (16 - FRACTION) }
+priv fn Speaker.output(s: Speaker, side: u64) -> i64 { std.num.clamp(s.sum[side], LOWEST, HIGHEST) << (16 - FRACTION) }
 
 /// Fills `out` with left and right in turn. Returns the number of pairs.
 @overflow(wrap)

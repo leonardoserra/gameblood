@@ -281,8 +281,8 @@ fn swing(mut machine: Gba) -> [i64; 4] {
         for side in 0..2u64 {
             let sum: i64 = 0
             for levels in machine.sound.speaker.levels { sum += levels[side].to_i64() }
-            result[2 * side] = std.num.min(result[2 * side], sum / STEP.to_i64())
-            result[2 * side + 1] = std.num.max(result[2 * side + 1], sum / STEP.to_i64())
+            result[2 * side] = std.num.min(result[2 * side], 0x200 + sum / chip.STEP.to_i64())
+            result[2 * side + 1] = std.num.max(result[2 * side + 1], 0x200 + sum / chip.STEP.to_i64())
         }
     }
     result
@@ -337,7 +337,7 @@ test "what goes beyond the 1024 steps of the output is cut off" {
     let count = machine.take_sound(mut samples)
     let peak: i32 = 0
     for sample in samples[..2 * count] { peak = std.num.max(peak, sample.to_i32()) }
-    assert peak > 0x1f0 * STEP && peak <= 0x1ff * STEP
+    assert peak > 0x1f0 * chip.STEP && peak <= 0x1ff * chip.STEP
 }
 
 /// Runs for `frames` and returns the number of samples and the loudest of them.
@@ -478,14 +478,33 @@ test "the sound stands still in STOP and goes on from there" {
     let queues = machine.sound.queues
     let psg = machine.sound.psg.clone()
     for _ in 0..3u64 { machine.run_frame(true) }
-    machine.catch_up_sound()
-    machine.count_timers(machine.now)
-    assert machine.sound.queues == queues && machine.sound.psg == psg && machine.dma.waiting == 0
     machine.set_keys(1)
     while machine.cpu.stopped { machine.step() }
-    assert machine.sound.psg.now == psg.now
+    machine.count_timers(machine.now)
+    assert machine.sound.queues == queues && machine.sound.psg == psg && machine.dma.waiting == 0
     machine.run_frame(true)
     assert machine.sound.queues != queues && machine.sound.psg.now > psg.now + 30_000 && machine.sound.psg.now < psg.now + 40_000
+}
+
+test "saving does not skip an edge of the sequencer" {
+    let machine = band()?
+    let pending: u64 = 0
+    for _ in 0..200u64 {
+        machine.run_frame(false)
+        let due = machine.sound.due
+        if machine.now >= due { pending += 1 }
+        saved(mut machine)
+        assert machine.sound.due == due
+    }
+    assert pending > 0
+}
+
+test "saving while the sound is off does not move the edges that come later" {
+    let machine = boot([0xeaff_fffe])?
+    for _ in 0..5u64 { machine.run_frame(false) }
+    saved(mut machine)
+    machine.store16(0x0400_0084, 0x80, HALF)
+    assert machine.sound.due == (machine.now & ~0x3fff) + 0x4000
 }
 
 test "the sequencer follows the clock on time, whenever the sound is switched on" {

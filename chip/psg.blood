@@ -219,7 +219,8 @@ priv fn Psg.play(mut p: Psg, until: u64, mut speaker: Speaker) {
 
 /// The converters turn 0 into their highest level and 15 into their lowest. One that is switched off
 /// keeps its level, which the speaker lets fade. The Advance has none: it adds up numbers, and a silent
-/// channel adds 0.
+/// channel adds 0. The console also turns its wave channel upside down, which gives a loud click whenever the
+/// channel is switched off or on. That is left out on purpose.
 @inline
 @overflow(wrap)
 priv fn Psg.tell(p: Psg, i: u64, at: u64, mut speaker: Speaker) {
@@ -642,7 +643,8 @@ priv fn Psg.garble_wave(mut p: Psg) {
 }
 
 /// Memory of the wave channel. While the channel plays, only the byte it uses can be reached, and on
-/// the Pocket only at the moment it is read. On the Advance it is always the bank that NR30 does not pick.
+/// the Pocket only at the moment it is read. On the Advance it is always the bank that NR30 does not pick. The
+/// console turns a bank while it plays, so a program that stops half-way finds it turned. Here it stands still.
 @overflow(wrap)
 priv fn Psg.wave_index(p: Psg, at: u64) -> Option<u64> {
     if p.wiring == .Advance {
