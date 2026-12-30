@@ -1,0 +1,56 @@
+namespace tool
+
+/// Phones load the page over slow networks.
+priv const LARGEST_PAGE: u64 = 0x10_0000
+priv const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Why no page comes out, ready to be shown.
+struct Unpackable {
+    reason: str
+}
+
+/// Puts the script and the module into the page, which then needs no other file.
+fn packed_page(page: str, script: str, module: [u8]) -> str fails { Unpackable } {
+    // Each of them changes where the script ends in the page.
+    for bad in ["</script", "<script", "<!--"] {
+        if script.contains(bad) { fail Unpackable { reason: "page.js must not contain $bad" } }
+    }
+    let with_script = replaced(page, "<script src=\"page.js\">", "<script>\n$script")?
+    let place = "<script id=\"wasm\" type=\"text/plain\">"
+    replaced(with_script, place, "$place${base64(module)}")?
+}
+
+/// `old` must occur exactly once.
+priv fn replaced(page: str, old: str, new: str) -> str fails { Unpackable } {
+    let parts: Vec<str> = []
+    for part in page.split(old) { parts.push(part.clone()) }
+    if parts.len() != 2 { fail Unpackable { reason: "page.html must contain $old exactly once" } }
+    "${parts[0]}$new${parts[1]}"
+}
+
+fn base64(data: [u8]) -> str {
+    let out = Vec.with_capacity<u8>((data.len() + 2) / 3 * 4)
+    let at: u64 = 0
+    while at < data.len() {
+        let count = std.num.min(data.len() - at, 3)
+        let bits: u32 = 0
+        for i in 0..3u64 { bits = bits << 8 | (if i < count { data[at + i].to_u32() } else { 0 }) }
+        for i in 0..4u64 {
+            out.push(if i <= count { DIGITS.byte((bits >> (18 - 6 * i.to_u32()) & 63).to_u64()) } else { '=' })
+        }
+        at += 3
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Run in the root of the repository, after the module was built there.
+fn pack(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Unpackable } {
+    let page = std.text.from_utf8_lossy(std.sys.Fs.read("web/page.html")?)
+    let script = std.text.from_utf8_lossy(std.sys.Fs.read("web/page.js")?)
+    let module = std.sys.Fs.read("build/app.wasm")?
+    let whole = packed_page(page, script, module)?
+    std.sys.Stdio.write_out("module ${module.len()} bytes, script ${script.len()}, page ${whole.len()} of $LARGEST_PAGE\n")?
+    if whole.len() > LARGEST_PAGE { fail Unpackable { reason: "the page is too large" } }
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write("$folder/index.html", std.bytes.of_str(whole))?
+}

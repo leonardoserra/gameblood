@@ -1,0 +1,20 @@
+namespace tool
+
+priv const PAGE: str = "<b></b><script id=\"wasm\" type=\"text/plain\"></script><script src=\"page.js\"></script>"
+
+test "base64 as in the examples of RFC 4648" {
+    let examples = [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]
+    for (plain, coded) in examples { assert base64(std.bytes.of_str(plain)) == coded }
+    assert base64([0xfb, 0xff, 0xbf]) == "+/+/"
+}
+
+test "script and module stand in the page" {
+    assert packed_page(PAGE, "go('$$&')", [0, 97, 115, 109])? == "<b></b><script id=\"wasm\" type=\"text/plain\">AGFzbQ==</script><script>\ngo('$$&')</script>"
+}
+
+test "a script that would end early and a page without a place for it are refused" {
+    for (page, script) in [(PAGE, "'</script>'"), (PAGE, "'<!--'"), (PAGE, "'<script'"), ("<script></script>", ""), ("$PAGE$PAGE", "")] {
+        let packed = try packed_page(page, script, [])
+        assert packed is .Err(_)
+    }
+}

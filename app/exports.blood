@@ -70,19 +70,24 @@ pub fn emu_visible(h: u64, visible: u32, unix_ms: f64) {
 
 /// Begins a value of `total` bytes. `kind`: 0 picked or dropped file, 1 stored value, 2 nothing is stored under this
 /// name, 3 this value could not be stored. 2 and 3 are complete by themselves; 3 comes for every value of a transaction
-/// that failed.
+/// that failed. Returns 1 when the bytes are wanted. Otherwise the page need not read them.
 @export("emu_open")
-pub fn emu_open(h: u64, kind: u32, name: [u8], total: u32) {
-    let .Some(app) = take(h) else { return }
+pub fn emu_open(h: u64, kind: u32, name: [u8], total: u32) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
     app.receive(kind, std.text.from_utf8_lossy(name), total)
+    let wanted = app.wants_bytes()
     put(h, move app)
+    if wanted { 1 } else { 0 }
 }
 
+/// Returns 1 while more bytes are wanted. After 0 the page may close the value at once.
 @export("emu_chunk")
-pub fn emu_chunk(h: u64, data: [u8]) {
-    let .Some(app) = take(h) else { return }
+pub fn emu_chunk(h: u64, data: [u8]) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
     app.chunk(data)
+    let wanted = app.wants_bytes()
     put(h, move app)
+    if wanted { 1 } else { 0 }
 }
 
 @export("emu_close")

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>gameblood</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #000 }
+  body { position: fixed; inset: 0; font: 16px system-ui, sans-serif; color: #f2f2f0; -webkit-text-size-adjust: 100% }
+  body, button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent }
+  [hidden] { display: none !important }
+  #safe { position: fixed; inset: 0; box-sizing: border-box; pointer-events: none
+    ; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
+  canvas { position: absolute; left: 0; top: 0; touch-action: none }
+  #lcd { pointer-events: none; image-rendering: crisp-edges; image-rendering: pixelated }
+  button { font: inherit; color: inherit; background: #1b1d22; border: 0; border-radius: 22px; min-width: 104px; height: 44px; cursor: pointer }
+  #stop { position: fixed; inset: 0; width: 100%; height: 100%; padding: 32px; border-radius: 0; outline: 0; background: #000 }
+  #codes { position: fixed; inset: 0; box-sizing: border-box; background: #000
+    ; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)) }
+  #codes > div { display: flex; flex-direction: column; gap: 12px; max-width: 560px; height: 42%; min-height: 120px; margin: auto }
+  #codes nav { display: flex; justify-content: space-between }
+  #add { color: #000; background: #f2f2f0 }
+  ::placeholder { color: #8a8d93; opacity: 1 }
+  textarea { flex: 1; min-height: 0; box-sizing: border-box; margin: 0; padding: 12px; border: 0; border-radius: 10px; outline: 0; resize: none
+    ; font: 16px ui-monospace, Menlo, Consolas, monospace; color: inherit; background: #1b1d22 }
+</style>
+<canvas id="ui"></canvas>
+<canvas id="lcd" hidden></canvas>
+<div id="safe"></div>
+<input id="files" type="file" multiple hidden>
+<div id="codes" hidden><div>
+  <nav><button id="cancel">Cancel</button><button id="add">Add</button></nav>
+  <textarea id="text" placeholder="Paste codes here. A line without a code names the cheat after it." aria-label="Codes" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+</div></div>
+<button id="stop" hidden onclick="location.reload()"></button>
+<script>
+  // For every browser, so without anything new: the script below does not even start in an old one.
+  function say(text) {
+    var stop = document.getElementById('stop')
+    stop.textContent = text
+    stop.hidden = false
+    stop.focus()
+  }
+  var TOO_OLD = 'gameblood cannot run in this browser. It needs Chrome 91, Edge 91, Firefox 89, Safari 16.4 or a newer one.'
+  onerror = function (message, file, line, column, error) { if (error && error.name === 'SyntaxError') say(TOO_OLD) }
+</script>
+<script id="wasm" type="text/plain"></script>
+<script src="page.js"></script>
+</html>

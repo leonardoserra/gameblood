@@ -51,9 +51,49 @@ test "files that are no games leave a message and nothing else" {
     p.step(0.0)
     assert p.app.note == "This file is empty"
     p.app.receive(0, "huge.gba", 0xf000_0000)
+    assert !p.app.wants_bytes()
     p.app.received()
     p.step(0.0)
     assert p.app.note == "This file is too large" && p.app.index.games.len() == 0
+}
+
+test "the page hears whether the bytes of a value are wanted" {
+    let p = phone()
+    p.app.receive(0, "game.gb", 0x8000)
+    assert p.app.wants_bytes()
+    p.app.receive(3, "index", 0)
+    assert p.app.wants_bytes()
+    p.app.received()
+    assert !p.app.wants_bytes()
+    p.app.receive(2, "index", 0)
+    assert !p.app.wants_bytes()
+}
+
+test "of a game that was left while it loads, the rest of the ROM is not wanted" {
+    let p = full_library()
+    p.full = false
+    p.late = true
+    p.tap(p.app.card(0))
+    let name = p.pending.remove(0)?
+    let rom = counting_rom(1, false)
+    p.app.receive(1, name, rom.len().to_u32())
+    p.app.chunk(rom[..0x4000])
+    assert name.starts_with("rom/") && p.app.wants_bytes()
+    p.type_key("Escape")
+    assert p.app.view == .Library && !p.app.wants_bytes()
+    p.app.received()
+    while p.pending.len() != 0 { p.deliver() }
+    assert p.app.waiting == .Nothing
+    // The next time it comes whole.
+    p.late = false
+    p.tap(p.app.card(0))
+    p.run(20)
+    assert p.app.view == .Game && p.app.machine.len() == 1
+    // A file that is dropped meanwhile is wanted whole.
+    p.app.waiting = .Left(1)
+    p.app.receive(0, "game.gb", 0x8000)
+    p.app.chunk(rom[..0x4000])
+    assert p.app.wants_bytes()
 }
 
 test "a message goes after 3 seconds and wakes the page only for that" {

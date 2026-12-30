@@ -10,11 +10,13 @@ const USAGE: str = """
     tool suite gba DIR...
     tool screens OUT_DIR ROM...
     tool icon OUT_DIR
+    tool pack OUT_DIR
 
     KEYS: a b select start right left up down, on the Advance also l r. An Advance ROM ends in .gba and has no
     --model.
     FILE holds the saved game: it is read before the start if it exists, and written at the end if the game has
     saved. SECONDS is the local time at the start, counted from 1970, for cartridges with a clock.
+    pack writes the web page. It runs in the root of the repository and takes web/ and build/app.wasm.
     With --cheats, FILE holds codes as text or a .cht list. All of them are on.
 
     """
@@ -52,6 +54,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("not a Game Boy Advance ROM: it is shorter than the header or longer than 32 MB")
                 1
             }
+            Unpackable { reason } => {
+                std.sys.Stdio.eprintln(reason)
+                1
+            }
             app.Refused { message } => {
                 std.sys.Stdio.eprintln(message)
                 1
@@ -68,7 +74,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, ForeignSave, gb.CartridgeError, gba.BadSize, app.Refused, image.Error, std.sys.IoError } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Usage, ForeignSave, Unpackable, gb.CartridgeError, gba.BadSize, app.Refused, image.Error, std.sys.IoError } {
     if args.len() < 2 { fail Usage {} }
     if args[0] == "suite" {
         if args.len() >= 3 && args[1] == "gba" { return run_advance_suite(args[2..])? }
@@ -83,6 +89,11 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     if args[0] == "icon" {
         if args.len() != 2 { fail Usage {} }
         write_icons(args[1])?
+        return 0
+    }
+    if args[0] == "pack" {
+        if args.len() != 2 { fail Usage {} }
+        pack(args[1])?
         return 0
     }
     let frames: u64 = 600

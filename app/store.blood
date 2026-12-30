@@ -180,6 +180,13 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
     app.incoming = Incoming { kind: if kind == 0 { .File } else { .Value }, name: name.clone(), data: Vec.with_capacity<u8>(room) }
 }
 
+/// A value is on its way that is not refused. After a game was left, the next one waits for the answer about its ROM,
+/// but not for all of its bytes.
+pub fn App.wants_bytes(app: App) -> bool {
+    let left = app.waiting is .Left(_) && app.incoming.kind == .Value && app.incoming.name.starts_with("rom/")
+    app.incoming.kind != .Nothing && !(left && app.incoming.data.len() != 0)
+}
+
 pub fn App.chunk(mut app: App, data: [u8]) {
     if app.incoming.kind == .Nothing || app.incoming.data.len() + data.len() > LARGEST_ARCHIVE { return }
     app.incoming.data.push_bytes(data)
