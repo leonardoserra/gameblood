@@ -346,7 +346,8 @@ test "a saved game comes back from its file, and a file of another size is refus
             for j in 0..size { file[j] = (j * 31 + (j >> 8)).to_u8() }
             let machine = cartridge(case.0)?
             let before = machine.backup.data.clone()
-            assert machine.load_data(file) == case.1[i]
+            let memory = machine.backup.memory
+            assert machine.load_data(file) == case.1[i] && machine.backup.memory == memory
             let out: Vec<u8> = [1]
             machine.save_data(mut out)
             assert out.eq(if case.1[i] { file } else { before })
@@ -383,8 +384,44 @@ test "the size of an EEPROM file does not hinder a program with other requests" 
     let running = cartridge(["EEPROM_V124"])?
     write_block(mut running, 0x0d00_0000, 6, 0, 5)
     assert running.load_data(file) && read_block(mut running, 0x0d00_0000, 6, 1) == 0x0809_0a0b_0c0d_0e0f
-    // The program has shown its size now.
-    assert !other.load_data(file[..0x200]) && other.load_data(file)
+    // A smaller file is right too: the larger one may have been the wrong one.
+    assert other.load_data(file[..0x200]) && read_block(mut other, 0x0d00_0000, 6, 1) == 0x0809_0a0b_0c0d_0e0f
+    assert machine.load_data(file[..0x200]) && machine.backup.data.len() == 0x200
+    // The memory grows again when a request needs it.
+    assert read_block(mut machine, 0x0d00_0000, 14, 1000) == std.u64.MAX && machine.backup.data.len() == 0x2000
+}
+
+test "a file of any size leaves the memory of an unnamed cartridge open, also through a state" {
+    for size in [0x200u64, 0x2000, 0x8000, 0x1_0000, 0x2_0000] {
+        let file: Vec<u8> = Vec.filled(size, 0)
+        for i in 0..size { file[i] = (i * 31 + (i >> 8)).to_u8() }
+        for use_as in [Memory.Sram, .Flash, .Eeprom] {
+            // Only an EEPROM has less than 32 KB, and never more.
+            if use_as == .Eeprom && size > 0x2000 { continue }
+            let first = cartridge([""])?
+            assert first.load_data(file) && !first.backup.dirty
+            let r = chip.Sync.reader(saved(mut first))
+            let machine = cartridge([""])?
+            machine.sync(mut r)
+            let out: Vec<u8> = []
+            machine.save_data(mut out)
+            assert machine.backup.memory == .Unknown && out == file
+            machine.backup.dirty = false
+            match use_as {
+                .Sram => machine.store8(0x0e00_0123, 0x11)
+                .Flash => program(mut machine, 0x0e00_0123, 0x11)
+                _ => write_block(mut machine, 0x0d00_0000, if size == 0x200 { 6 } else { 14 }, 0x123 / 8, 0x1111_1111_1111_1111)
+            }
+            assert machine.backup.memory == use_as && machine.backup.dirty && machine.backup.data[0x123] == 0x11
+            assert machine.backup.data[..0x120].eq(file[..0x120]) && machine.backup.data[0x128..size].eq(file[0x128..])
+            r = chip.Sync.reader(saved(mut machine))
+            first.sync(mut r)
+            assert first.backup.memory == use_as && first.backup.data == machine.backup.data
+            // The new file is as good as the old one.
+            machine.save_data(mut out)
+            assert machine.load_data(out)
+        }
+    }
 }
 
 test "a file of 32 or 64 KB may belong to Flash or to battery memory, and no byte of it gets lost" {
