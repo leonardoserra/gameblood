@@ -49,7 +49,7 @@ test "files that are no games leave a message and nothing else" {
     assert p.app.note == "Not a Game Boy file" && p.app.index.games.len() == 0
     p.give("empty.gb", [])
     p.step(0.0)
-    assert p.app.note == "This file is empty"
+    assert p.app.note == "This file is empty or cannot be read"
     p.app.receive(0, "huge.gba", 0xf000_0000)
     assert !p.app.wants_bytes()
     p.app.received()

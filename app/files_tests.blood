@@ -108,7 +108,7 @@ test "without a valid header the extension speaks for a game" {
 }
 
 test "files that are no games get a message" {
-    assert said(read_file("a.gb", [])) == "This file is empty"
+    assert said(read_file("a.gb", [])) == "This file is empty or cannot be read"
     assert said(read_file("a.gb", [1, 2, 3])) == "Not a Game Boy file"
     assert said(read_file("a.jpg", Vec.filled<u8>(0x8001, 0xff))) == "Not a Game Boy file"
     assert said(read_file("a.gb", boy_rom(0xff, 0, 0, []))) == "Cartridge chip HuC1 is not supported"
@@ -154,7 +154,7 @@ test "an archive without a game gives its save" {
     assert file.name == "c.sav" && said(file) == "save" && file.data == [7, 8]
     assert said(read_file("a.zip", zip([Packed { name: "a.txt", data: [1], method: 0 }]))) == "No game in this archive"
     assert said(read_file("a.zip", zip([]))) == "No game in this archive"
-    assert said(read_file("a.zip", zip([Packed { name: "a.gb", data: [], method: 0 }]))) == "This file is empty"
+    assert said(read_file("a.zip", zip([Packed { name: "a.gb", data: [], method: 0 }]))) == "This file is empty or cannot be read"
 }
 
 test "locked and unknown archives are named" {

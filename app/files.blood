@@ -33,7 +33,7 @@ pub fn read_file(name: str, move data: Vec<u8>) -> File {
 priv fn bad(name: str, message: str) -> File { File { name: name.clone(), content: .Bad(message.clone()), data: [] } }
 
 priv fn judge(move name: str, move data: Vec<u8>) -> File {
-    if data.len() == 0 { return bad(name, "This file is empty") }
+    if data.len() == 0 { return bad(name, "This file is empty or cannot be read") }
     if data.len() > LARGEST_GAME { return bad(name, "This file is too large") }
     let kind = extension(name)
     if is_cheat_list(name) { return File { name, content: .Cheats, data } }

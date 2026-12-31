@@ -160,8 +160,10 @@ const press = event => {
   const down = event.type === 'keydown'
   // Or Chrome takes it for Back too.
   if (event.code === 'Escape') event.preventDefault()
-  // A key that closes the text field may be held longer.
-  if (down && !event.repeat) atField = typing
+  // A key that closes the text field or a message may be held longer.
+  if (down && !event.repeat) atField = typing || !slow.hidden
+  // Enter and Space press the message themselves.
+  if (down && !slow.hidden) { if (['Escape', 'BrowserBack'].includes(event.code)) skip(); return }
   if (typing) {
     // An input method cancels its conversion with Escape, and Safari says so only by the number 229.
     if (!down || event.isComposing || event.keyCode === 229 || !['Escape', 'BrowserBack'].includes(event.code)) return
@@ -184,8 +186,6 @@ const readPads = () => {
   }
   app.emu_gamepad(handle, buttons, x, y)
 }
-/// Picks that go on when the text field is closed.
-const waiting = []
 const typed = text => {
   typing = false
   $('codes').hidden = true
@@ -196,7 +196,6 @@ const typed = text => {
   app.emu_text(handle, at, data.length)
   app.blood_free(at, data.length + 1)
   act()
-  for (const go of waiting.splice(0)) go()
 }
 /// Back on Android goes to the level above, as long as the app says that there is one. A watcher hears it only once.
 let watcher
@@ -205,6 +204,7 @@ const watch = below => {
   watcher = below && window.CloseWatcher ? new CloseWatcher() : undefined
   if (watcher) watcher.onclose = () => {
     watch(true)
+    if (!slow.hidden) return skip()
     if (typing) return typed('')
     app.emu_key(handle, ...name('BrowserBack'), 1)
     act()
@@ -235,6 +235,7 @@ const listen = () => {
   on($('folder'), 'change cancel', () => chosen([...$('folder').files]))
   on($('add'), 'click', () => typed($('text').value))
   on($('cancel'), 'click', () => typed(''))
+  on(slow, 'click', skip)
 }
 
 // Sound
@@ -382,20 +383,34 @@ const download = async file => {
 // Files and values on their way to the app, one after the other
 let feeding = Promise.resolve()
 const feed = step => { feeding = feeding.then(step).catch(trapped) }
-/// The first byte of a file. A file in a cloud comes only when somebody reads it, or never.
-const begins = file => file.slice(0, 1).arrayBuffer()
+/// Of the file or value on its way. A file in a cloud comes only when somebody reads it, may stop in the middle or never
+/// come: after a while the person may go on without it. The waiting `read` then ends at once, without bytes.
+let reader, late
+const slow = $('slow'), skip = () => quiet(reader.cancel())
+const wait = what => {
+  if (stopped) return
+  slow.textContent = `Waiting for ${what}. Tap to go on without it.`
+  slow.hidden = false
+  slow.focus()
+}
 /// `taken` runs in the same moment in which the app takes the bytes.
 const give = async (kind, what, data, taken) => {
   const size = data?.size ?? data?.length ?? 0
   if (app.emu_open(handle, kind, ...name(what), Math.min(size, 0xffffffff))) {
-    let reader, rest = data?.stream ? new Uint8Array(0) : data
+    let rest = data?.stream ? new Uint8Array(0) : data
+    reader = undefined
+    if (kind !== 1 && data?.stream) late = setTimeout(wait, 2000, what)
     for (let at = 0; at < size;) {
       if (!rest.length) try {
         // Opened once: on Android every slice would ask another process several times.
         reader ||= data.stream().getReader()
         rest = (await reader.read()).value
         // And once more at the end: browsers notice only then that a file has changed since it was picked.
-        if (kind !== 1 && at + rest.length >= size) await begins(data)
+        if (kind !== 1 && at + rest.length >= size) {
+          skip()
+          reader = data.slice(0, 1).stream().getReader()
+          if (!(await reader.read()).value) rest = null
+        }
       } catch { rest = null }
       // Broken off, changed or shorter than it was. A file then counts as empty.
       if (!rest) return give(kind === 1 ? 4 : kind, what)
@@ -409,21 +424,15 @@ const give = async (kind, what, data, taken) => {
     app.emu_close(handle)
     taken?.()
   }
+  clearTimeout(late)
+  slow.hidden = true
   act()
 }
-const pick = async files => {
-  // The next pick empties the list of the browser.
-  const list = [...files]
+const pick = files => {
   if (typing) typed('')
   show(true)
-  const number = app.emu_pick(handle)
-  // Until all are here the app goes on. That one cannot be read is an answer too.
-  await Promise.all(list.map(file => quiet(begins(file))))
-  // They may end the game for which somebody types codes now.
-  while (typing) await new Promise(go => waiting.push(go))
   picking++
-  feed(() => app.emu_arrive(handle, number))
-  for (const file of list) feed(() => give(0, file.name, file))
+  for (const file of [...files]) feed(() => give(0, file.name, file))
   feed(() => { picking--; wake() })
 }
 
@@ -459,7 +468,7 @@ const look = async number => {
   } catch (error) { return answer(error.name === 'AbortError' ? 2 : 4, '/') }
   if (!file) return unfold(answer, 5, way, fresh)
   // It may have to come from another place first, and nothing else has to wait for that.
-  const arrived = async () => { const data = await entry.getFile(); await begins(data); return data }
+  const arrived = async () => { const data = await entry.getFile(); await data.slice(0, 1).arrayBuffer(); return data }
   answer(5, entry.name, await arrived().catch(() => {}))
 }
 /// Names and kinds only: on Android every file that is opened asks another process.

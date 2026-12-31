@@ -341,7 +341,7 @@ test "files that are no games say so over the list" {
     broken.truncate(100)
     let p = phone_beside([("games/text.gb", b"hello"), ("games/empty.gba", []), ("games/save.zip", zip_of("a.sav", save_of(1))), ("games/broken.zip", broken), ("games/none.zip", zip_of("a.txt", b"x"))])
     open_folder(mut p)
-    for (name, message) in [("text", "Not a Game Boy file"), ("empty", "This file is empty"), ("save", "No game in this archive"), ("broken", "This archive is damaged"), ("none", "No game in this archive")] {
+    for (name, message) in [("text", "Not a Game Boy file"), ("empty", "This file is empty or cannot be read"), ("save", "No game in this archive"), ("broken", "This archive is damaged"), ("none", "No game in this archive")] {
         tap_row(mut p, name)
         assert p.app.view == .Folder && p.app.note == message && p.stored.len() == 0 && !p.app.folder.waits() && is_fresh(mut p)
         assert inside(p.app.note_box().box, p.app.screen.safe())
@@ -552,7 +552,7 @@ test "an empty, a lost and a refused folder say so" {
     // All of it
     p.disk.clear()
     tap_row(mut p, "A")
-    assert p.app.note == "This file is empty"
+    assert p.app.note == "This file is empty or cannot be read"
     go_back(mut p, 0)
     open_folder(mut p)
     assert list_of(p) == "< Folder, Choose another folder" && p.app.folder_hint() == "This folder is gone"
