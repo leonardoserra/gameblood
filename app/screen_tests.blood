@@ -290,18 +290,23 @@ test "a message of three lines leaves nothing behind" {
 
 test "a small buffer gets the same picture in strips, and one without room for a row gets nothing" {
     let p = phone_with(counting_rom(1, false))
-    pick(mut p, "Library")
-    p.run(30)
-    let whole = Vec.filled<u8>(p.width * p.height * 4, 0)
-    p.app.mark_all()
-    assert p.app.draw(mut whole) == p.width << 32 | p.height << 48 && p.app.draw(mut whole) == 0
-    for rows in [1u64, 7, 200] {
-        p.pixels = Vec.filled<u8>(whole.len(), 0x55)
-        p.strip = Vec.filled<u8>(p.width * rows * 4, 0)
+    for view in [View.Game, .Library] {
+        // A desktop shows the keys of the buttons.
+        p.resize(1024, 768, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 1)
+        if view == .Library { pick(mut p, "Library") }
+        p.run(30)
+        assert p.app.view == view && p.app.screen.keys
+        let whole = Vec.filled<u8>(p.width * p.height * 4, 0)
         p.app.mark_all()
-        let count: u64 = 0
-        while p.draw() != 0 { count += 1 }
-        assert count == (p.height + rows - 1) / rows && p.pixels == whole
+        assert p.app.draw(mut whole) == p.width << 32 | p.height << 48 && p.app.draw(mut whole) == 0
+        for rows in [1u64, 7, 200] {
+            p.pixels = Vec.filled<u8>(whole.len(), 0x55)
+            p.strip = Vec.filled<u8>(p.width * rows * 4, 0)
+            p.app.mark_all()
+            let count: u64 = 0
+            while p.draw() != 0 { count += 1 }
+            assert count == (p.height + rows - 1) / rows && p.pixels == whole
+        }
     }
     p.app.mark_all()
     p.strip = Vec.filled<u8>(p.width * 4 - 1, 0)

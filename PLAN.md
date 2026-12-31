@@ -89,6 +89,23 @@ Served over `https`, the finished page can be installed on a phone or computer l
 | Any ROM content | never traps | random-ROM test per machine |
 | Cheats | none on: no cost. 100 codes on: ≤ 1 % of a frame, 0 heap allocations | `tool bench` |
 
+## Storage: no saved game is lost
+
+Games, saves and cheats lie in the browser's own database (IndexedDB) on the device.
+
+| Key | Holds |
+|---|---|
+| `index` | the library: title, file name, console, size and last played of each game |
+| `rom/`, `sav/`, `now/`, `slot/`, `pic/`, `cheat/` and the id of the game | the game, its battery memory, the moment it was left, the state saved by hand, the last picture, its cheats |
+| numbers | one per start of the page, the last 1,000 of them |
+
+- What belongs together is stored in one transaction, so a crash leaves the old or the new state, never a mixture.
+- Battery memory is stored 1 s after the last write of the game, at the latest 10 s after the first one. Leaving the game, hiding the page or closing it stores everything.
+- A value that cannot be read is not taken for one that is missing: the game does not open, and nothing replaces the value.
+- One page has the games at a time.
+  - A new page asks the older one to store and stop. Without an answer it takes over after 500 ms.
+  - Every start takes the next number in the database, and whatever a page stores is void once a later number exists. So a page that stood still cannot store its old game over a newer one, however late it wakes up.
+
 ## Interface
 
 - Two views: **library** and **game**. One menu.

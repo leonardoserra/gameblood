@@ -159,7 +159,8 @@ const listen = () => {
   on(window, 'focus', () => show(true))
   // A page that comes back whole may have lost the games meanwhile, and it stored all when it left.
   on(window, 'pageshow', event => { if (event.persisted) { handle = 0n; location.reload() } })
-  on(window, 'blur pagehide', () => show(false))
+  // In `pagehide` alone it is too late now and then: Chrome drops a transaction that has not begun when the page is gone.
+  on(window, 'blur beforeunload pagehide', () => show(false))
   on(window, 'dragover drop', event => { event.preventDefault(); if (event.type === 'drop') pick(event.dataTransfer.files) })
   on($('files'), 'change', () => pick($('files').files))
   on($('add'), 'click', () => typed($('text').value))
@@ -341,17 +342,22 @@ const open = () => soon((done, fail) => {
   request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); done(request.result) }
   request.onerror = () => fail(request.error)
 })
-/// The app has only texts as keys. The number n is there when the games were taken by force for the n-th time. All that
-/// a page stores begins with the number after the last one that it found. If another page has taken the games since, that
-/// number is there already, and the whole transaction is void: however long this page stood still, nothing old gets in.
-const take = async force => {
+/// The app has only texts as keys, numbers belong to the page. Every start takes the next number, and all that it stores
+/// begins with the one after that. If another page has started since, that number is there already, and the whole
+/// transaction is void. So nothing old gets in from a page that stood still, unless 1000 others have started meanwhile.
+const take = async counted => {
   base = await open()
   // The next page has already counted.
   if (stopped) return
   await soon((done, fail) => {
     const work = base.transaction('values', 'readwrite', { durability: 'strict' }), values = work.objectStore('values')
-    const taken = values.count(IDBKeyRange.upperBound(Infinity))
-    taken.onsuccess = () => { fence = taken.result + 1; if (force) values.add(0, fence++) }
+    const last = values.openKeyCursor(IDBKeyRange.upperBound(Infinity), 'prev')
+    last.onsuccess = () => {
+      fence = (last.result?.key ?? 0) + 1
+      if (!counted) return
+      values.delete(IDBKeyRange.upperBound(fence - 1000))
+      values.add(0, fence++)
+    }
     work.oncomplete = done
     work.onabort = () => fail(work.error)
   })
@@ -419,15 +425,14 @@ const lose = job => {
 
 // Start
 const replaced = () => halt('gameblood is open in another window. Tap to play here.')
-/// Two pages would each store their own list of games, so the older one stores all it has and stops. True when it could not
-/// be asked or did not answer: then the games have to be taken by force.
+/// Two pages would each store their own list of games, so the older one stores all it has and stops.
 const alone = () => new Promise(go => {
-  if (!navigator.locks || !window.BroadcastChannel) return go(true)
+  if (!navigator.locks || !window.BroadcastChannel) return go()
   const channel = new BroadcastChannel('gameblood'), patience = new AbortController()
   let free
-  const hold = (options, refused) => navigator.locks.request('gameblood', options, () => new Promise(done => { free = done; go(options.steal) }))
+  const hold = (options, refused) => navigator.locks.request('gameblood', options, () => new Promise(done => { free = done; go() }))
     .catch(() => free ? replaced() : refused())
-  hold({ signal: patience.signal }, () => hold({ steal: true }, () => go(true)))
+  hold({ signal: patience.signal }, () => hold({ steal: true }, go))
   channel.postMessage('leave')
   channel.onmessage = () => {
     if (!free) return
@@ -446,13 +451,13 @@ const start = async () => {
     $('wasm').remove()
   } catch { return say(TOO_OLD) }
   memory = app.memory
-  const force = await alone()
+  ;[line, piece, sound, lcdPixels, uiPixels] = [LINE, PIECE, SOUND, LCD, PART].map(size => app.blood_alloc(size, 16) >>> 0)
+  await alone()
   // On a full device there is no room for a number either, but the games can be played.
-  await take(force).catch(error => take(force && error?.name !== 'QuotaExceededError'))
+  await take(true).catch(error => take(error?.name !== 'QuotaExceededError'))
     // Some private windows have no storage, and without it a game could not even be added.
     .catch(() => halt('This browser does not let gameblood store games here. Tap to try again.'))
   if (stopped) return
-  ;[line, piece, sound, lcdPixels, uiPixels] = [LINE, PIECE, SOUND, LCD, PART].map(size => app.blood_alloc(size, 16) >>> 0)
   handle = app.emu_new(Date.now(), -new Date().getTimezoneOffset())
   const sizes = new ResizeObserver(resize)
   sizes.observe($('safe'))

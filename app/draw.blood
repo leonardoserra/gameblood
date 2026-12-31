@@ -229,13 +229,16 @@ fn dot(size: f32, scale: f32) -> i32 { std.num.max((size * scale).round().to_i32
 /// One line, centred between top and bottom of `rect` and shortened to its width.
 fn Canvas.line(canvas: Canvas, mut pixels: [u8], rect: Rect, text: str, size: f32, colour: u32, align: Align) {
     let area = area_of(rect, canvas.scale)
-    if area.meet(canvas.clip).is_empty() { return }
     let dot = dot(size, canvas.scale)
+    let y = area.top + (area.bottom - area.top - 7 * dot) / 2
+    // The letters themselves: they may stick out of `rect`, and a strip may begin right under it.
+    let covered = Area { top: y, bottom: y + 8 * dot, ..area }
+    if covered.meet(canvas.clip).is_empty() { return }
     let width = area.right - area.left
     let short = fit(text, width / dot)
     let free = width - text_width(short) * dot
     let x = area.left + (match align { .Left => 0, .Center => free / 2, .Right => free })
-    canvas.letters(mut pixels, x, area.top + (area.bottom - area.top - 7 * dot) / 2, short, dot, colour)
+    canvas.letters(mut pixels, x, y, short, dot, colour)
 }
 
 /// What part of a source one pixel shows: the first and the last index, and the weight of the first and of
