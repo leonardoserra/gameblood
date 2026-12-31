@@ -67,6 +67,7 @@ pub struct App {
     index: Index
     view: View
     motion: Option<Motion>
+    intro: Option<Intro>
     note: str
     note_since: f64
     /// The message tells of a problem with a pick that is not finished.
@@ -151,6 +152,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         index: Index.empty()
         view: .Library
         motion: .None
+        intro: .Some(INTRO)
         note: ""
         note_since: NEXT_TICK
         trouble: false
@@ -243,7 +245,11 @@ pub fn App.show(mut app: App, visible: bool, unix_ms: f64) {
     app.press = Press.none()
     // Also when it is hidden: without the focus it can still be seen, and no button is held any longer.
     app.mark_all()
-    if !visible { app.save_all() }
+    if !visible {
+        // Nothing moves until it comes back, and what stands there meanwhile is the library.
+        let _ = app.end_intro()
+        app.save_all()
+    }
     app.settle()
 }
 
@@ -268,6 +274,8 @@ pub fn App.tick(mut app: App, now: f64, queued: u32, sample_rate: u32) -> u32 {
     }
     if !app.visible { return 0 }
     app.finish_adding()
+    let intro = app.play_intro()
+    if intro != 0 { return intro }
     if app.saves.len() == 0 && app.waiting == .Nothing { app.trouble = false }
     app.move_on()
     let gliding = app.glide(passed)
@@ -346,7 +354,11 @@ fn App.report(mut app: App, text: str, problem: bool) {
     app.trouble = problem
 }
 
-fn App.screen_area(app: App) -> Area { area_of(Rect { x: 0.0, y: 0.0, w: app.screen.width, h: app.screen.height }, app.screen.scale) }
+/// Where anything can change. While the logo is alone there, the rest of the page is black, as it is after `resize`.
+fn App.screen_area(app: App) -> Area {
+    let page = area_of(Rect { x: 0.0, y: 0.0, w: app.screen.width, h: app.screen.height }, app.screen.scale)
+    if app.intro is .Some(intro) && intro.gone <= 0.5 { page.meet(area_of(app.logo_place().0, app.screen.scale)) } else { page }
+}
 
 /// This part has to be drawn again.
 fn App.mark(mut app: App, rect: Rect) {

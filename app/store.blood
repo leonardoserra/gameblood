@@ -315,6 +315,7 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
         app.index = Index.read(data)
         app.ready = true
         app.mark_all()
+        if app.intro is .Some(intro) && intro.hurry { let _ = app.end_intro() }
         return
     }
     let slash = name.find("/") catch { NotFound {} => return }

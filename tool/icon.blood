@@ -1,72 +1,5 @@
 namespace tool
 
-/// One letter per pixel, see `colour_of`. It begins on line 2; line 24 and the ones below belong to the falling blood.
-priv const CONSOLE: str = """
-    ...........kkkkkkkkkk...........
-    .........kkwwwwwwwwwwkk.........
-    ........kwwkkkkkkkkkkwwk........
-    .......kwkksssssssssskkwk.......
-    .......kwkkssrrssrrsskkwk.......
-    .......kwkksslrrrrdsskkwk.......
-    .......kwkkssrrrrrdsskkwk.......
-    .......kwkksssrrrdssskkwk.......
-    .......kwrkssssrdsssskrwk.......
-    .......kwrrrssssssrrrrrwk.......
-    .......krrrrrrrrrrrrrrrwk.......
-    .......krdwwwwrrrrrdwwwwk.......
-    .......krdwkkwdwrrrdwttwk.......
-    .......kwwwkkwwwrrdwwttwk.......
-    .......kwkkkkkkwrdwwwwwwk.......
-    .......kwkkkkkkwrdwttwwwk.......
-    .......kwwwkkwwwrdwttwwwk.......
-    .......kwwwkkwwwrdwwwwwwk.......
-    .......kwwwwwwwwrrdwwwwwk.......
-    ........kwwwkkwwrrdwkkwk........
-    ........kkssssssrrdssskk........
-    ..........kkkkkkrrdkkk..........
-
-    """
-
-/// The heart when it contracts, over the screen from column 12 and line 6 on.
-priv const BEAT: str = """
-    ssssssss
-    ssrssrss
-    sslrrdss
-    sssrdsss
-    ssssssss
-
-    """
-
-/// What each of the twelve frames draws over the console, side by side, from column 14 and line 13 on.
-priv const BLOOD: str = """
-    ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ..ll... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ..ll... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ..l.... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ..l.... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... .......
-    ....... ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... .......
-    ..rrd.. ..rrd.. ..rrd.. ..rrd.. ..rrd.. ...r... ....... ....... ....... ....... ....... ...r...
-    ...r... ..rrd.. ..rrd.. .rrrrd. ..rrd.. ..rrd.. ...r... ....... ....... ....... ....... .......
-    ....... ...r... ..rrd.. .rlrrd. .rrrrd. .rrrrd. ..rrd.. ...r... ....... ....... ....... .......
-    ....... ....... ...r... ..rrd.. .rlrrd. .rlrrd. .rrrrd. ..rrd.. ....... ....... ....... .......
-    ....... ....... ....... ....... ..rrd.. ..rrd.. .rlrrd. .rrrrd. ....... ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ..rrd.. .rlrrd. ...r... ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ..rrd.. ..rrd.. ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... .rrrrd. ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... .rlrrd. ....... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... ..rrd.. ...r... ....... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... ....... ..rrd.. r...... .......
-    ....... ....... ....... ....... ....... ....... ....... ....... ....... .rrrrd. .....r. .......
-    ....... ....... ....... ....... ....... ....... ....... ....... ....... .rlrrd. .r.r... ......r
-    ..rrd.. ....... ....... ....... ....... ....... ....... ....... ....... ..rrd.. .rrrrd. rrrrrrd
-
-    """
-
 /// For tabs, where the large drawing does not fit 16 pixels.
 priv const SMALL: str = """
     ................
@@ -88,45 +21,18 @@ priv const SMALL: str = """
 
     """
 
-priv const FRAMES: u64 = 12
-/// The drop has just let go and lies inside the icon, which is the upper 32 of the 38 lines.
-priv const ICON_FRAME: u64 = 6
-
 /// Letters in lines of `width`.
 struct Drawing {
     width: u64
     letters: Vec<u8>
 }
 
-priv fn colour_of(letter: u8) -> u32 {
-    match letter {
-        'k' => 0x2a2240
-        'w' => 0xf4ecd8
-        's' => 0xb9a9b0
-        'r' => 0xe01f35
-        'd' => 0x9a102c
-        'l' => 0xff7a70
-        _ => 0x2dd4bf
-    }
-}
-
-priv fn Drawing.lay(mut drawing: Drawing, text: str, left: u64, top: u64, from: u64, to: u64) {
-    let y = top
-    for line in text.lines() {
-        for x in from..std.num.min(to, line.len()) {
-            let letter = line.byte(x)
-            if letter != '.' { drawing.letters[y * drawing.width + left + x - from] = letter }
-        }
-        y += 1
-    }
-}
-
 fn scene(frame: u64) -> Drawing {
-    let drawing = Drawing { width: 32, letters: Vec.filled(32 * 38, '.') }
-    drawing.lay(CONSOLE, 0, 2, 0, 32)
-    if frame < 2 { drawing.lay(BEAT, 12, 6, 0, 8) }
-    drawing.lay(BLOOD, 14, 13, frame * 8, frame * 8 + 7)
-    drawing
+    Drawing { width: app.LOGO_WIDTH, letters: Vec.from_fn(app.LOGO_WIDTH * app.LOGO_HEIGHT) { i => app.logo_letter(frame, i % app.LOGO_WIDTH, i / app.LOGO_WIDTH) } }
+}
+
+priv fn small() -> Drawing {
+    Drawing { width: 16, letters: Vec.from_fn(16 * 16) { i => SMALL.byte(i / 16 * 17 + i % 16) } }
 }
 
 /// Every letter becomes a square of `scale` pixels, the whole stands in the middle. `empty` is RGBA with red lowest.
@@ -139,7 +45,7 @@ priv fn Drawing.paint(drawing: Drawing, width: u64, height: u64, scale: u64, emp
         for x in 0..width {
             let inside = x >= left && y >= top && x < left + drawing.width * scale && y < top + lines * scale
             let letter = if inside { drawing.letters[(y - top) / scale * drawing.width + (x - left) / scale] } else { '.' }
-            let colour = if letter == '.' { empty } else { 0xff00_0000 | colour_of(letter).swap_bytes() >> 8 }
+            let colour = if letter == '.' { empty } else { 0xff00_0000 | app.letter_colour(letter).swap_bytes() >> 8 }
             for shift in [0u32, 8, 16, 24] { pixels.push((colour >> shift).to_u8()) }
         }
     }
@@ -148,13 +54,8 @@ priv fn Drawing.paint(drawing: Drawing, width: u64, height: u64, scale: u64, emp
 
 /// The icon on black, as large as whole pixels allow, with at least `margin` pixels free on each side.
 fn icon(size: u64, margin: u64) -> image.Image {
-    let drawing = Drawing { width: 16, letters: Vec.filled(16 * 16, '.') }
-    if size < 32 {
-        drawing.lay(SMALL, 0, 0, 0, 16)
-    } else {
-        drawing = scene(ICON_FRAME)
-        drawing.letters.truncate(32 * 32)
-    }
+    let drawing = if size < 32 { small() } else { scene(app.ICON_FRAME) }
+    drawing.letters.truncate(drawing.width * drawing.width)
     drawing.paint(size, size, (size - 2 * margin) / drawing.width, 0xff00_0000)
 }
 
@@ -163,7 +64,7 @@ const MASK_MARGIN: u64 = 48
 
 fn bleeding() -> Vec<image.Image> {
     let pictures: Vec<image.Image> = []
-    for frame in 0..FRAMES { pictures.push(scene(frame).paint(288, 342, 9, 0)) }
+    for frame in 0..app.LOGO_FRAMES { pictures.push(scene(frame).paint(288, 342, 9, 0)) }
     pictures
 }
 

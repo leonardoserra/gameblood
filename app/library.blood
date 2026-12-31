@@ -107,7 +107,7 @@ fn App.scroll_into(mut app: App, above: f32, below: f32) {
 }
 
 pub fn App.wheel(mut app: App, delta: f32) {
-    if !app.scrolls() || !delta.is_finite() { return }
+    if app.end_intro() || !app.scrolls() || !delta.is_finite() { return }
     app.fling = 0.0
     app.spare()
     app.scroll_to(app.scroll + delta)

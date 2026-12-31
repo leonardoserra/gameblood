@@ -40,7 +40,15 @@ pub struct FakePage {
 
 pub const START_MS: f64 = 1_800_000_000_000.0
 
+/// Where the library is seen at once.
 pub fn FakePage.new() -> FakePage {
+    let p = FakePage.opened()
+    p.app.intro = .None
+    p
+}
+
+/// As a person opens it, with the intro.
+pub fn FakePage.opened() -> FakePage {
     FakePage {
         app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, strip: [], lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
         now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, below: false, parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, broken: [], pending: [], frames: 0
@@ -60,6 +68,7 @@ pub fn FakePage.resize(mut p: FakePage, width: u32, height: u32, scale: u32, rat
 /// The page is closed without a word and opened again. Only the store stays.
 pub fn FakePage.reload(mut p: FakePage) {
     p.app = App.new(START_MS + p.now, 60)
+    p.app.intro = .None
     p.playing = false
     p.below = false
     p.typing = false

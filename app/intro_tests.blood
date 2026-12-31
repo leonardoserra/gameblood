@@ -1,0 +1,262 @@
+namespace app
+
+/// `late`: the library is on its way until `deliver`.
+priv fn opened(late: bool) -> FakePage {
+    let p = FakePage.opened()
+    p.late = late
+    p.resize(390, 844, 2, 3.0, [0.0, 0.0, 0.0, 0.0], 0)
+    p
+}
+
+/// The library, seen at once.
+priv fn library() -> FakePage {
+    let p = FakePage.new()
+    p.resize(390, 844, 2, 3.0, [0.0, 0.0, 0.0, 0.0], 0)
+    p
+}
+
+test "the intro shows the logo, then the library, and then nothing runs" {
+    let p = opened(false)
+    let logo = p.pixels.clone()
+    let draws: u32 = 0
+    let ms: f64 = 0.0
+    while p.wait != 0 && ms < 2000.0 {
+        assert p.app.intro is .Some(_) && p.wait <= 100 && (p.wait > 1 || ms >= 1000.0)
+        let wait = if p.wait == 1 { 1000.0 / 60.0 } else { p.wait.to_f64() }
+        ms += wait
+        p.step(wait)
+        draws += 1
+    }
+    assert ms >= 1200.0 && ms <= 1300.0 && draws < 30
+    let q = library()
+    assert p.app.intro is .None && p.pixels == q.pixels && p.pixels != logo
+    p.step(1000.0)
+    assert p.wait == 0 && p.parts.len() == 0
+}
+
+test "the first picture is the icon, and the drop and the name change nothing outside their place" {
+    let p = opened(false)
+    let (place, square) = p.app.logo_place()
+    let area = area_of(place, 2.0)
+    assert square == 14 && area.left + area.right == 780 && area.top + 16 * square == 844
+    for y in 0..32u64 {
+        for x in 0..LOGO_WIDTH {
+            let letter = logo_letter(ICON_FRAME, x, y)
+            let at = ((area.top + y.to_i32() * square).to_u64() * 780 + (area.left + x.to_i32() * square).to_u64()) * 4
+            assert std.bytes.load_u32_le(p.pixels, at) == (if letter == '.' { BLACK } else { colour(letter_colour(letter)) })
+        }
+    }
+    p.step(100.0)
+    assert p.parts.len() != 0
+    for part in p.parts { assert part >> 32 & 0xffff <= (32 * square + 2).to_u64() }
+}
+
+test "the intro waits for the library" {
+    let p = opened(true)
+    for _ in 0..50u64 { p.step(100.0) }
+    assert p.app.intro is .Some(_) && p.wait == 100
+    while p.pending.len() != 0 { p.deliver() }
+    p.step(1.0)
+    assert p.app.intro is .Some(_) && p.wait == 1
+    p.step(240.0)
+    assert p.app.intro is .None && p.wait == 0
+}
+
+/// 0 a finger, 1 and 2 keys, 3 a gamepad, 4 the wheel, 5 the right button of a mouse. `down` again = it is still held.
+priv fn use_way(mut p: FakePage, way: u64, down: bool) {
+    let add = p.app.add_place()
+    match way {
+        0 => p.finger(1, if down { 0 } else { 2 }, add.x + 9.0, add.y + 28.0)
+        1 => { let _ = p.app.key("Enter", down) }
+        2 => { let _ = p.app.key("ArrowDown", down) }
+        3 => p.app.gamepad(if down { 1 } else { 0 }, 0.0, 0.0)
+        4 => if down { p.app.wheel(40.0) }
+        _ => if down { p.finger(1, 4, add.x + 9.0, add.y + 28.0) }
+    }
+}
+
+test "a touch, a key and a button end the intro and do nothing else" {
+    for late in [false, true] {
+        for way in 0..6u64 {
+            let p = opened(late)
+            p.step(50.0)
+            use_way(mut p, way, true)
+            if late {
+                p.step(1.0)
+                assert p.app.intro is .Some(_)
+                while p.pending.len() != 0 { p.deliver() }
+            }
+            assert p.app.intro is .None
+            p.step(1.0)
+            // A key that is held comes again and again, and a finger may move.
+            for _ in 0..3u64 {
+                if way == 0 { p.finger(1, 1, 30.0, 400.0) } else if way < 4 { use_way(mut p, way, true) }
+                p.step(200.0)
+            }
+            use_way(mut p, way, false)
+            p.step(1.0)
+            let q = library()
+            assert p.picks == 0 && p.app.view == .Library && !p.app.outline && p.wait == 0 && p.pixels == q.pixels
+            // The next one counts.
+            if way < 4 {
+                use_way(mut p, way, true)
+                use_way(mut p, way, false)
+                p.step(1.0)
+                assert if way == 2 { p.app.outline } else { p.picks == 1 }
+            }
+        }
+    }
+}
+
+test "a key whose release never came counts after the page was left" {
+    let p = opened(false)
+    p.app.key("Enter", true)
+    p.app.show(false, START_MS)
+    p.app.show(true, START_MS)
+    p.type_key("Enter")
+    assert p.picks == 1
+}
+
+/// The page is closed and opened again, with the intro.
+priv fn open_again(mut p: FakePage) {
+    p.reload()
+    p.app.intro = .Some(INTRO)
+    p.app.mark_all()
+    p.step(0.0)
+}
+
+/// A page with two games that shows the library.
+priv fn with_games() -> FakePage {
+    let p = library()
+    for (name, seed) in [("One.gb", 1u8), ("Two.gb", 2)] {
+        p.give(name, counting_rom(seed, false))
+        p.step(10.0)
+        p.run(20)
+        p.app.leave(true)
+        p.run(20)
+    }
+    p
+}
+
+test "a touch that began in the intro never chooses a card" {
+    let p = with_games()
+    for held in [50.0f64, 1100.0, 3000.0] {
+        open_again(mut p)
+        p.step(20.0)
+        let card = p.app.card(0)
+        p.finger(1, 0, card.x + 50.0, card.y + 50.0)
+        p.step(held)
+        p.finger(1, 2, card.x + 50.0, card.y + 50.0)
+        p.run(5)
+        assert p.app.intro is .None && p.app.view == .Library
+        p.tap(card)
+        assert p.app.view == .Game
+        p.app.leave(true)
+        p.run(20)
+    }
+}
+
+test "the wheel ends the intro and scrolls only after it" {
+    let p = with_games()
+    open_again(mut p)
+    p.app.wheel(30.0)
+    assert p.app.intro is .None && p.app.scroll == 0.0
+}
+
+test "the intro allocates nothing" {
+    let p = opened(true)
+    for _ in 0..4u64 { p.step(100.0) }
+    let before = std.perf.heap_allocs()
+    for _ in 0..24u64 { p.step(100.0) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "the picture of the intro is drawn in parts like the rest" {
+    let p = opened(false)
+    while p.wait != 0 {
+        p.step(if p.wait == 1 { 30.0 } else { 100.0 })
+        let parts = p.pixels.clone()
+        p.app.mark_all()
+        p.refresh()
+        assert parts == p.pixels
+    }
+    assert p.app.intro is .None
+}
+
+test "a page that loses the focus shows the library and no logo" {
+    let q = library()
+    for late in [false, true] {
+        for ms in [50.0f64, 700.0, 1100.0] {
+            let p = opened(late)
+            p.step(ms)
+            p.app.show(false, START_MS)
+            p.step(1.0)
+            if late {
+                assert p.app.intro is .Some(_) && p.wait == 0
+                while p.pending.len() != 0 { p.deliver() }
+                p.step(1.0)
+            }
+            assert p.app.intro is .None && p.wait == 0 && p.pixels == q.pixels
+            p.app.show(true, START_MS)
+            p.step(1.0)
+            assert p.app.intro is .None && p.wait == 0 && p.pixels == q.pixels
+        }
+    }
+}
+
+test "a game that opens ends the intro" {
+    let p = opened(false)
+    p.step(300.0)
+    p.give("Game.gb", counting_rom(1, false))
+    p.step(10.0)
+    assert p.app.intro is .None && p.app.view == .Game
+    p.run(30)
+    assert p.playing && p.frames != 0
+    p.app.leave(true)
+    p.run(60)
+    assert p.app.view == .Library && p.app.intro is .None && p.wait == 0
+}
+
+test "a message counts from the end of the intro" {
+    let p = opened(false)
+    p.step(100.0)
+    p.app.say("Hello")
+    for _ in 0..11u64 { p.step(100.0) }
+    p.step(240.0)
+    assert p.app.intro is .None && p.app.note == "Hello"
+    p.step(2900.0)
+    assert p.app.note == "Hello"
+    p.step(200.0)
+    assert p.app.note == ""
+}
+
+test "the logo fits on every page" {
+    for (width, height) in [(200u32, 200u32), (320, 480), (320, 568), (390, 844), (502, 1073), (1073, 502), (653, 280), (1280, 720), (1920, 1080)] {
+        for insets in [[0.0f32, 0.0, 0.0, 0.0], [59.0, 0.0, 34.0, 0.0], [0.0, 59.0, 21.0, 59.0], [0.0, 48.0, 0.0, 0.0], [0.0, 0.0, 50.0, 0.0], [50.0, 0.0, 0.0, 30.0]] {
+            for scale in [1u32, 2] {
+                let app = App.new(0.0, 0)
+                app.resize(width * scale, height * scale, scale.to_f32(), scale.to_f32(), insets, 0)
+                let (place, square) = app.logo_place()
+                let safe = area_of(app.screen.safe(), scale.to_f32())
+                let area = area_of(place, scale.to_f32())
+                // The first two of the 32 lines are empty.
+                let drawn = Area { top: area.top + 2 * square, ..area }
+                assert drawn.meet(safe) == drawn && square <= 7 * scale.to_i32()
+                // The name lies under the logo and is not wider, or is left out.
+                assert square == 1 || text_width(NAME) * (square / 2) <= 32 * square
+            }
+        }
+    }
+}
+
+test "the logo stays inside its page however small that is" {
+    for side in [1u32, 5, 20, 40, 100] {
+        let p = FakePage.opened()
+        p.resize(side, side, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        for _ in 0..8u64 {
+            for part in p.parts { assert (part & 0xffff) + (part >> 32 & 0xffff) <= p.width && (part >> 16 & 0xffff) + (part >> 48) <= p.height }
+            p.step(100.0)
+        }
+        assert p.app.intro is .Some(_) && p.parts.len() != 0
+    }
+}

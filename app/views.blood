@@ -2,6 +2,10 @@ namespace app
 
 /// Draws what lies in the clip of `canvas`, on black. Everything follows from the state.
 fn App.draw_view(app: App, canvas: Canvas, mut pixels: [u8]) {
+    if app.intro is .Some(intro) {
+        app.draw_intro(canvas, mut pixels, intro)
+        return
+    }
     if app.motion is .Some(motion) {
         app.draw_motion(canvas, mut pixels, motion)
     } else {
@@ -51,7 +55,7 @@ priv fn App.draw_lcd(app: App, canvas: Canvas, mut pixels: [u8]) {
     canvas.picture(mut pixels, area_of(app.layout().lcd, canvas.scale), app.picture, size, whole(size))
 }
 
-priv fn App.draw_library(app: App, canvas: Canvas, mut pixels: [u8]) {
+fn App.draw_library(app: App, canvas: Canvas, mut pixels: [u8]) {
     if !app.ready { return }
     let count = app.index.games.len()
     if count == 0 { app.draw_empty(canvas, mut pixels) }

@@ -289,7 +289,10 @@ const valueOf = size => {
   }
   return data
 }
+/// The app asks for its library at once, but the storage may have to wait for another window.
+let stocked = false
 const obey = () => {
+  if (!stocked) return
   const stores = [], loads = []
   for (let length; (length = app.emu_command(handle, line, LINE));) {
     const op = bytes()[line], number = new DataView(memory.buffer).getUint32(line + 1, true)
@@ -481,17 +484,21 @@ const start = async () => {
   } catch { return say(TOO_OLD) }
   memory = app.memory
   ;[line, piece, sound, lcdPixels, uiPixels] = [LINE, PIECE, SOUND, LCD, PART].map(size => app.blood_alloc(size, 16) >>> 0)
-  await alone()
+  const ours = alone()
+  // The logo is there before the storage is, and is drawn while the page waits for its turn.
+  handle = app.emu_new(Date.now(), -new Date().getTimezoneOffset())
+  resize()
+  const sizes = new ResizeObserver(resize)
+  sizes.observe($('safe'))
+  sizes.observe($('inset'))
+  watchRatio()
+  await ours
   // On a full device there is no room for a number either, but the games can be played.
   await take(true).catch(error => take(error?.name !== 'QuotaExceededError'))
     // Some private windows have no storage, and without it a game could not even be added.
     .catch(() => halt('This browser does not let gameblood store games here. Tap to try again.'))
   if (stopped) return
-  handle = app.emu_new(Date.now(), -new Date().getTimezoneOffset())
-  const sizes = new ResizeObserver(resize)
-  sizes.observe($('safe'))
-  sizes.observe($('inset'))
-  watchRatio()
+  stocked = true
   // Taps and files have to wait for the library.
   settled = () => {
     settled = undefined

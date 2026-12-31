@@ -39,7 +39,7 @@ const DIM: u32 = colour(0x8a8d93)
 const HINT: u32 = colour(0x6a6d73)
 
 /// From red, green, blue as written on paper to the order in memory.
-priv fn colour(rgb: u32) -> u32 { BLACK | (rgb & 0xff) << 16 | (rgb & 0xff00) | rgb >> 16 }
+fn colour(rgb: u32) -> u32 { BLACK | (rgb & 0xff) << 16 | (rgb & 0xff00) | rgb >> 16 }
 
 fn accent(system: System) -> u32 {
     match system {

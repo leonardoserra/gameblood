@@ -1,0 +1,216 @@
+namespace app
+
+// The logo: a handheld whose heart beats and that loses a drop of blood. The icon files, the picture in the README and
+// the intro are all made of this one drawing.
+
+/// One letter per pixel, see `letter_colour`. It begins on line 2 of the drawing; line 24 and the ones below belong to the
+/// falling blood.
+priv const CONSOLE: str = """
+    ...........kkkkkkkkkk...........
+    .........kkwwwwwwwwwwkk.........
+    ........kwwkkkkkkkkkkwwk........
+    .......kwkksssssssssskkwk.......
+    .......kwkkssrrssrrsskkwk.......
+    .......kwkksslrrrrdsskkwk.......
+    .......kwkkssrrrrrdsskkwk.......
+    .......kwkksssrrrdssskkwk.......
+    .......kwrkssssrdsssskrwk.......
+    .......kwrrrssssssrrrrrwk.......
+    .......krrrrrrrrrrrrrrrwk.......
+    .......krdwwwwrrrrrdwwwwk.......
+    .......krdwkkwdwrrrdwttwk.......
+    .......kwwwkkwwwrrdwwttwk.......
+    .......kwkkkkkkwrdwwwwwwk.......
+    .......kwkkkkkkwrdwttwwwk.......
+    .......kwwwkkwwwrdwttwwwk.......
+    .......kwwwkkwwwrdwwwwwwk.......
+    .......kwwwwwwwwrrdwwwwwk.......
+    ........kwwwkkwwrrdwkkwk........
+    ........kkssssssrrdssskk........
+    ..........kkkkkkrrdkkk..........
+
+    """
+
+/// The heart when it contracts, over the screen from column 12 and line 6 on.
+priv const BEAT: str = """
+    ssssssss
+    ssrssrss
+    sslrrdss
+    sssrdsss
+    ssssssss
+
+    """
+
+/// What each of the twelve pictures draws over the console, side by side, from column 14 and line 13 on.
+priv const BLOOD: str = """
+    ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ..ll... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ..ll... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ..l.... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ..l.... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... .......
+    ....... ....... ....... ....... ..ll... ....... ....... ....... ....... ....... ....... .......
+    ..rrd.. ..rrd.. ..rrd.. ..rrd.. ..rrd.. ...r... ....... ....... ....... ....... ....... ...r...
+    ...r... ..rrd.. ..rrd.. .rrrrd. ..rrd.. ..rrd.. ...r... ....... ....... ....... ....... .......
+    ....... ...r... ..rrd.. .rlrrd. .rrrrd. .rrrrd. ..rrd.. ...r... ....... ....... ....... .......
+    ....... ....... ...r... ..rrd.. .rlrrd. .rlrrd. .rrrrd. ..rrd.. ....... ....... ....... .......
+    ....... ....... ....... ....... ..rrd.. ..rrd.. .rlrrd. .rrrrd. ....... ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ..rrd.. .rlrrd. ...r... ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ..rrd.. ..rrd.. ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... .rrrrd. ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... .rlrrd. ....... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... ..rrd.. ...r... ....... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... ....... ..rrd.. r...... .......
+    ....... ....... ....... ....... ....... ....... ....... ....... ....... .rrrrd. .....r. .......
+    ....... ....... ....... ....... ....... ....... ....... ....... ....... .rlrrd. .r.r... ......r
+    ..rrd.. ....... ....... ....... ....... ....... ....... ....... ....... ..rrd.. .rrrrd. rrrrrrd
+
+    """
+
+pub const LOGO_WIDTH: u64 = 32
+pub const LOGO_HEIGHT: u64 = 38
+pub const LOGO_FRAMES: u64 = 12
+/// The drop has just let go and lies inside the icon, which is the upper 32 lines.
+pub const ICON_FRAME: u64 = 6
+
+/// 0xRRGGBB.
+pub fn letter_colour(letter: u8) -> u32 {
+    match letter {
+        'k' => 0x2a2240
+        'w' => 0xf4ecd8
+        's' => 0xb9a9b0
+        'r' => 0xe01f35
+        'd' => 0x9a102c
+        'l' => 0xff7a70
+        _ => 0x2dd4bf
+    }
+}
+
+/// The letter at (x, y) of a text whose lines are `width` long, and `.` outside.
+priv fn letter_of(text: str, width: u64, x: u64, y: u64) -> u8 {
+    let at = y * (width + 1) + x
+    if x < width && at < text.len() { text.byte(at) } else { '.' }
+}
+
+/// What the logo shows at (x, y) in picture `frame`. `.` = nothing.
+pub fn logo_letter(frame: u64, x: u64, y: u64) -> u8 {
+    if x >= 14 && x < 21 && y >= 13 {
+        let blood = letter_of(BLOOD, 95, frame * 8 + x - 14, y - 13)
+        if blood != '.' { return blood }
+    }
+    if frame < 2 && x >= 12 && x < 20 && y >= 6 && y < 11 { return letter_of(BEAT, 8, x - 12, y - 6) }
+    if y >= 2 && y < 24 { letter_of(CONSOLE, 32, x, y - 2) } else { '.' }
+}
+
+/// The intro: Android has just shown the icon, so it begins with the same picture. The drop falls, where it hits the name
+/// appears, and the heart beats once more. It lies over the library, which loads meanwhile.
+@derive(Copy)
+struct Intro {
+    since: f64
+    /// The picture that is shown, counted from the first one.
+    step: u64
+    /// Somebody wants to go on, but the library is not there yet.
+    hurry: bool
+    /// 0 = all of it, 1 = gone.
+    gone: f32
+}
+
+priv const STEP: f64 = 100.0
+/// The drop hits the ground.
+priv const HIT: u64 = 4
+/// The heart has beaten and lies still again.
+priv const LAST: f64 = 1000.0
+priv const FADE: f64 = 240.0
+
+const INTRO: Intro = Intro { since: NEXT_TICK, step: 0, hurry: false, gone: 0.0 }
+
+/// Where the logo and the name under it stand, and the side of one of its squares in pixels.
+fn App.logo_place(app: App) -> (Rect, i32) {
+    let s = app.screen
+    let x = s.width / 2.0
+    let y = s.height / 2.0
+    // As large as the icon that Android shows at the start, and in the middle of the page like it. The drop and the name
+    // reach 28 squares below the middle.
+    let above = std.f32.min((y - s.top) / 16.0, (y - s.bottom) / 28.0)
+    let beside = std.f32.min(x - s.left, x - s.right) / 16.0
+    let square = std.num.max((std.f32.min(7.0, std.f32.min(above, beside)) * s.scale).to_i32(), 1)
+    let size = square.to_f32() / s.scale
+    (Rect { x: x - 16.0 * size, y: y - 16.0 * size, w: 32.0 * size, h: 44.0 * size }, square)
+}
+
+/// Begins, goes on or ends. Returns when it wants to be called again, 0 = there is none.
+fn App.play_intro(mut app: App) -> u32 {
+    let .Some(now) = app.intro else { return 0 }
+    let intro = now
+    if intro.since < 0.0 { intro.since = app.now }
+    let passed = app.now - intro.since
+    if intro.gone == 0.0 && app.ready && passed >= LAST {
+        intro.gone = 0.001
+        intro.since = app.now
+        passed = 0.0
+    }
+    let fades = intro.gone != 0.0
+    if app.view != .Library || fades && passed >= FADE {
+        app.intro = .None
+        app.mark_all()
+        return 0
+    }
+    // While the library is on its way, the heart goes on.
+    let step = if fades { intro.step } else { (passed / STEP).to_u64() }
+    if fades { intro.gone = std.f32.max((passed / FADE).to_f32(), 0.001) }
+    let changed = fades || step != intro.step
+    intro.step = step
+    app.intro = .Some(intro)
+    if changed { app.mark_all() }
+    if fades { 1 } else { std.num.max(((step + 1).to_f64() * STEP - passed).ceil().to_u32(), 2) }
+}
+
+/// Ends it, at once or as soon as the library is there. Returns false when there is none.
+fn App.end_intro(mut app: App) -> bool {
+    let .Some(now) = app.intro else { return false }
+    if app.ready {
+        app.intro = .None
+        app.mark_all()
+    } else {
+        app.intro = .Some(Intro { hurry: true, ..now })
+    }
+    true
+}
+
+fn App.draw_intro(app: App, canvas: Canvas, mut pixels: [u8], intro: Intro) {
+    // It leaves in the first half, the library comes in the second one.
+    let faded = Canvas { light: ((1.0 - 2.0 * intro.gone).abs() * 256.0).to_u32(), ..canvas }
+    if intro.gone > 0.5 {
+        app.draw_library(faded, mut pixels)
+        return
+    }
+    let (place, square) = app.logo_place()
+    let area = area_of(place, canvas.scale)
+    let frame = (ICON_FRAME + intro.step) % LOGO_FRAMES
+    for y in 0..LOGO_HEIGHT {
+        let top = area.top + y.to_i32() * square
+        let x: u64 = 0
+        while x < LOGO_WIDTH {
+            let letter = logo_letter(frame, x, y)
+            let from = x
+            while x < LOGO_WIDTH && logo_letter(frame, x, y) == letter { x += 1 }
+            if letter == '.' { continue }
+            let run = Area { left: area.left + from.to_i32() * square, top, right: area.left + x.to_i32() * square, bottom: top + square }
+            faded.fill(mut pixels, run, colour(letter_colour(letter)))
+        }
+    }
+    // Letters have whole dots: under the smallest logo they would be wider than it.
+    if intro.step < HIT || square == 1 { return }
+    // The name opens to both sides from the place where the drop hits.
+    let dot = square / 2
+    let width = text_width(NAME) * dot
+    let open = std.num.min((intro.step - HIT + 1).to_i32(), 3) * width / 5
+    let hit = area.left + 17 * square + square / 2
+    let seen = canvas.clip.meet(Area { left: hit - open, right: hit + open, ..canvas.clip })
+    let top = area.top + 38 * square + (6 * square - 7 * dot) / 2
+    Canvas { clip: seen, ..faded }.letters(mut pixels, (area.left + area.right - width) / 2, top, NAME, dot, TEXT)
+}

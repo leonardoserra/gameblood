@@ -27,6 +27,8 @@ struct Keys {
     pad: u32
     space: bool
     escape: bool
+    /// The key that ended the intro. It does nothing else, however long it is held.
+    spent: str
     trigger: bool
     /// Buttons of the gamepad at the last look.
     pad_buttons: u32
@@ -61,7 +63,7 @@ priv const ZONE_BOTH: f32 = 1.8
 
 fn Keys.none() -> Keys {
     Keys {
-        pointers: Vec.with_capacity<Pointer>(16), board: 0, pad: 0, space: false, escape: false, trigger: false
+        pointers: Vec.with_capacity<Pointer>(16), board: 0, pad: 0, space: false, escape: false, spent: "", trigger: false
         pad_buttons: 0, pad_in_use: false, muted: 0, fresh: 0, shown: 0, chord_since: NEXT_TICK
     }
 }
@@ -86,6 +88,7 @@ fn Keys.release(mut k: Keys) {
     k.board = 0
     k.space = false
     k.escape = false
+    k.spent = ""
     k.leave_game()
 }
 
@@ -196,6 +199,10 @@ priv fn cross_keys(cross: Rect, x: f32, y: f32) -> u32 {
 /// `phase`: 0 down, 1 move, 2 up, 3 cancelled, 4 right click. `across` and `down` in pixels of the buffer.
 pub fn App.pointer(mut app: App, id: u32, phase: u32, touch: bool, across: f32, down: f32) {
     if !across.is_finite() || !down.is_finite() || !app.visible { return }
+    if app.intro is .Some(_) {
+        if phase == 0 || phase == 4 { let _ = app.end_intro() }
+        return
+    }
     let x = across / app.screen.scale
     let y = down / app.screen.scale
     let game = app.view == .Game
@@ -292,6 +299,12 @@ pub fn App.key(mut app: App, code: str, down: bool) -> bool {
     // The keyboard repeats a key that is held. Only arrows may do that: a second Enter could delete.
     let again = if code == "Escape" { app.keys.escape } else { app.keys.board & key != 0 }
     if code == "Escape" { app.keys.escape = down }
+    if down && app.end_intro() {
+        app.keys.spent = code.clone()
+    } else if (code == app.keys.spent) != down {
+        app.keys.spent = ""
+    }
+    let spent = code == app.keys.spent
     let used = true
     if !down {
         app.keys.board &= ~key
@@ -321,7 +334,7 @@ pub fn App.key(mut app: App, code: str, down: bool) -> bool {
             _ => .None
         }
         used = wish.is_some()
-        if wish is .Some(to) && !(again && (to == .Enter || to == .Back)) { app.go(to) }
+        if wish is .Some(to) && !spent && !(again && (to == .Enter || to == .Back)) { app.go(to) }
     }
     app.keys_changed()
     app.settle()
@@ -350,6 +363,7 @@ pub fn App.gamepad(mut app: App, held: u32, x: f32, y: f32) {
     let pressed = buttons & ~app.keys.pad_buttons
     if buttons == app.keys.pad_buttons { return }
     app.keys.pad_buttons = buttons
+    if pressed != 0 && app.end_intro() { return }
     // The text field lies over all.
     if app.typing { return }
     if pressed != 0 && !app.keys.pad_in_use {
