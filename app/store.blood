@@ -473,10 +473,6 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
 priv fn App.not_read(mut app: App, name: str) {
     // Without its index the page does not go on.
     if name == "index" { return }
-    if name == "rotation" {
-        app.answer(name, [])
-        return
-    }
     // A picture comes again, and adding a ROM again stores it again.
     if name.starts_with("pic/") || name.starts_with("rom/") {
         app.answer(name, [])

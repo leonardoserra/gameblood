@@ -80,9 +80,17 @@ const wantedTurn = () => {
 const follow = () => { if (wantedTurn() !== turn) resize() }
 const hold = async number => {
   held = number
-  const ask = async () => { try { await (held ? screen.orientation.lock(held === 1 ? 'portrait-primary' : 'landscape') : screen.orientation.unlock()) } catch {} }
-  // Some tablets neither obey nor refuse.
-  const answer = asking = Promise.race([ask(), new Promise(done => setTimeout(done, 1000))])
+  // Some tablets neither obey nor refuse, and Chrome says yes before the page sees its new way: `change` tells of that.
+  // Not shorter: a phone that obeys slowly would turn twice, and most are held upright when the icon is tapped.
+  const patience = new Promise(done => setTimeout(done, 1000))
+  const ask = async () => {
+    try {
+      if (!held) return screen.orientation.unlock()
+      await screen.orientation.lock(held === 1 ? 'portrait-primary' : 'landscape')
+      await patience
+    } catch {}
+  }
+  const answer = asking = Promise.race([ask(), patience])
   await answer
   if (answer !== asking) return
   asking = undefined

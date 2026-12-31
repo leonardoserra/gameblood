@@ -73,7 +73,7 @@ test "with mouse and keys there is no Rotation, unless one is chosen" {
 test "every row of the menu is inside the page on every page size" {
     let p = phone_with(counting_rom(1, false))
     p.type_key("Escape")
-    let sizes = [(320u32, 320u32), (320, 480), (320, 568), (568, 320), (640, 360), (360, 640), (390, 844), (844, 390), (502, 1026), (1026, 502), (841, 673), (800, 1280), (1280, 720)]
+    let sizes = [(320u32, 320u32), (320, 480), (320, 568), (568, 320), (640, 360), (360, 640), (360, 720), (390, 844), (844, 390), (502, 1026), (1026, 502), (841, 673), (800, 1280), (1280, 720)]
     for (width, height) in sizes {
         for camera in [false, true] {
             for kind in [0u32, 1] {
