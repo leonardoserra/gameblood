@@ -35,6 +35,7 @@ test "everything drawn in the maskable icon lies in a circle of 80 % of its widt
 
 test "the GIF shows every frame exactly, for 100 ms each, without end" {
     let pictures = bleeding()
+    for i in 0..12u64 { assert pictures[i].pixels != pictures[(i + 1) % 12].pixels }
     let file = gif_animation(pictures, 100)?
     assert file.len() <= 100_000
     let reader = image.gif_open(file, image.Caps.default())?

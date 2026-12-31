@@ -118,7 +118,8 @@ const press = event => {
   // A key that closes the text field may be held longer.
   if (down && !event.repeat) atField = typing
   if (typing) {
-    if (!down || !['Escape', 'BrowserBack'].includes(event.code)) return
+    // An input method cancels its conversion with Escape, and Safari says so only by the number 229.
+    if (!down || event.isComposing || event.keyCode === 229 || !['Escape', 'BrowserBack'].includes(event.code)) return
     event.preventDefault()
     return typed('')
   }
