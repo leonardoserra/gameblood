@@ -165,9 +165,9 @@ fn wrap(text: str, width: i32) -> Vec<str> {
 
 /// Other scripts in Latin letters: cells of equal size, filled up with dots.
 /// From U+0386, 2 each.
-priv const GREEK: str = "A.-.E.I.I...O...Y.O.i.A.V.G.D.E.Z.I.ThI.K.L.M.N.X.O.P.R...S.T.Y.F.ChPsO.I.Y.a.e.i.i.y.a.v.g.d.e.z.i.thi.k.l.m.n.x.o.p.r.s.s.t.y.f.chpso.i.y.o.y.o."
+priv const GREEK: str = "A.?.E.I.I...O...Y.O.i.A.V.G.D.E.Z.I.ThI.K.L.M.N.X.O.P.R...S.T.Y.F.ChPsO.I.Y.a.e.i.i.y.a.v.g.d.e.z.i.thi.k.l.m.n.x.o.p.r.s.s.t.y.f.chpso.i.y.o.y.o."
 /// From U+0400, 3 each.
-priv const CYRILLIC: str = "E..E..Dj.G..E..Dz.I..I..J..Lj.Nj.C..K..I..U..Dz.A..B..V..G..D..E..Zh.Z..I..J..K..L..M..N..O..P..R..S..T..U..F..H..C..Ch.Sh.Sch...Y.....E..Yu.Ya.a..b..v..g..d..e..zh.z..i..j..k..l..m..n..o..p..r..s..t..u..f..h..c..ch.sh.sch...y.....e..yu.ya.e..e..dj.g..e..dz.i..i..j..lj.nj.c..k..i..u..dz."
+priv const CYRILLIC: str = "E..E..Dj.G..E..Dz.I..I..J..Lj.Nj.C..K..I..U..Dz.A..B..V..G..D..E..Zh.Z..I..I..K..L..M..N..O..P..R..S..T..U..F..H..C..Ch.Sh.Sch...Y.....E..Yu.Ya.a..b..v..g..d..e..zh.z..i..i..k..l..m..n..o..p..r..s..t..u..f..h..c..ch.sh.sch...y.....e..yu.ya.e..e..dj.g..e..dz.i..i..j..lj.nj.c..k..i..u..dz."
 /// From U+30A1 and, the same once more, from U+3041, 3 each.
 priv const KANA: str = "a..a..i..i..u..u..e..e..o..o..ka.ga.ki.gi.ku.gu.ke.ge.ko.go.sa.za.shiji.su.zu.se.ze.so.zo.ta.da.chiji.tsutsuzu.te.de.to.do.na.ni.nu.ne.no.ha.ba.pa.hi.bi.pi.fu.bu.pu.he.be.pe.ho.bo.po.ma.mi.mu.me.mo.ya.ya.yu.yu.yo.yo.ra.ri.ru.re.ro.wa.wa.wi.we.o..n..vu.ka.ke."
 /// The parts of a syllable from U+AC00 on.
@@ -284,6 +284,6 @@ fn plain(text: str) -> str {
 
 /// The name of a game or a list of cheats, as the library shows it.
 fn title_from(file: str) -> str {
-    let title = plain(title_of(file))
-    if title.trim() == "" { "?" } else { title }
+    let title = plain(title_of(file)).trim()
+    if title == "" { "?" } else { title.clone() }
 }

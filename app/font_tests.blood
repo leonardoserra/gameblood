@@ -12,7 +12,7 @@ test "names in other scripts are written in Latin letters" {
         ("イェーガー くぅ グァバ ぢゃ 3ヶ", "yega ku gwaba ja 3ke")
         ("ー", ""), ("ゃ", "ya"), ("ッ", ""), ("あっっ", "a"), ("っっか", "kka"), ("んゃ", "nya"), ("Aァ", "Aa")
         // As a Mac stores them
-        ("ホ\u{309a}ケットカ\u{3099}ンタ\u{3099}ム", "pokettogandamu"), ("き\u{3099}ゃっか\u{3099} ウ\u{3099}ァ つ\u{3099}と\u{3099}", "gyagga va zudo")
+        ("ホ\u{309a}ケットカ\u{3099}ンタ\u{3099}ム", "pokettogandamu"), ("は\u{3099}は\u{309a}ち\u{3099}", "bapaji"), ("き\u{3099}ゃっか\u{3099} ウ\u{3099}ァ つ\u{3099}と\u{3099}", "gyagga va zudo")
         ("\u{3099}な\u{3099}か\u{309a}A\u{309a}っ\u{3099}", "nakaA"), ("e\u{301}a\u{308}", "ea")
         ("\u{110c}\u{1166}\u{11af}\u{1103}\u{1161}\u{110b}\u{1174} \u{1112}\u{1175}\u{11c2}", "jeldaui hit")
         ("Тетрис Ёжик Щука", "Tetris Ezhik Schuka"), ("Объект мышь", "Obekt mysh"), ("Гра їжак є", "Gra izhak e")
@@ -72,6 +72,13 @@ test "titles that 1.0.0 stored as question marks become readable, and lists of c
     assert read.games[0].title == "zeruda" && read.games[0].file == "ゼルダ (J).gbc"
     assert read.game_of_list("ゼルダ.cht") == .Some(0) && read.game_of_list("ゼルタ.cht") is .None
     assert Index.read(read.write()).write() == read.write()
+}
+
+test "the usual and the split form of a name give the same title" {
+    for (usual, split) in [("Тройка", "Трои\u{306}ка"), ("Йога Ёж їжак", "И\u{306}ога Е\u{308}ж і\u{308}жак"), ("Α\u{387}Ώ", "Α\u{b7}Ω\u{301}"), ("ガンダム", "カ\u{3099}ンタ\u{3099}ム")] {
+        assert title_from("$usual.gb") == title_from("$split.gb")
+    }
+    assert title_from("Тройка.gb") == "Troika" && title_from("・ゼルダ・.gb") == "zeruda"
 }
 
 test "an index with Latin names is written back as it was" {
