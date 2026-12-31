@@ -346,7 +346,7 @@ tool           command line: plays a game, tests, measures, builds the page  Blo
 
 - One clock counts for the whole console. Instructions, memory accesses and copies take as long as on the real one, because games rely on it.
 - Pictures are made line by line. On Pocket and Color, a change in the middle of a line first draws the part before it.
-- No file with the start-up program or BIOS of a console is needed. What games use of it is written anew in Blood.
+- No file with the start-up program or BIOS of a console is needed. What games use of it is written anew in Blood, except seven instructions of the interrupt handler, which the hardware documentation prints.
 
 **Storage**
 
