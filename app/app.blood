@@ -208,6 +208,7 @@ priv fn sane(x: f32, low: f32, high: f32) -> f32 { std.f32.clamp(finite(x), low,
 /// `columns` and `rows` are the pixels of the buffer, `scale` of them make a css px. The insets of the safe area in
 /// css px: top, right, bottom, left. `kind`: 1 with a mouse and keys, plus 2 on an iPhone or iPad in a browser tab.
 pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32, insets: [f32; 4], kind: u32) {
+    let before = app.layout()
     let factor = sane(scale, 0.5, 8.0)
     let width = std.f32.clamp(columns.to_f32(), 1.0, 16384.0) / factor
     let height = std.f32.clamp(rows.to_f32(), 1.0, 16384.0) / factor
@@ -223,8 +224,9 @@ pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32,
         keys: kind & 1 != 0
         in_safari: kind & 2 != 0
     }
-    app.keys.lift()
-    app.press = Press.none()
+    let after = app.layout()
+    // Bars that come and go move nothing on an upright phone, and what is held there stays held.
+    if before.cross != after.cross || before.a != after.a || before.menu != after.menu { app.keys.lift() }
     app.scroll_to(app.scroll)
     app.mark_all()
     app.settle()

@@ -46,8 +46,10 @@ const NOWHERE: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 priv const PILL: f32 = 28.0
 priv const SHOULDER: f32 = 36.0
 priv const GAP: f32 = 8.0
-/// Least height of the cross with the row of pills under it, and least width of the panels beside the LCD.
-priv const LEAST_HEIGHT: f32 = 172.0
+/// Between the shoulder buttons and what stands under them. A thumb there presses both.
+priv const SEAM: f32 = 16.0
+priv const LEAST_CROSS: f32 = 120.0
+/// Least width of the panels beside the LCD.
 priv const LEAST_PANEL: f32 = 132.0
 
 fn Screen.safe(s: Screen) -> Rect {
@@ -57,43 +59,55 @@ fn Screen.safe(s: Screen) -> Rect {
 /// Distance of the lowest things from the edge: phones keep a strip for their own gestures.
 fn Screen.floor(s: Screen) -> f32 { s.height - std.f32.max(s.bottom, if s.height < 500.0 { GAP } else { 16.0 }) }
 
+/// Least distance of the LCD from the edges. A window has a frame of its own.
+priv fn Screen.margin(s: Screen) -> f32 { if s.keys { 0.0 } else { 6.0 } }
+
 priv fn round_at(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x: x - w / 2.0, y: y - h / 2.0, w, h } }
 
-/// Css px per dot of the LCD that fit into a room, in the steps that look even on this screen.
-priv fn lcd_scale(s: Screen, size: Size, width: f32, height: f32) -> f32 {
-    let fitting = std.f32.min(width / size.width.to_f32(), height / size.height.to_f32()) * s.ratio
+/// Css px per dot of the LCD that fit into a room.
+priv fn Size.fitting(size: Size, width: f32, height: f32) -> f32 { std.f32.min(width / size.width.to_f32(), height / size.height.to_f32()) }
+
+/// Css px per dot of the LCD in a room, in the steps that look even on this screen. `across` and `down` stay free at each
+/// side. Where they alone would take a whole step, the LCD is as large as fits between them.
+priv fn lcd_scale(s: Screen, size: Size, room: Rect, across: f32, down: f32) -> f32 {
+    let without = size.fitting(room.w, room.h) * s.ratio
+    // Never less than one pixel high.
+    let fitting = std.f32.max(size.fitting(room.w - 2.0 * across, room.h - 2.0 * down) * s.ratio, 1.0 / size.height.to_f32())
     let whole = (fitting + 0.001).floor()
-    if fitting >= 2.0 && (s.ratio < 2.0 || whole >= 0.85 * fitting) { whole / s.ratio } else { fitting / s.ratio }
+    let even = whole >= 0.85 * without || s.ratio < 2.0 && whole == (without + 0.001).floor()
+    if fitting >= 2.0 && even { whole / s.ratio } else { fitting / s.ratio }
 }
 
 /// The LCD in the middle of a room, on whole pixels of the device.
-priv fn lcd_in(s: Screen, size: Size, room: Rect, at_top: bool) -> Rect {
-    let scale = lcd_scale(s, size, room.w, room.h)
+priv fn lcd_in(s: Screen, size: Size, room: Rect, scale: f32) -> Rect {
     let w = size.width.to_f32() * scale
     let h = size.height.to_f32() * scale
-    let y = if at_top { room.y } else { room.y + (room.h - h) / 2.0 }
-    Rect { x: ((room.x + (room.w - w) / 2.0) * s.ratio).round() / s.ratio, y: (y * s.ratio).round() / s.ratio, w, h }
+    Rect { x: ((room.x + (room.w - w) / 2.0) * s.ratio).round() / s.ratio, y: ((room.y + (room.h - h) / 2.0) * s.ratio).round() / s.ratio, w, h }
 }
 
 /// `bare`: a gamepad is in use and the LCD takes everything.
 fn layout(s: Screen, size: Size, bare: bool) -> Layout {
     let safe = s.safe()
-    let shoulders = size.width == 240
     if bare {
-        let lcd = lcd_in(s, size, safe, false)
+        let scale = lcd_scale(s, size, safe, s.margin(), s.margin())
         return Layout {
-            lcd, cross: NOWHERE, a: NOWHERE, b: NOWHERE, l: NOWHERE, r: NOWHERE, select: NOWHERE, start: NOWHERE, menu: NOWHERE
-            panel: NOWHERE
+            lcd: lcd_in(s, size, safe, scale), cross: NOWHERE, a: NOWHERE, b: NOWHERE, l: NOWHERE, r: NOWHERE
+            select: NOWHERE, start: NOWHERE, menu: NOWHERE, panel: NOWHERE
         }
     }
-    let hint = s.hint()
-    let least = LEAST_HEIGHT + 2.0 * hint + (if shoulders { SHOULDER + GAP + hint } else { 0.0 })
-    let floor = s.floor()
-    let above = Rect { h: std.f32.max(floor - safe.y - least, 1.0), ..safe }
+    // Not longer than two squares, so that nothing moves when a phone shows its bars and hides them again.
+    let floor = std.f32.min(s.floor(), safe.y + 2.0 * safe.w - 16.0)
+    let above = Rect { h: std.f32.max(floor - safe.y - LEAST_CROSS - PILL - 2.0 * s.hint() - 3.0 * GAP, 1.0), ..safe }
     let beside = Rect { x: safe.x + LEAST_PANEL, w: std.f32.max(safe.w - 2.0 * LEAST_PANEL, 1.0), ..safe }
-    // The way of holding the device that gives the larger picture.
-    let portrait = std.f32.min(above.w / size.width.to_f32(), above.h / size.height.to_f32()) >= std.f32.min(beside.w / size.width.to_f32(), beside.h / size.height.to_f32())
-    if portrait { stacked(s, lcd_in(s, size, above, true), shoulders) } else { side_by_side(s, lcd_in(s, size, beside, false), shoulders) }
+    // The way of holding the device that gives the larger picture of the taller LCD.
+    let taller = lcd_size(.Color)
+    let portrait = taller.fitting(above.w, above.h) >= taller.fitting(beside.w, beside.h)
+    let at = if portrait { stacked(s, size, floor, above) } else { side_by_side(s, size, beside) }
+    if size != lcd_size(.Advance) {
+        at.l = NOWHERE
+        at.r = NOWHERE
+    }
+    at
 }
 
 /// The room that the name of a key needs under its control.
@@ -101,68 +115,82 @@ priv fn Screen.hint(s: Screen) -> f32 { if s.keys { 22.0 } else { 0.0 } }
 
 fn hint_place(control: Rect) -> Rect { Rect { x: control.x - 10.0, y: control.y + control.h + 4.0, w: control.w + 20.0, h: 16.0 } }
 
+/// Both buttons for the shoulders: as wide as the cross, and as A and B together.
+priv fn shoulders(s: Screen, cross: Rect, a: Rect, b: Rect) -> (Rect, Rect) {
+    let l = Rect { y: cross.y - s.hint() - SEAM - SHOULDER, h: SHOULDER, ..cross }
+    (l, Rect { x: b.x, w: a.x + a.w - b.x, ..l })
+}
+
 /// Portrait: the controls under the LCD.
-priv fn stacked(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
+priv fn stacked(s: Screen, size: Size, floor: f32, above: Rect) -> Layout {
     let safe = s.safe()
     let right = safe.x + safe.w
-    let under = lcd.y + lcd.h
-    let floor = s.floor()
-    let side = if s.width < 350.0 { GAP } else { 16.0 }
     let hint = s.hint()
-    let tight = floor - under < 260.0 + 3.0 * hint
-    let row = floor - PILL / 2.0 - std.f32.max(hint, if tight { 0.0 } else { 16.0 })
-    let shoulder = under + (if tight { GAP } else { 16.0 })
-    let top = if shoulders { shoulder + SHOULDER + hint } else { under } + GAP
-    let bottom = row - PILL / 2.0 - GAP - hint
-    let k = std.f32.clamp(std.f32.min((safe.w - 2.0 * side - 24.0) / 310.0, (bottom - top) / 150.0), 0.8, 1.0)
-    let cross = 150.0 * k
+    let side = if s.width < 350.0 { GAP } else { 16.0 }
+    let color = lcd_size(.Color)
+    let scale = lcd_scale(s, color, above, s.margin(), 0.0)
+    let tallest = color.height.to_f32() * scale
+    // What the LCD, the cross and the pills leave is shared evenly between them and the upper edge.
+    let free = floor - safe.y - tallest - PILL - 2.0 * hint
+    let k = std.f32.clamp(std.f32.min((safe.w - 2.0 * side - 24.0) / 310.0, (free - 3.0 * GAP) / 150.0), 0.8, 1.0)
+    let share = (free - 150.0 * k) / 3.0
     let button = std.f32.max(74.0 * k, 60.0)
-    let half = cross / 2.0
-    let y = std.f32.clamp(under + (floor - under) * (if shoulders { 0.47 } else { 0.42 }), top + half, std.f32.max(bottom - half, top + half))
-    let a = right - side - 4.0 * k - button / 2.0
+    let half = 75.0 * k
+    let y = safe.y + 2.0 * share + tallest + half
+    let cross = round_at(safe.x + side + 6.0 * k + half, y, 2.0 * half, 2.0 * half)
+    let x = right - side - 4.0 * k - button / 2.0
+    let a = round_at(x, y - 28.0 * k, button, button)
+    let b = round_at(x - 86.0 * k, y + 28.0 * k, button, button)
+    let (l, r) = shoulders(s, cross, a, b)
+    let room = Rect { h: cross.y - safe.y, ..safe }
+    if size == lcd_size(.Advance) {
+        room.h = l.y - safe.y
+        scale = lcd_scale(s, size, room, s.margin(), s.margin())
+    }
+    let lcd = lcd_in(s, size, room, scale)
     let middle = safe.x + safe.w / 2.0
+    let row = floor - PILL / 2.0 - hint
     let pill = if s.keys { 88.0 } else { 72.0 }
+    let under = lcd.y + lcd.h
     Layout {
-        lcd
-        cross: round_at(safe.x + side + 6.0 * k + half, y, cross, cross)
-        a: round_at(a, y - 28.0 * k, button, button)
-        b: round_at(a - 86.0 * k, y + 28.0 * k, button, button)
-        l: if shoulders { Rect { x: safe.x + side, y: shoulder, w: 104.0, h: SHOULDER } } else { NOWHERE }
-        r: if shoulders { Rect { x: right - side - 104.0, y: shoulder, w: 104.0, h: SHOULDER } } else { NOWHERE }
+        lcd, cross, a, b, l, r
         select: round_at(middle - 40.0 - pill / 2.0, row, pill, PILL)
         start: round_at(middle + 40.0 + pill / 2.0, row, pill, PILL)
         menu: round_at(middle, row, 40.0, PILL)
-        panel: Rect { x: safe.x, y: under, w: safe.w, h: floor - under }
+        panel: Rect { x: safe.x, y: under, w: safe.w, h: s.floor() - under }
     }
 }
 
 /// Landscape: a panel with controls on each side of the LCD.
-priv fn side_by_side(s: Screen, lcd: Rect, shoulders: bool) -> Layout {
+priv fn side_by_side(s: Screen, size: Size, beside: Rect) -> Layout {
     let safe = s.safe()
     let right = safe.x + safe.w
     let floor = s.floor()
-    let wide = std.f32.min(lcd.x - safe.x, right - lcd.x - lcd.w)
+    let hint = s.hint()
+    let edge = s.margin()
+    // As wide as the widest LCD leaves them, so that they are the same for every console.
+    let widest: f32 = 0.0
+    for system in [System.Color, .Advance] {
+        let one = lcd_size(system)
+        widest = std.f32.max(widest, one.width.to_f32() * lcd_scale(s, one, beside, 0.0, edge))
+    }
+    let wide = (safe.w - widest) / 2.0
     let left_middle = safe.x + wide / 2.0
     let right_middle = right - wide / 2.0
-    let cross = std.f32.clamp(wide - 12.0, 120.0, 150.0)
     let button = std.f32.clamp((wide - 6.0) / 2.1, 60.0, 74.0)
-    let hint = s.hint()
     let row = floor - PILL / 2.0 - hint
-    let shoulder = safe.y + (if s.height < 500.0 { GAP } else { 16.0 })
-    let top = if shoulders { shoulder + SHOULDER } else { safe.y } + GAP + hint
+    let top = safe.y + GAP + SHOULDER + SEAM + hint
     let bottom = row - PILL / 2.0 - GAP - hint
-    let half = cross / 2.0
+    let half = std.f32.clamp(std.f32.min(wide - 12.0, bottom - top), LEAST_CROSS, 150.0) / 2.0
     let y = std.f32.clamp(safe.y + safe.h / 2.0, top + half, std.f32.max(bottom - half, top + half))
     // Room for larger letters on a desktop, where a css px is a pixel.
     let pill = std.f32.min(if s.keys { 88.0 } else { 72.0 }, (wide - 14.0) / 2.0)
-    let long = std.f32.min(104.0, wide - 16.0)
+    let cross = round_at(left_middle, y, 2.0 * half, 2.0 * half)
+    let a = round_at(right_middle + button * 0.55, y - button * 0.42, button, button)
+    let b = round_at(right_middle - button * 0.55, y + button * 0.42, button, button)
+    let (l, r) = shoulders(s, cross, a, b)
     Layout {
-        lcd
-        cross: round_at(left_middle, y, cross, cross)
-        a: round_at(right_middle + button * 0.55, y - button * 0.42, button, button)
-        b: round_at(right_middle - button * 0.55, y + button * 0.42, button, button)
-        l: if shoulders { round_at(left_middle, shoulder + SHOULDER / 2.0, long, SHOULDER) } else { NOWHERE }
-        r: if shoulders { round_at(right_middle, shoulder + SHOULDER / 2.0, long, SHOULDER) } else { NOWHERE }
+        lcd: lcd_in(s, size, beside, lcd_scale(s, size, beside, 0.0, edge)), cross, a, b, l, r
         select: round_at(right_middle - pill / 2.0 - 3.0, row, pill, PILL)
         start: round_at(right_middle + pill / 2.0 + 3.0, row, pill, PILL)
         menu: round_at(left_middle, row, 40.0, PILL)
@@ -202,7 +230,7 @@ fn shelf(s: Screen, first: Size) -> Shelf {
     let card = (content - BETWEEN * (columns - 1).to_f32()) / columns.to_f32()
     let margin: f32 = if columns > 2 && s.height > 600.0 { 40.0 } else { 16.0 }
     let height = if columns == 2 { content * first.height.to_f32() / first.width.to_f32() } else { card * 4.0 / 3.0 + TITLE }
-    Shelf { left: safe.x + (safe.w - content) / 2.0, top: std.f32.max(safe.y, margin), columns, card, first: height }
+    Shelf { left: safe.x + (safe.w - content) / 2.0, top: std.f32.max(safe.y + 16.0, margin), columns, card, first: height }
 }
 
 fn Shelf.cover(shelf: Shelf, i: u64) -> Rect {

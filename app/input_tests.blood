@@ -412,3 +412,67 @@ test "another game that is opened ends the choice of Import save" {
     p.step(1.0)
     assert p.app.note == "No game with the name of this save" && p.app.waiting == .Nothing
 }
+
+test "a held button stays held when the bars of a phone come and go" {
+    let p = phone_with(counting_rom(1, false))
+    p.resize(502, 1073, 2, 2.15, [0.0, 0.0, 0.0, 0.0], 0)
+    let (x, y) = middle(p.app.layout().a)
+    p.finger(1, 0, x, y)
+    assert felt(mut p) == A
+    for height in [1026u32, 1073] {
+        p.resize(502, height, 2, 2.15, [0.0, 0.0, 0.0, 0.0], 0)
+        assert felt(mut p) == A
+    }
+    p.resize(1073, 502, 2, 2.15, [0.0, 0.0, 0.0, 0.0], 0)
+    assert felt(mut p) == 0
+}
+
+test "between R and the button under it a thumb presses both, and on each of them only that one" {
+    for (width, height, ratio) in [(502.0f32, 1073.0f32, 2.15f32), (390.0, 844.0, 3.0), (640.0, 360.0, 3.0), (841.0, 673.0, 2.4)] {
+        let s = Screen { width, height, scale: 2.0, ratio, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: false, in_safari: false }
+        let at = layout(s, lcd_size(.Advance), false)
+        for (button, key) in [(at.a, A), (at.b, B)] {
+            let (x, y) = middle(button)
+            assert buttons_at(at, x, y).0 == key
+            for step in 0..=20u64 {
+                let t = step.to_f32() / 20.0
+                assert buttons_at(at, x, std.f32.lerp(at.r.y + 1.0, at.r.y + at.r.h - 1.0, t)).0 == R
+                assert buttons_at(at, x, std.f32.lerp(at.r.y + at.r.h + 0.5, button.y - 0.5, t)).0 == R | key
+                assert buttons_at(at, x, std.f32.lerp(button.y + 0.5, y, t)).0 == key
+            }
+        }
+        // Without R the same places belong to A and B alone.
+        let color = layout(s, lcd_size(.Color), false)
+        assert buttons_at(color, at.a.x + at.a.w / 2.0, at.a.y - 2.0).0 == A
+    }
+}
+
+test "a thumb that slides from L onto the cross steers and lets go of L" {
+    let p = phone_with(keypad_rom(1))
+    let at = p.app.layout()
+    let (x, y) = middle(at.l)
+    p.finger(1, 0, x, y)
+    assert p.app.keys.shown == L
+    p.finger(1, 1, x, at.cross.y + 5.0)
+    assert p.app.keys.shown == UP
+    // From here on it steers wherever it goes, also back on L.
+    p.finger(1, 1, x, y)
+    assert p.app.keys.shown == UP
+    p.finger(1, 2, x, y)
+    assert p.app.keys.shown == 0
+}
+
+test "a finger that scrolls the library goes on when the bars of a phone go" {
+    let p = phone()
+    p.resize(502, 1026, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    for id in 0..12u64 { p.app.index.games.push(Game { id, title: "Alpha", file: "Alpha.gb", system: .Color, size: 0, played: 0 }) }
+    p.finger(1, 0, 200.0, 800.0)
+    p.finger(1, 1, 200.0, 700.0)
+    assert p.app.scroll == 100.0
+    p.resize(502, 1073, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    p.finger(1, 1, 200.0, 650.0)
+    assert p.app.scroll == 150.0
+    // It has moved, so it opens nothing.
+    p.finger(1, 2, 200.0, 650.0)
+    assert p.app.view == .Library
+}

@@ -125,7 +125,7 @@ fn App.glide(mut app: App, passed: f64) -> bool {
     app.fling != 0.0
 }
 
-priv fn App.target(app: App, x: f32, y: f32) -> Target {
+fn App.target(app: App, x: f32, y: f32) -> Target {
     if app.view != .Library {
         if !app.room().contains(x, y) { return .Nothing }
         let first = app.row_box(0)

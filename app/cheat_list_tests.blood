@@ -602,12 +602,26 @@ test "a finger that was down when the view changed switches nothing" {
 
 test "a finger that was down before the list opened switches nothing" {
     let p = with_cheats(many_codes(7))
-    let row = p.app.row(4)
+    let cheats = Vec.from_fn(7) { i => p.app.row(i) }
     p.type_key("Escape")
-    p.finger(1, 0, row.x + 60.0, row.y + 9.0)
-    assert p.app.press.target == .Row(4)
+    // Where a row of the menu and the cheat of the same number overlap.
+    let place: Option<(u64, f32)> = .None
+    for i in 0..7u64 {
+        let row = p.app.row(i)
+        let top = std.f32.max(row.y, cheats[i].y)
+        let bottom = std.f32.min(row.y + row.h, cheats[i].y + cheats[i].h)
+        if bottom - top > 2.0 { place = .Some((i, (top + bottom) / 2.0)) }
+    }
+    let .Some((i, y)) = place else {
+        assert false
+        return
+    }
+    let x = p.app.row(i).x + 60.0
+    p.finger(1, 0, x, y)
+    assert p.app.press.target == .Row(i)
     p.type_key("Enter")
-    p.finger(1, 2, row.x + 60.0, row.y + 9.0)
+    assert p.app.target(x, y) == .Row(i)
+    p.finger(1, 2, x, y)
     assert p.app.view == .Cheats && working(p) == 0
 }
 

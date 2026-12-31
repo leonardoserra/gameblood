@@ -162,6 +162,13 @@ priv fn buttons_at(at: Layout, x: f32, y: f32) -> (u32, f32) {
     } else if near <= ZONE {
         keys = if a < b { A } else { B }
     }
+    // Between R and the button under it a thumb presses both too.
+    if keys != A | B && at.r.w > 0.0 && y > at.r.y + at.r.h {
+        for (button, key) in [(at.a, A), (at.b, B)] {
+            let aside = (x - button.x - button.w / 2.0).abs()
+            if aside <= button.w / 2.0 && y < button.y + button.h / 2.0 && round_reach(button, x, y) > 1.0 { return (R | key, near) }
+        }
+    }
     let others = [(at.select, SELECT), (at.start, START), (at.l, L), (at.r, R)]
     for i in 0..4u64 {
         let (rect, key) = others[i]
@@ -235,6 +242,8 @@ priv fn App.thumb(mut app: App, id: u32, phase: u32, touch: bool, x: f32, y: f32
     } else if place is .Some(i) {
         if phase == 1 {
             let at = app.layout()
+            // It slid here from another button, mostly down from L.
+            if reach(at.cross, x, y) <= 1.0 { app.keys.pointers[i].steers = true }
             app.keys.pointers[i].keys = if app.keys.pointers[i].steers { cross_keys(at.cross, x, y) } else { buttons_at(at, x, y).0 }
         } else {
             app.keys.pointers.swap_remove(i) catch { NotFound {} => return }

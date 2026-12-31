@@ -65,6 +65,101 @@ test "nothing overlaps or leaves the safe area on any size of screen" {
     assert checked > 10000
 }
 
+/// Phones, tablets and one window with mouse and keys, each without and with the insets of a camera and a home strip.
+priv fn pages() -> Vec<Screen> {
+    let pages: Vec<Screen> = []
+    let sizes = [
+        (502.0f32, 1026.0f32, 2.15f32), (502.0, 1073.0, 2.15), (1026.0, 502.0, 2.15), (1073.0, 502.0, 2.15), (841.0, 673.0, 2.4), (502.0, 490.0, 2.15), (1280.0, 720.0, 1.0)
+        (360.0, 640.0, 3.0), (640.0, 360.0, 3.0), (390.0, 844.0, 3.0), (844.0, 390.0, 3.0), (320.0, 568.0, 2.0), (320.0, 480.0, 2.0), (480.0, 320.0, 2.0), (480.0, 800.0, 1.0)
+    ]
+    for (width, height, ratio) in sizes {
+        let s = Screen { width, height, scale: std.f32.min(ratio, 2.0), ratio, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: width == 1280.0, in_safari: false }
+        pages.push(s)
+        pages.push(if width < height { Screen { top: 47.0, bottom: 34.0, ..s } } else { Screen { right: 47.0, bottom: 21.0, left: 47.0, ..s } })
+    }
+    pages
+}
+
+test "the controls stand in one place on every console" {
+    for s in pages() {
+        let advance = layout(s, lcd_size(.Advance), false)
+        assert advance.l.w == advance.cross.w && advance.l.x == advance.cross.x && advance.r.y == advance.l.y
+        for system in [System.Pocket, .Color] {
+            assert layout(s, lcd_size(system), false) == Layout { lcd: layout(s, lcd_size(.Color), false).lcd, l: NOWHERE, r: NOWHERE, panel: layout(s, lcd_size(.Color), false).panel, ..advance }
+        }
+    }
+}
+
+test "the picture keeps its distance from every edge and stands in the middle above the controls" {
+    for s in pages() {
+        if s.keys { continue }
+        let safe = s.safe()
+        // Rounding to whole pixels of the device may take half of one.
+        let least = 5.99 - 0.5 / s.ratio
+        for system in [System.Color, .Advance] {
+            for bare in [false, true] {
+                let at = layout(s, lcd_size(system), bare)
+                let lcd = at.lcd
+                let above = lcd.y - safe.y
+                assert above >= least && lcd.x - safe.x >= least && safe.x + safe.w - lcd.x - lcd.w >= least && safe.y + safe.h - lcd.y - lcd.h >= least
+                // Only an upright page has room for the menu under the LCD.
+                if at.panel.w == 0.0 { continue }
+                let first = if system == .Advance { at.l } else { at.cross }
+                assert (first.y - lcd.y - lcd.h - above).abs() <= 1.0
+            }
+        }
+    }
+}
+
+test "the distance from the edges does not cost a whole step of the picture" {
+    // 3 pixels for each dot fit without the distance, on a screen where only whole steps look even.
+    let s = Screen { width: 480.0, height: 800.0, scale: 1.0, ratio: 1.0, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: false, in_safari: false }
+    assert layout(s, lcd_size(.Color), false).lcd.w == 468.0
+    assert layout(Screen { keys: true, ..s }, lcd_size(.Color), false).lcd.w == 480.0
+    // With a little more room the step stays.
+    assert layout(Screen { width: 492.0, ..s }, lcd_size(.Color), false).lcd.w == 480.0
+}
+
+test "bars that come and go move nothing on an upright phone" {
+    for system in [System.Color, .Advance] {
+        let s = Screen { width: 502.0, height: 1073.0, scale: 2.0, ratio: 2.15, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: false, in_safari: false }
+        let without = layout(s, lcd_size(system), false)
+        let bars = layout(Screen { height: 1026.0, ..s }, lcd_size(system), false)
+        assert bars.panel.h < without.panel.h
+        assert Layout { panel: NOWHERE, ..bars } == Layout { panel: NOWHERE, ..without }
+    }
+}
+
+test "a camera at the top does not touch the first card" {
+    let s = Screen { width: 390.0, height: 844.0, scale: 1.0, ratio: 1.0, top: 47.0, right: 0.0, bottom: 34.0, left: 0.0, keys: false, in_safari: false }
+    assert shelf(s, lcd_size(.Color)).cover(0).y == 47.0 + 16.0
+    assert shelf(Screen { top: 0.0, ..s }, lcd_size(.Color)).cover(0).y == 16.0
+}
+
+test "a page of any size is survived" {
+    for advance in [false, true] {
+        let p = phone_with(if advance { keypad_rom(1) } else { counting_rom(1, false) })
+        for width in [1u32, 3, 12, 40, 100, 200, 300] {
+            for height in [1u32, 3, 12, 40, 100, 200, 300, 1000] {
+                for kind in 0..2u32 {
+                    for ratio in [1.0f32, 3.0] {
+                        for view in [View.Game, .Menu] {
+                            if p.app.view != view { p.type_key("Escape") }
+                            assert p.app.view == view
+                            p.resize(width, height, 1, ratio, [0.0, 0.0, 0.0, 0.0], kind)
+                            let lcd = p.app.layout().lcd
+                            assert lcd.w * ratio >= 0.99 && lcd.h * ratio >= 0.99
+                            p.finger(1, 0, 0.5, 0.5)
+                            p.finger(1, 3, 0.5, 0.5)
+                            p.step(16.0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "views at rest ask for nothing and draw nothing" {
     let p = phone_with(counting_rom(1, false))
     pick(mut p, "Library")
