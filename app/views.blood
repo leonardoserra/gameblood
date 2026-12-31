@@ -82,7 +82,7 @@ priv fn App.draw_card(app: App, canvas: Canvas, mut pixels: [u8], i: u64, card: 
         canvas.picture(mut pixels, area, app.covers[c].pixels, size, crop(size, card))
         canvas.cut_corners(mut pixels, area, 10.0)
         // A black picture would not be seen.
-        canvas.ring(mut pixels, area, 10.0, 1.0, CARD)
+        canvas.ring(mut pixels, area, 10.0, 1.0, EDGE)
     } else {
         canvas.round(mut pixels, area, 10.0, CARD)
         // While the cover is on its way there are no letters that would jump into a picture.

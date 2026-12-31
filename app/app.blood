@@ -105,6 +105,8 @@ pub struct App {
     /// The game has shown a frame since it was opened.
     started: bool
     playing: bool
+    /// The page was told that there is a level above this view.
+    below: bool
     pace: Pace
     speed: u32
     /// The battery memory and the state of the menu as they are stored.
@@ -174,6 +176,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         lcd_new: false
         started: false
         playing: false
+        below: false
         pace: Pace.new()
         speed: 1
         saved: []
@@ -309,6 +312,12 @@ fn App.settle(mut app: App) {
             let now = app.wall()
             app.machine[0].wake(now)
         }
+    }
+    // A page that is hidden or shows the library must not hold back who wants to leave.
+    let below = app.visible && app.view != .Library
+    if below != app.below {
+        app.below = below
+        app.tell(.Below, if below { 1 } else { 0 })
     }
     // The room or the list may have become smaller.
     if app.view == .Cheats { app.scroll_to(app.scroll) }

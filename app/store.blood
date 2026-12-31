@@ -22,6 +22,8 @@ struct Index {
     games: Vec<Game>
 }
 
+/// Whoever raises it has to read the old form too: a list with another number counts as empty, and all games would be
+/// gone from the library.
 priv const FORMAT: u64 = 1
 
 /// What the page has to do. The numbers go over the border.
@@ -36,6 +38,8 @@ enum Op {
     Playing
     /// The person types or pastes a text.
     Text
+    /// Back on Android belongs to the app, or to the system again.
+    Below
 }
 
 struct Command {
@@ -70,6 +74,7 @@ priv fn Op.number(op: Op) -> u8 {
         .Vibrate => 6
         .Playing => 7
         .Text => 8
+        .Below => 9
     }
 }
 

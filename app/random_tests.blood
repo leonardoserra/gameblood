@@ -8,7 +8,7 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
         p.step([16.0f64, 200.0][r.below(2)])
         return
     }
-    let codes = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyC", "Enter", "Escape", "Delete", "Delete"]
+    let codes = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyC", "Enter", "Escape", "Delete", "Delete", "BrowserBack"]
     match r.below(18) {
         0 | 1 | 2 | 3 => {
             let rect = match p.app.view {
@@ -25,7 +25,7 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
             if r.below(4) != 0 { p.finger(id, 2, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) }
         }
         4 | 5 | 6 | 7 => {
-            let code = codes[r.below(9)]
+            let code = codes[r.below(10)]
             p.app.key(code, true)
             p.app.key(code, false)
         }
@@ -70,6 +70,7 @@ test "whatever happens, drawing only what changed leaves nothing old on the scre
         p.deliver()
         for step in 0..80u64 {
             anything(mut p, mut r, step.to_u8())
+            assert p.below == (p.app.view != .Library)
             let parts = p.pixels.clone()
             p.app.mark_all()
             while p.draw() != 0 {}

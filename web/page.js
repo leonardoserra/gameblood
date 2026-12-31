@@ -17,6 +17,7 @@ const name = text => [piece, encoder.encodeInto(text, bytes().subarray(piece, pi
 const halt = text => {
   [stopped, handle] = [true, 0n]
   play(false)
+  watch(false)
   $('codes').hidden = true
   say(text)
 }
@@ -112,9 +113,15 @@ const point = event => {
 }
 const press = event => {
   const down = event.type === 'keydown'
+  // Or Chrome takes it for Back too.
+  if (event.code === 'Escape') event.preventDefault()
   // A key that closes the text field may be held longer.
   if (down && !event.repeat) atField = typing
-  if (typing) return down && event.code === 'Escape' ? typed('') : undefined
+  if (typing) {
+    if (!down || !['Escape', 'BrowserBack'].includes(event.code)) return
+    event.preventDefault()
+    return typed('')
+  }
   // Those belong to the browser.
   if (down && (event.repeat && atField || event.ctrlKey || event.metaKey || event.altKey)) return
   if (down) { show(true); allowSound() }
@@ -141,6 +148,18 @@ const typed = text => {
   app.emu_text(handle, at, data.length)
   app.blood_free(at, data.length + 1)
   act()
+}
+/// Back on Android goes to the level above, as long as the app says that there is one. A watcher hears it only once.
+let watcher
+const watch = below => {
+  watcher?.destroy()
+  watcher = below && window.CloseWatcher ? new CloseWatcher() : undefined
+  if (watcher) watcher.onclose = () => {
+    watch(true)
+    if (typing) return typed('')
+    app.emu_key(handle, ...name('BrowserBack'), 1)
+    act()
+  }
 }
 const listen = () => {
   on(ui.canvas, 'pointerdown pointermove pointerup pointercancel', point)
@@ -205,7 +224,7 @@ const QUEUE = `registerProcessor('queue', class extends AudioWorkletProcessor {
 })`
 const spare = []
 /// `silent`: frames without sound. After 60 the device rests until there is sound again.
-let context, node, playing = false, silent = 0, sent = 0, heard = 0, heardAt = 0, lock, back
+let context, node, playing = false, silent = 0, sent = 0, heard = 0, heardAt = 0, lock
 /// Browsers let sound begin only while they handle a tap or a key.
 const allowSound = () => {
   if (context && playing && silent < 60 && context.state !== 'running') quiet(context.resume())
@@ -247,10 +266,6 @@ const hear = () => {
 const play = start => {
   playing = start
   silent = 0
-  // While a game plays, Back on Android opens the menu. From there it leaves the app as usual.
-  back?.destroy()
-  back = start && window.CloseWatcher ? new CloseWatcher() : undefined
-  if (back) back.onclose = () => { [1, 0].forEach(down => app.emu_key(handle, ...name('Escape'), down)); act() }
   if (start) {
     quiet(context?.resume())
     quiet(navigator.wakeLock?.request('screen').then(got => { quiet(lock?.release()); lock = got; if (!playing) quiet(got.release()) }))
@@ -287,6 +302,7 @@ const obey = () => {
     if (op === 5 && data) download(new File([data], what, { type: 'application/octet-stream' }))
     if (op === 6) navigator.vibrate?.(number)
     if (op === 7) play(number === 1)
+    if (op === 9) watch(number === 1)
     if (op === 8) {
       typing = true
       $('text').value = ''

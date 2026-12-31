@@ -320,7 +320,7 @@ test "the cover of a game that was left on a black picture can be seen" {
     p.refresh()
     let card = p.app.card(0)
     // Two lines along the sides, without the corners
-    let ring = pixels_of(p, card, CARD).to_f32()
+    let ring = pixels_of(p, card, EDGE).to_f32()
     assert ring >= 2.0 * (card.w + card.h) - 84.0 && ring <= 2.0 * (card.w + card.h)
 }
 

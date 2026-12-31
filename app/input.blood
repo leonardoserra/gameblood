@@ -248,8 +248,26 @@ priv fn App.thumb(mut app: App, id: u32, phase: u32, touch: bool, x: f32, y: f32
     app.keys_changed()
 }
 
+/// One level up. Returns whether there was one.
+priv fn App.go_up(mut app: App) -> bool {
+    match app.view {
+        .Library => return false
+        .Game => app.open_menu()
+        .Menu => app.leave(true)
+        // The row asks no longer.
+        .Sheet if app.sheet.sure => {
+            app.sheet.sure = false
+            app.mark_all()
+        }
+        .Sheet | .Cheats => app.go(.Back)
+    }
+    app.settle()
+    true
+}
+
 /// `code` is `KeyboardEvent.code`, the place of the key and not its letter. Returns whether it means something here.
 pub fn App.key(mut app: App, code: str, down: bool) -> bool {
+    if code == "BrowserBack" { return down && app.go_up() }
     let key: u32 = match code {
         "ArrowUp" => UP
         "ArrowDown" => DOWN

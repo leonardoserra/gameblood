@@ -317,3 +317,57 @@ test "the question about a game keeps the outline on that game" {
     p.type_key("Escape")
     assert p.app.view == .Library && p.app.selected == 2
 }
+
+/// Back on Android, and what the page has to know: it may hold it back only below the library.
+priv fn back(mut p: FakePage) -> bool {
+    let used = p.app.key("BrowserBack", true)
+    p.step(1.0)
+    assert p.below == (p.app.visible && p.app.view != .Library)
+    used
+}
+
+test "Back goes one level up from everywhere, and in the library it leaves the app" {
+    let p = phone()
+    assert !p.below && !back(mut p)
+    let rom = counting_rom(1, false)
+    p.give("Alpha.gb", rom)
+    p.step(1.0)
+    // The game still opens with its motion.
+    assert p.below && p.app.view == .Game
+    assert back(mut p) && p.app.view == .Menu
+    p.type_key("Escape")
+    p.run(30)
+    pick(mut p, "Cheats")
+    add(mut p, "010900C1")
+    p.app.doom(0)
+    assert back(mut p) && p.app.view == .Cheats && p.app.doomed.is_none() && p.app.cheats.len() == 1
+    // Three in a row, faster than any motion. All is stored.
+    assert back(mut p) && p.app.view == .Menu
+    assert back(mut p) && p.app.view == .Library && p.app.motion is .Some(_) && !p.below && p.stored.contains(key("now", p.app.index.games[0].id))
+    assert !back(mut p)
+    p.run(30)
+    // The window of a card, and its row that asks
+    p.app.show_sheet(p.app.index.games[0].id, false)
+    p.app.settle()
+    p.step(1.0)
+    p.app.choose(2)
+    assert p.app.sheet.sure && back(mut p) && p.app.view == .Sheet && !p.app.sheet.sure
+    assert back(mut p) && p.app.view == .Library && p.app.index.games.len() == 1
+    // A game that is still loading
+    p.late = true
+    p.tap(p.app.card(0))
+    assert p.below && p.app.view == .Game && p.app.machine.len() == 0
+    assert back(mut p) && p.app.view == .Library && !back(mut p)
+}
+
+test "a hidden page never holds Back" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Cheats")
+    assert p.below
+    p.app.show(false, START_MS)
+    let _ = p.obey()
+    assert !p.below
+    p.app.show(true, START_MS)
+    let _ = p.obey()
+    assert p.below && p.app.view == .Cheats
+}

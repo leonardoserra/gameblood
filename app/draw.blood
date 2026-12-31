@@ -32,6 +32,8 @@ struct Canvas {
 const BLACK: u32 = 0xff00_0000
 const FILL: u32 = colour(0x1b1d22)
 const CARD: u32 = colour(0x15171b)
+/// Around covers.
+const EDGE: u32 = colour(0x34373d)
 const TEXT: u32 = colour(0xf2f2f0)
 const DIM: u32 = colour(0x8a8d93)
 const HINT: u32 = colour(0x6a6d73)
