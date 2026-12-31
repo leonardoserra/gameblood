@@ -1,0 +1,270 @@
+namespace app
+
+/// One line of the folder that is open. The page knows it by its number.
+struct Item {
+    name: str
+    /// What stands at the right end: `>` for a folder, or the kind of the file.
+    value: str
+    number: u32
+}
+
+/// Where a list was left.
+@derive(Copy)
+struct Place {
+    scroll: f32
+    selected: u64
+}
+
+/// What the page has been asked for. Nothing else that comes from the folder is taken.
+@derive(Copy, Eq)
+enum Wish {
+    Nothing
+    /// With the round button of the library
+    Open
+    Up
+    /// A folder in the list
+    Down
+    Another
+    Game
+    /// The save beside a game that is new
+    Save
+}
+
+/// The folder on the device that the person has chosen, one level of it at a time. The page has the way to it.
+struct Folder {
+    /// Empty: it is not there any more.
+    name: str
+    entries: Vec<Item>
+    saves: Vec<Item>
+    /// One for each level down to the one that is open.
+    places: Vec<Place>
+    /// Where the library stands meanwhile.
+    library: f32
+    wish: Wish
+    /// The row that was tapped. It shows that it is waited for.
+    row: u64
+    /// It opens as soon as nothing else is waited for.
+    game: Option<u64>
+    /// The game it belongs to and its content.
+    save: Option<(u64, Vec<u8>)>
+}
+
+/// The commands of the page. Larger numbers mean the entries, from `FIRST` on.
+priv const SAME: u32 = 0
+priv const ABOVE: u32 = 1
+priv const OTHER: u32 = 2
+priv const FIRST: u32 = 3
+
+fn Folder.none() -> Folder {
+    Folder { name: "", entries: [], saves: [], places: [], library: 0.0, wish: .Nothing, row: 0, game: .None, save: .None }
+}
+
+/// Something is on its way, and other rows do nothing.
+fn Folder.waits(folder: Folder) -> bool { folder.wish != .Nothing || folder.game.is_some() }
+
+/// The row in which three dots stand for that.
+priv fn Folder.waiting_row(folder: Folder) -> Option<u64> {
+    if folder.waits() && folder.wish != .Open && folder.wish != .Up { .Some(folder.row) } else { .None }
+}
+
+priv fn App.wish(mut app: App, wish: Wish, number: u32) {
+    app.end_wish()
+    app.say("")
+    app.folder.wish = wish
+    app.tell(.Folder, number)
+    app.mark_all()
+}
+
+/// What comes now is refused, and the game does not open. A save that is here already still goes to its game.
+fn App.end_wish(mut app: App) {
+    if !app.folder.waits() { return }
+    app.mark_all()
+    app.folder.wish = .Nothing
+    app.folder.game = .None
+    if app.incoming.kind == .Chosen { app.incoming.kind = .Nothing }
+}
+
+/// The round button: the level that was open last, or the question for a folder.
+fn App.ask_folder(mut app: App) { app.wish(.Open, SAME) }
+
+/// One level up, or back to the library.
+fn App.go_up_folder(mut app: App) {
+    if app.folder.waits() { app.end_wish() } else if app.folder.places.len() > 1 { app.wish(.Up, ABOVE) } else { app.leave_folder() }
+}
+
+fn App.leave_folder(mut app: App) {
+    app.end_wish()
+    app.show_library()
+}
+
+/// The library in the place of the list, as it was.
+fn App.show_library(mut app: App) {
+    app.keep_place()
+    app.show_list(.Library, app.index.games.len() + 1)
+    app.scroll = app.folder.library
+    app.scroll_to(app.scroll)
+}
+
+/// A list that is shown has a place.
+priv fn App.keep_place(mut app: App) {
+    let open = app.folder.places.len() - 1
+    app.folder.places[open] = Place { scroll: app.scroll, selected: app.selected }
+}
+
+fn App.press_entry(mut app: App, i: u64) {
+    if app.folder.waits() { return }
+    app.selected = i
+    app.folder.row = i
+    let wish = Wish.Another
+    let number = OTHER
+    if i < app.folder.entries.len() {
+        wish = if app.folder.entries[i].value == ">" { .Down } else { .Game }
+        number = app.folder.entries[i].number + FIRST
+    }
+    app.wish(wish, number)
+}
+
+/// Shows a level: `<how deep>/<name>/`, then each entry with `d` or `f` before its name and a slash behind it, which no
+/// name has. A slash alone: the folder is gone.
+fn App.take_folder(mut app: App, data: [u8]) {
+    let wish = app.folder.wish
+    app.end_wish()
+    // The files of a pick have been left behind.
+    app.added = 0
+    app.motion = .None
+    if app.view == .Library { app.folder.library = app.scroll } else { app.keep_place() }
+    if wish == .Nothing || wish == .Another { app.folder.places.clear() }
+    app.folder.name = ""
+    app.folder.entries = []
+    app.folder.saves = []
+    let text = std.text.from_utf8_lossy(data)
+    let depth: u64 = 0
+    let part: u64 = 0
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != '/' { continue }
+        let name = text[from..i].clone()
+        from = i + 1
+        part += 1
+        match part {
+            1 => for j in 0..name.len() {
+                // Never deeper than one below the open level.
+                let digit = std.num.min(name.byte(j).wrapping_sub('0'), 9).to_u64()
+                depth = std.num.min(depth * 10 + digit, app.folder.places.len())
+            }
+            2 => app.folder.name = move name
+            _ => app.folder.add(name, (part - 3).to_u32())
+        }
+    }
+    if app.folder.name == "" { depth = 0 }
+    app.folder.places.truncate(depth + 1)
+    if app.folder.places.len() <= depth { app.folder.places.push(Place { scroll: 0.0, selected: 0 }) }
+    let place = app.folder.places[app.folder.places.len() - 1]
+    app.show_list(.Folder, std.num.min(place.selected, app.folder.entries.len()))
+    app.scroll = place.scroll
+    app.scroll_to(app.scroll)
+}
+
+/// Keeps what can be shown, and the saves for later.
+priv fn Folder.add(mut folder: Folder, entry: str, number: u32) {
+    if entry == "" || entry.byte(0) != 'd' && entry.byte(0) != 'f' { return }
+    let name = entry[1..].clone()
+    if name.starts_with(".") || name == "__MACOSX" { return }
+    let kind = extension(name)
+    let value = if entry.byte(0) == 'd' {
+        ">"
+    } else {
+        match kind {
+            "gb" => "GB"
+            "gbc" => "GBC"
+            "gba" => "GBA"
+            "zip" => "ZIP"
+            _ => ""
+        }
+    }
+    if value != "" { folder.entries.push(Item { name, value, number }) } else if is_save(kind) { folder.saves.push(Item { name, value, number }) }
+}
+
+fn App.folder_row(app: App, i: u64) -> Row {
+    let line = Row { label: "Choose another folder", value: "", tone: .Dim, dim: false, action: .Entry }
+    if i < app.folder.entries.len() {
+        let entry: view Item = app.folder.entries[i]
+        // The whole name: no cover tells here which of two versions a game is.
+        line.label = plain(if entry.value == ">" { entry.name.clone() } else { stem_of(entry.name) })
+        line.value = entry.value.clone()
+    }
+    if app.folder.waiting_row() == .Some(i) { line.value = "..." }
+    line
+}
+
+fn App.folder_title(app: App) -> str {
+    if app.folder.wish == .Up { return "< ..." }
+    if app.folder.name == "" { "< Folder" } else { "< ${plain(app.folder.name)}" }
+}
+
+/// Instead of rows, when there are none.
+fn App.folder_hint(app: App) -> str {
+    if app.folder.entries.len() != 0 { "" } else if app.folder.name == "" { "This folder is gone" } else { "No games in this folder" }
+}
+
+/// Under the place of the only row.
+fn App.hint_place(app: App) -> Rect {
+    let room = app.room()
+    Rect { y: room.y + 2.0 * ROW, h: 24.0, ..room }
+}
+
+/// A file of the folder is here.
+fn App.take_chosen(mut app: App, name: str, move data: Vec<u8>) {
+    let wish = app.folder.wish
+    let game = app.folder.game
+    app.end_wish()
+    let file = read_file(name, move data)
+    if wish == .Save {
+        app.folder.game = game
+        let fits = file.content is .Save
+        if fits && game is .Some(id) {
+            app.folder.save = .Some((id, move file.data))
+        } else {
+            app.report("The save beside this game could not be read", true)
+        }
+        return
+    }
+    match file.content {
+        .Bad(message) => app.report(message, true)
+        .Save | .Cheats => app.report("No game in this archive", true)
+        .Game(system) => {
+            let id = id_of(file.data)
+            let new = app.keep_game(move file, id, system, false)
+            app.folder.game = .Some(id)
+            if !new { return }
+            // The save has the name of the archive, not that of the file in it.
+            let stem = small_stem(name)
+            let found = app.folder.saves.find_index { save => small_stem(save.name) == stem }
+            if found is .Some(i) {
+                app.folder.wish = .Save
+                app.tell(.Folder, app.folder.saves[i].number + FIRST)
+            }
+        }
+    }
+}
+
+/// Nothing was chosen, or the browser forbids it.
+fn App.not_chosen(mut app: App, forbidden: bool) {
+    if app.folder.wish == .Nothing { return }
+    app.end_wish()
+    if forbidden { app.say("Not allowed by the browser. Try with a tap") }
+}
+
+/// The save beside a new game goes to it like one that is imported, and then the game opens.
+fn App.finish_choosing(mut app: App) {
+    if app.waiting != .Nothing { return }
+    if std.mem.replace(mut app.folder.save, .None) is .Some(found) {
+        app.import(found.0, found.1.clone())
+        return
+    }
+    let .Some(id) = app.folder.game else { return }
+    if app.folder.wish != .Nothing || app.saves.len() != 0 { return }
+    let told = app.note.clone()
+    if app.index.find(id) is .Some(i) { app.open(i) }
+    app.say(told)
+}

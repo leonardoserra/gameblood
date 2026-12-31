@@ -392,7 +392,7 @@ test "the plus of an empty library shows where the keys are" {
     let parts = p.pixels.clone()
     assert parts != before
     // The ring above the large plus in the middle.
-    assert std.bytes.load_u32_le(parts, (((59 + 810) / 2 - 88 - 3) * 390 + 195) * 4) != BLACK
+    assert std.bytes.load_u32_le(parts, (((59 + 810) / 2 - 88 - 3) * 390 + 251) * 4) != BLACK
     p.app.mark_all()
     p.refresh()
     assert parts == p.pixels

@@ -219,8 +219,9 @@ const listen = () => {
   on(window, 'pageshow', event => { if (event.persisted) { handle = 0n; location.reload() } })
   // In `pagehide` alone it is too late now and then: Chrome drops a transaction that has not begun when the page is gone.
   on(window, 'blur beforeunload pagehide', () => show(false))
-  on(window, 'dragover drop', event => { event.preventDefault(); if (event.type === 'drop') pick(event.dataTransfer.files) })
+  on(window, 'dragover drop', event => { event.preventDefault(); if (event.type === 'drop') drop(event.dataTransfer) })
   on($('files'), 'change', () => pick($('files').files))
+  on($('folder'), 'change cancel', () => chosen([...$('folder').files]))
   on($('add'), 'click', () => typed($('text').value))
   on($('cancel'), 'click', () => typed(''))
 }
@@ -345,6 +346,7 @@ const obey = () => {
     if (op === 7) play(number === 1)
     if (op === 9) watch(number === 1)
     if (op === 10) hold(number)
+    if (op === 11) look(number)
     if (op === 8) {
       typing = true
       $('text').value = ''
@@ -369,7 +371,8 @@ const download = async file => {
 // Files and values on their way to the app, one after the other
 let feeding = Promise.resolve()
 const feed = step => { feeding = feeding.then(step).catch(trapped) }
-const give = async (kind, what, data) => {
+/// `taken` runs in the same moment in which the app takes the bytes.
+const give = async (kind, what, data, taken) => {
   const size = data?.size ?? data?.length ?? 0
   if (app.emu_open(handle, kind, ...name(what), Math.min(size, 0xffffffff))) {
     // Opened once: on Android every slice would ask another process several times.
@@ -378,7 +381,7 @@ const give = async (kind, what, data) => {
     for (let at = 0; at < size;) {
       if (!rest.length) try { rest = (await reader.read()).value } catch { rest = null }
       // Broken off, or shorter than it was. A file then counts as empty.
-      if (!rest) return give(kind ? 4 : 0, what)
+      if (!rest) return give(kind === 1 ? 4 : kind, what)
       const next = rest.subarray(0, Math.min(PIECE, size - at))
       bytes().set(next, piece)
       if (!app.emu_chunk(handle, piece, next.length)) break
@@ -387,6 +390,7 @@ const give = async (kind, what, data) => {
     }
     quiet(reader?.cancel())
     app.emu_close(handle)
+    taken?.()
   }
   act()
 }
@@ -396,6 +400,101 @@ const pick = files => {
   picking++
   for (const file of [...files]) feed(() => give(0, file.name, file))
   feed(() => { picking--; wake() })
+}
+
+// The folder with games: the app knows the entries of the open level by their numbers. `trail` leads to that level.
+let trail = [], entries = [], question = 0, reply
+const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+/// From now on only answers to this question count.
+const ask = () => { const mine = ++question; return reply = (...what) => feed(() => mine === question && give(...what)) }
+const stored = () => new Promise((done, fail) => {
+  const found = base.transaction('values').objectStore('values').get('folder')
+  found.onsuccess = () => done(found.result)
+  found.onerror = fail
+}).catch(() => {})
+/// `number`: 0 the open level, 1 the one above, 2 another folder, then the entries.
+const look = async number => {
+  const answer = ask(), entry = entries[number - 3], file = entry?.kind === 'file', mode = { id: 'games', mode: 'read' }
+  let way = number === 1 && trail[1] ? trail.slice(0, -1) : number === 2 ? [] : entry && !file ? [...trail, entry] : trail, fresh
+  if (!way[0] && !window.showDirectoryPicker) {
+    // Without a tap the browser would do nothing and not say so.
+    if (navigator.userActivation?.isActive === false) return answer(4, '/')
+    $('folder').value = ''
+    return $('folder').click()
+  }
+  try {
+    if (number !== 2 && !way[0]) way = [await stored()]
+    let allowed = await way[0]?.queryPermission?.(mode)
+    if (allowed === 'prompt') {
+      allowed = await way[0].requestPermission(mode).finally(() => show(true))
+      if (allowed !== 'granted') return answer(2, '/')
+    }
+    if (file && allowed === 'denied') return answer(4, '/')
+    if (!way[0] || allowed === 'denied') way = fresh = [await showDirectoryPicker(mode).finally(() => show(true))]
+  } catch (error) { return answer(error.name === 'AbortError' ? 2 : 4, '/') }
+  if (!file) return unfold(answer, 5, way, fresh)
+  // It may have to come from another place first, and nothing else has to wait for that.
+  const arrived = async () => { const data = await entry.getFile(); await data.slice(0, 1).arrayBuffer(); return data }
+  answer(5, entry.name, await arrived().catch(() => {}))
+}
+/// Names and kinds only: on Android every file that is opened asks another process.
+const read = async folder => {
+  const found = [], rank = entry => entry.kind === 'file' ? 1 : 0
+  for await (const entry of folder.values()) found.push(entry)
+  return found.sort((a, b) => rank(a) - rank(b) || order.compare(a.name, b.name))
+}
+const unfold = async (answer, kind, way, fresh) => {
+  let found = [], text = '/'
+  try {
+    let last = way[way.length - 1]
+    found = await read(last).catch(error => {
+      if (error.name !== 'NotFoundError' || last === way[0]) throw error
+      way = [last = way[0]]
+      return read(last)
+    })
+    // A slash ends each name, and only a broken one holds any.
+    text = [way.length - 1 + '', last.name, ...found.map(entry => entry.kind[0] + entry.name)].map(part => part.replace(/\//g, ' ') + '/').join('')
+  } catch { way = [way[0]] }
+  answer(kind, '/', encoder.encode(text), () => {
+    [trail, entries] = [way, found]
+    // Only a handle can be kept for the next start.
+    if (fresh && window.FileSystemHandle && way[0] instanceof FileSystemHandle) begin({ stores: [['folder', way[0]]] })
+  })
+}
+/// The files of a whole folder, from browsers that give no handle.
+const chosen = files => {
+  show(true)
+  if (!files.length) return reply(2, '/')
+  // Old phones give single files.
+  if (!files[0].webkitRelativePath) return pick(files)
+  const folder = name => { const inside = new Map(); return { kind: 'directory', name, inside, async *values() { yield* inside.values() } } }
+  const top = folder('')
+  for (const file of files) {
+    const steps = file.webkitRelativePath.split('/'), last = steps.pop()
+    let at = top
+    for (const step of steps) at = at.inside.get(step) ?? at.inside.set(step, folder(step)).get(step)
+    at.inside.set(last, { kind: 'file', name: last, getFile: async () => file })
+  }
+  unfold(reply, 5, [...top.inside.values()])
+}
+/// The same from what is dropped there.
+const wrapped = entry => ({
+  kind: entry.isFile ? 'file' : 'directory', name: entry.name,
+  getFile: () => new Promise((...done) => entry.file(...done)),
+  async *values() {
+    const reader = entry.createReader()
+    for (let some; (some = await new Promise((...done) => reader.readEntries(...done))).length;) yield* some.map(wrapped)
+  }
+})
+const drop = async ({ items, files }) => {
+  const item = [...items].find(item => item.webkitGetAsEntry?.()?.isDirectory)
+  if (!item) return pick(files)
+  // Both work only before the first wait.
+  const entry = item.webkitGetAsEntry(), found = item.getAsFileSystemHandle?.(), answer = ask()
+  if (typing) typed('')
+  show(true)
+  const way = [await found?.catch(() => {}) ?? wrapped(entry)]
+  unfold(answer, 0, way, way)
 }
 
 // Storage: one transaction for all that belongs together, in the order of the commands

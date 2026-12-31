@@ -18,6 +18,8 @@ enum Action {
     Cancel
     Switch
     Add
+    /// A folder, a game in it or the last row, by its place in the list.
+    Entry
 }
 
 /// How the right end of a row looks.
@@ -100,6 +102,7 @@ fn App.row_of(app: App, action: Action) -> u64 { app.rows().find_index { row => 
 fn App.row_count(app: App) -> u64 {
     match app.view {
         .Cheats => app.cheats.len() + 1
+        .Folder => app.folder.entries.len() + 1
         // Without counting the cheats that are on.
         .Menu => app.menu_rows()
         _ => app.rows().len()
@@ -108,6 +111,7 @@ fn App.row_count(app: App) -> u64 {
 
 /// One line of the list that is open.
 fn App.row_at(app: App, i: u64) -> Row {
+    if app.view == .Folder { return app.folder_row(i) }
     if app.view != .Cheats { return app.rows()[i].clone() }
     if i == app.cheats.len() { return row("+ Add codes", .Add) }
     let cheat: view Cheat = app.cheats[i]
@@ -144,6 +148,10 @@ fn App.room(app: App) -> Rect {
         let all = std.f32.min(ROW * (app.row_count() + 1).to_f32(), place.h)
         return Rect { y: place.y + (place.h - all) / 2.0 + ROW, h: all - ROW, ..place }
     }
+    if app.view == .Folder {
+        let top = std.f32.max(safe.y, 16.0) + ROW
+        return Rect { y: top, h: std.f32.max(safe.y + safe.h - top, 1.0), ..safe }
+    }
     // The title takes the first line.
     let height = std.f32.min(ROW * (app.rows().len() + 1).to_f32(), safe.h)
     let width = std.f32.min(safe.w - 16.0, 320.0)
@@ -156,6 +164,12 @@ fn App.row(app: App, i: u64) -> Rect {
     if app.view.long() { return long_row(Rect { y: room.y - app.scroll + ROW * i.to_f32(), ..room }) }
     let count = app.row_count()
     if app.view == .Sheet { list_row(room, 264.0, count + 1, i + 1) } else { list_row(room, 264.0, count, i) }
+}
+
+/// The title of a long list, above the rows.
+fn App.title_place(app: App) -> Rect {
+    let room = app.room()
+    long_row(Rect { y: room.y - ROW, ..room })
 }
 
 /// A row at the top of `place`. The names are long.
@@ -214,6 +228,7 @@ fn App.show_list(mut app: App, view: View, selected: u64) {
 }
 
 fn App.go_in_list(mut app: App, to: Move) {
+    if app.view == .Folder && to == .More { return }
     let count = app.row_count()
     let doomed = app.doomed
     app.spare()
@@ -241,6 +256,7 @@ fn App.go_in_list(mut app: App, to: Move) {
             match app.view {
                 .Menu => app.resume()
                 .Cheats => app.show_list(.Menu, app.row_of(.Cheats))
+                .Folder => app.go_up_folder()
                 _ => app.close_sheet()
             }
             return
@@ -298,6 +314,7 @@ fn App.choose(mut app: App, i: u64) {
         }
         .Switch => app.press_cheat(i)
         .Add => app.ask_codes()
+        .Entry => app.press_entry(i)
         .Restart => app.restart()
         .Library => app.leave(true)
         .Export => {
@@ -330,6 +347,9 @@ fn App.choose(mut app: App, i: u64) {
 fn App.show_sheet(mut app: App, id: u64, replace: bool) {
     // `save` and `waiting` belong to a file that is being added or exported.
     if app.waiting != .Nothing { return }
+    // The game of the folder opens after the answer.
+    if !replace || app.folder.game.is_none() { app.end_wish() }
+    if app.view == .Folder { app.show_library() }
     app.sheet = Sheet { id, replace, sure: false }
     app.view = .Sheet
     app.report("", false)

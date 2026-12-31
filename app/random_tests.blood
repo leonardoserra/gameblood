@@ -9,14 +9,15 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
         return
     }
     let codes = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyC", "Enter", "Escape", "Delete", "Delete", "BrowserBack"]
-    match r.below(18) {
+    match r.below(20) {
         0 | 1 | 2 | 3 => {
             let rect = match p.app.view {
-                .Library => if r.below(4) == 0 { p.app.add_place() } else { p.app.card(r.below(p.app.index.games.len() + 1)) }
+                .Library => if r.below(4) == 0 { [p.app.add_place(), p.app.folder_place()][r.below(2)] } else { p.app.card(r.below(p.app.index.games.len() + 1)) }
                 .Game => {
                     let at = p.app.layout()
                     [at.cross, at.a, at.b, at.start, at.menu][r.below(5)]
                 }
+                .Folder => if r.below(4) == 0 { p.app.title_place() } else { p.app.row(r.below(p.app.row_count())) }
                 _ => if p.app.scroll_bar().is_some() && r.below(3) == 0 { beside_rows(p) } else { p.app.row(r.below(p.app.row_count())) }
             }
             let id = r.below(2).to_u32()
@@ -55,6 +56,15 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
             if p.app.view == .Cheats { p.app.ask_codes() }
             p.type_text(["Lives 010${r.below(9)}00C1", "", "Lives\n0199", many_codes(r.below(40))][r.below(4)])
         }
+        15 => {
+            // The folder changes, is lost or refused, and answers late or never.
+            p.slow = r.below(3) == 0
+            p.forbidden = r.below(8) == 0
+            p.choice = ["games", "games/deep", "nothing", ""][r.below(4)].clone()
+            p.disk.insert(["games/G$tag.gb", "games/deep/G$tag.gb", "games/deep/G$tag.sav"][r.below(3)].clone(), if tag % 3 == 0 { Vec.filled<u8>(0x2000, tag) } else { counting_rom(tag, false) })
+            if r.below(6) == 0 { p.disk.clear() }
+        }
+        16 => if r.below(3) == 0 { p.drop_folder("games") } else { p.look() }
         14 => p.give("G${r.below(80)} (GameShark).cht", std.bytes.of_str(many_codes(r.below(4))))
         _ => p.step([16.0f64, 40.0, 200.0, 470.0][r.below(4)])
     }
@@ -62,14 +72,19 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
 }
 
 test "whatever happens, drawing only what changed leaves nothing old on the screen" {
-    for seed in 0..12u64 {
+    let listed: u64 = 0
+    let started: u64 = 0
+    for seed in 0..16u64 {
         let r = std.rand.seeded(seed)
         let p = FakePage.new()
         p.resize(320, 480, 1, 1.3125, [0.0, 0.0, 0.0, 0.0], 0)
         p.late = true
         p.deliver()
         for step in 0..80u64 {
+            let from = p.app.view
             anything(mut p, mut r, step.to_u8())
+            if p.app.view == .Folder { listed += 1 }
+            if from == .Folder && p.app.view == .Game { started += 1 }
             assert p.below == (p.app.view != .Library)
             let parts = p.pixels.clone()
             p.app.mark_all()
@@ -78,6 +93,7 @@ test "whatever happens, drawing only what changed leaves nothing old on the scre
             assert "seed $seed step $step $same" == "seed $seed step $step true"
         }
     }
+    assert listed > 50 && started != 0
 }
 
 test "whatever happens in a long list, drawing only what changed leaves nothing old on the screen" {

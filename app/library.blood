@@ -14,6 +14,7 @@ struct Cover {
 enum Target {
     Nothing
     Add
+    Folder
     Card(u64)
     Row(u64)
     /// The scroll bar of a long list, or the place beside it.
@@ -58,19 +59,30 @@ fn App.card(app: App, i: u64) -> Rect {
     Rect { y: cover.y - app.scroll, ..cover }
 }
 
-/// The round button, large in the middle while there is no game.
+/// The round button for files. It stands large in the middle beside the other one while there is no game.
 fn App.add_place(app: App) -> Rect {
     if app.index.games.len() != 0 { return add_button(app.screen) }
     let safe = app.screen.safe()
     // Higher where the hint needs the room.
     let middle = std.f32.min(safe.y + safe.h / 2.0, app.hint_box().y - 84.0)
-    Rect { x: safe.x + safe.w / 2.0 - 44.0, y: middle - 88.0, w: 88.0, h: 88.0 }
+    Rect { x: safe.x + safe.w / 2.0 + 12.0, y: middle - 88.0, w: 88.0, h: 88.0 }
 }
 
-/// The line with name and version: the last one when all is scrolled, beside the round button and so below every card.
+/// The one for the folder, left of it.
+fn App.folder_place(app: App) -> Rect {
+    let add = app.add_place()
+    Rect { x: add.x - add.w - (if app.index.games.len() != 0 { 12.0 } else { 24.0 }), ..add }
+}
+
+/// The line with name and version: the last one when all is scrolled, beside the round buttons and so below every card. In the
+/// middle, unless it would come under them.
 fn App.name_place(app: App) -> Rect {
     let end = app.shelf().end(app.screen, app.index.games.len())
-    Rect { y: app.screen.floor() - NAME_LINE + end - app.scroll, h: NAME_LINE, ..app.screen.safe() }
+    let safe = app.screen.safe()
+    let wide = (text_width(NAMED) * dot(1.6, app.screen.scale)).to_f32() / app.screen.scale
+    let right = if app.index.games.len() != 0 { app.folder_place().x - 8.0 } else { safe.x + safe.w }
+    let x = std.f32.max(std.f32.min(safe.x + (safe.w - wide) / 2.0, right - wide), safe.x)
+    Rect { x, y: app.screen.floor() - NAME_LINE + end - app.scroll, w: std.f32.min(wide, right - x), h: NAME_LINE }
 }
 
 /// What to do before the first game is added.
@@ -143,6 +155,8 @@ fn App.target(app: App, x: f32, y: f32) -> Target {
         return if i < app.row_count() && app.row_box(i).contains(x, y) { .Row(i) } else { .Nothing }
     }
     if !app.ready { return .Nothing }
+    let around: f32 = if app.index.games.len() == 0 { 12.0 } else { 6.0 }
+    if app.folder_place().grown(around).contains(x, y) { return .Folder }
     if app.index.games.len() == 0 || add_button(app.screen).grown(6.0).contains(x, y) { return .Add }
     for i in 0..app.index.games.len() {
         let card = app.card(i)
@@ -202,7 +216,8 @@ fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
     app.press = Press.none()
     if phase != 2 || press.moved || press.target != app.target(x, y) { return }
     match press.target {
-        .Add => app.ask(.Pick, "")
+        .Add => app.pick_files()
+        .Folder => app.ask_folder()
         .Card(i) => app.open(i)
         .Row(i) => app.choose(i)
         // Beside the list: back to where one came from.
@@ -222,7 +237,7 @@ priv fn App.hold(mut app: App, target: Target) {
     match target {
         .Card(i) => app.show_sheet(app.index.games[i].id, false)
         .Row(i) => if app.can_doom(i) { app.doom(i) }
-        .Add | .Bar | .Nothing => {}
+        .Add | .Folder | .Bar | .Nothing => {}
     }
 }
 
@@ -232,7 +247,7 @@ fn App.hold_press(mut app: App) -> f64 {
     match app.press.target {
         .Card(_) => {}
         .Row(i) => if !app.can_doom(i) { return 0.0 }
-        .Add | .Bar | .Nothing => return 0.0
+        .Add | .Folder | .Bar | .Nothing => return 0.0
     }
     if app.press.since < 0.0 { app.press.since = app.now }
     let left = app.press.since + LONG_PRESS - app.now
@@ -250,15 +265,16 @@ fn App.go(mut app: App, to: Move) {
         app.go_in_list(to)
         return
     }
+    if to == .Back { app.end_wish() }
     if !app.ready || to == .Back { return }
     let count = app.index.games.len()
     // The outline shows where one is before it moves.
     let hidden = !app.outline
     app.mark_selected()
     app.outline = true
-    app.selected = std.num.min(app.selected, count)
+    app.selected = std.num.min(app.selected, count + 1)
     match to {
-        .Enter => if app.selected == count { app.ask(.Pick, "") } else { app.open(app.selected) }
+        .Enter => if app.selected == count { app.pick_files() } else if app.selected > count { app.ask_folder() } else { app.open(app.selected) }
         .More => if app.selected < count { app.show_sheet(app.index.games[app.selected].id, false) }
         .Back => {}
         .Up | .Down | .Left | .Right => if !hidden { app.selected = app.neighbour(to) }
@@ -272,10 +288,18 @@ fn App.go(mut app: App, to: Move) {
     app.mark_selected()
 }
 
-/// The nearest card in a direction. The round button comes after the last one.
+priv fn App.pick_files(mut app: App) {
+    app.end_wish()
+    app.ask(.Pick, "")
+}
+
+/// The nearest card in a direction. The round buttons come after the last one, first the right one.
 priv fn App.neighbour(app: App, to: Move) -> u64 {
     let count = app.index.games.len()
-    if app.selected == count { return if count != 0 && (to == .Up || to == .Left) { count - 1 } else { count } }
+    if app.selected >= count {
+        if count != 0 && (to == .Up || to == .Left && app.selected != count) { return count - 1 }
+        return if to == .Right || to == .Up && app.selected == count { count } else { count + 1 }
+    }
     let from = app.card(app.selected)
     let best = std.f32.INFINITY
     let found = if to == .Down || to == .Right { count } else { app.selected }
@@ -314,6 +338,8 @@ fn App.mark_selected(mut app: App) {
     }
     let rect = if app.selected < app.index.games.len() {
         app.card(app.selected)
+    } else if app.selected != app.index.games.len() {
+        app.folder_place()
     } else {
         app.add_place()
     }

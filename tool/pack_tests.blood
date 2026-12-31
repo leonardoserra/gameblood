@@ -23,6 +23,11 @@ test "name, tab icons, script and module stand in the page" {
     assert !page.contains(".png")
 }
 
+test "lines of the script that are only for its readers are not in the page" {
+    let page = packed_page(PAGE, "// what\na()\n  /// why\n  b('//c')", packed_module([1]))?
+    assert page.ends_with("<script>\na()\n  b('//c')</script>")
+}
+
 test "the same module gives the same page" {
     let module = some_module()
     assert packed_page(PAGE, "", packed_module(module))? == packed_page(PAGE, "", packed_module(module))?

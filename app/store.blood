@@ -43,6 +43,8 @@ enum Op {
     Below
     /// Hold the page as `Rotation` says.
     Turn
+    /// Look into the folder of games, or read a file of it: see `Wish`.
+    Folder
 }
 
 struct Command {
@@ -65,6 +67,10 @@ enum Kind {
     Nothing
     File
     Value
+    /// What a folder holds
+    List
+    /// A file of the folder
+    Chosen
 }
 
 priv fn Op.number(op: Op) -> u8 {
@@ -79,6 +85,7 @@ priv fn Op.number(op: Op) -> u8 {
         .Text => 8
         .Below => 9
         .Turn => 10
+        .Folder => 11
     }
 }
 
@@ -158,7 +165,8 @@ pub fn App.data(app: App, offset: u32, mut out: [u8]) -> u32 {
 }
 
 /// A file (0), a stored value (1), or the news that nothing is stored under this name (2), that it could not be
-/// stored (3) or that it could not be read (4).
+/// stored (3) or that it could not be read (4). From the folder: a level or a file of it (5), a level after it was
+/// dropped (0), nothing was chosen (2), or the browser forbids it (4). The name of a level is a slash.
 pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
     if kind == 3 {
         // It may come in the middle of a file.
@@ -167,6 +175,17 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
         return
     }
     app.incoming = Incoming { kind: .Nothing, name: "", data: [] }
+    let level = name == "/"
+    if level && (kind == 2 || kind == 4) {
+        app.not_chosen(kind == 4)
+        app.settle()
+        return
+    }
+    if kind == 5 {
+        // Nobody waits for it any longer, or for something else.
+        let files = app.folder.wish == .Game || app.folder.wish == .Save
+        if app.folder.wish == .Nothing || level == files { return }
+    }
     if kind == 2 || kind == 4 {
         if kind == 2 { app.answer(name, []) } else { app.not_read(name) }
         app.settle()
@@ -174,19 +193,24 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
     }
     if kind == 0 {
         if !app.ready { return }
+        app.end_wish()
         // One ROM in memory at a time.
         // A list of cheats goes to the open game.
-        if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
-        if total > LARGEST_ARCHIVE {
-            app.report("This file is too large", true)
-            return
-        }
+        if app.view == .Folder {
+            if !level { app.leave_folder() }
+        } else if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
+    }
+    let file = kind == 0 || kind == 5
+    if file && total > LARGEST_ARCHIVE {
+        app.end_wish()
+        app.report("This file is too large", true)
+        return
     }
     // An Advance ROM grows to the next power of two. Growing later would need memory for both sizes.
-    let archive = kind == 0 && std.text.ascii_lower_str(name).ends_with(".zip")
-    let rom = kind == 0 || name.starts_with("rom/")
+    let archive = file && std.text.ascii_lower_str(name).ends_with(".zip")
+    let rom = file && !level || name.starts_with("rom/")
     let room = if rom && !archive && total <= LARGEST_GAME { gba.padded_size(total.to_u64()) } else { std.num.min(total.to_u64(), LARGEST_ARCHIVE) }
-    app.incoming = Incoming { kind: if kind == 0 { .File } else { .Value }, name: name.clone(), data: Vec.with_capacity<u8>(room) }
+    app.incoming = Incoming { kind: if level { .List } else if kind == 5 { .Chosen } else if kind == 0 { .File } else { .Value }, name: name.clone(), data: Vec.with_capacity<u8>(room) }
 }
 
 /// A value is on its way that is not refused. After a game was left, the next one waits for the answer about its ROM,
@@ -210,6 +234,8 @@ pub fn App.received(mut app: App) {
         .Nothing => return
         .File => app.add(name, move data)
         .Value => app.answer(name, move data)
+        .List => app.take_folder(data)
+        .Chosen => app.take_chosen(name, move data)
     }
     app.settle()
 }
@@ -223,27 +249,30 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
         .Save | .Cheats => app.saves.push(move file)
         .Game(system) => {
             let id = id_of(file.data)
-            let size = file.data.len()
-            // Stored even when the game is known: this brings back a ROM that got lost. One that is new since the start
-            // was stored already, and only once may that fail.
-            let gone = app.gone == .Some(id)
-            if gone { app.gone = .None }
-            if gone || !app.fresh.contains(id) { app.store(key("rom", id), move file.data) }
-            if app.index.find(id) is .Some(_) {
-                app.report("Already in the library", false)
-                return
-            }
-            let title = title_from(file.name)
-            let game = Game { id, title, file: move file.name, system, size, played: app.wall().utc }
-            app.index.games.insert(0, move game) catch { NotFound {} => return }
-            app.added += 1
-            app.fresh.push(id)
-            app.store_index()
-            // Every card has moved, also from under a finger.
-            app.press = Press.none()
-            app.mark_all()
+            if app.keep_game(move file, id, system, true) { app.added += 1 } else { app.report("Already in the library", false) }
         }
     }
+}
+
+/// Stores a game and puts it into the library. Returns false when it is there already.
+fn App.keep_game(mut app: App, move file: File, id: u64, system: System, again: bool) -> bool {
+    let known = app.index.find(id).is_some()
+    let size = file.data.len()
+    // With `again` it is stored even when it is known: this brings back a ROM that got lost. One that is new since the
+    // start was stored already, and only once may that fail.
+    let gone = app.gone.contains(id)
+    app.gone.retain { lost => lost != id }
+    if gone || !app.fresh.contains(id) && (again || !known) { app.store(key("rom", id), move file.data) }
+    if known { return false }
+    let title = title_from(file.name)
+    let game = Game { id, title, file: move file.name, system, size, played: app.wall().utc }
+    app.index.games.insert(0, move game) catch { NotFound {} => return false }
+    app.fresh.push(id)
+    app.store_index()
+    // Every card has moved, also from under a finger.
+    app.press = Press.none()
+    app.mark_all()
+    true
 }
 
 /// Lists of cheats for the open game. While it loads they wait.
@@ -259,14 +288,15 @@ priv fn App.take_cheats(mut app: App) {
 /// The files of one pick are all here.
 fn App.finish_adding(mut app: App) {
     app.take_cheats()
-    if app.view != .Library { return }
+    if app.view != .Library && app.view != .Folder { return }
+    app.finish_choosing()
     let files = std.mem.take(mut app.saves)
     for file in move files {
         if app.waiting != .Nothing {
             app.saves.push(move file)
             continue
         }
-        let stem = std.text.ascii_lower_str(stem_of(file.name))
+        let stem = small_stem(file.name)
         let codes = file.content is .Cheats
         let chosen = std.mem.replace(mut app.import_to, .None)
         let found = if chosen is .Some(game) {
@@ -274,7 +304,7 @@ fn App.finish_adding(mut app: App) {
         } else if codes {
             app.index.game_of_list(file.name)
         } else {
-            app.index.games.find_index { game => std.text.ascii_lower_str(stem_of(game.file)) == stem }
+            app.index.games.find_index { game => small_stem(game.file) == stem }
         }
         let .Some(i) = found else {
             app.report(if codes { "Open the game first" } else { "No game with the name of this save" }, true)
@@ -287,9 +317,7 @@ fn App.finish_adding(mut app: App) {
             app.ask(.Load, key("cheat", id))
             continue
         }
-        // First its game says whether it fits, then the stored one is looked at. Nothing is replaced without asking.
-        app.waiting = .Import(id)
-        app.ask(.Load, key("rom", id))
+        app.import(id, std.mem.take(mut app.save))
     }
     if app.waiting != .Nothing { return }
     let one = app.added == 1
@@ -300,6 +328,13 @@ fn App.finish_adding(mut app: App) {
         app.open(0)
         app.say(told)
     }
+}
+
+/// First its game says whether it fits, then the stored one is looked at. Nothing is replaced without asking.
+fn App.import(mut app: App, id: u64, move save: Vec<u8>) {
+    app.save = move save
+    app.waiting = .Import(id)
+    app.ask(.Load, key("rom", id))
 }
 
 /// The state in `now` holds the old saved game, so it goes.
@@ -334,7 +369,10 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
     }
     // Adding it again stores it again. It stays in `fresh`: the news that it found no room may still come.
     if kind == "rom" && data.len() == 0 {
-        if app.fresh.find({ id => name == key("rom", id) }) is .Some(id) { app.gone = .Some(id) }
+        match app.waiting {
+            .Game(id) | .Left(id) | .Import(id) => if name == key("rom", id) && !app.gone.contains(id) { app.gone.push(id) }
+            _ => {}
+        }
     }
     match app.waiting {
         .Nothing => return
@@ -457,7 +495,8 @@ priv fn App.not_stored(mut app: App, name: str) {
     if app.fresh.find_index({ id => name == key("rom", id) }) is .Some(i) {
         let id = app.fresh[i]
         // It may be on its way into the game view, or be asked about.
-        if app.view != .Library && id == (if app.view == .Sheet { app.sheet.id } else { app.id }) { app.leave(false) }
+        if app.folder.game == .Some(id) { app.end_wish() }
+        if app.view != .Library && app.view != .Folder && id == (if app.view == .Sheet { app.sheet.id } else { app.id }) { app.leave(false) }
         // It must not open another one in its place.
         app.added = std.num.max(app.added, 1) - 1
         app.forget(id)

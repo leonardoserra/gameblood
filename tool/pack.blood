@@ -24,9 +24,19 @@ fn packed_page(page: str, script: str, packed: [u8]) -> str fails { image.Error,
         let icon = std.enc.base64_str(image.png_encode(icon(size, 0))?, .Standard)
         named = replaced(named, "icon-$size.png", "data:image/png;base64,$icon")?
     }
-    let with_script = replaced(named, "<script src=\"page.js\">", "<script>\n$script")?
+    let with_script = replaced(named, "<script src=\"page.js\">", "<script>\n${without_comments(script)}")?
     let place = "<script id=\"wasm\" type=\"text/plain\">"
     replaced(with_script, place, "$place${std.enc.base64_str(packed, .Standard)}")?
+}
+
+/// Whoever reads the script reads it in `web/`. Phones need not load what stands there for people.
+priv fn without_comments(script: str) -> str {
+    let kept = ""
+    for line in script.split("\n") {
+        if line.trim().starts_with("//") { continue }
+        kept = if kept == "" { line.clone() } else { "$kept\n$line" }
+    }
+    kept
 }
 
 /// `old` must occur exactly once.

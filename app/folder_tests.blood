@@ -1,0 +1,711 @@
+namespace app
+
+/// A phone whose person chooses `games` when they are asked for a folder.
+priv fn phone_beside(files: Vec<(str, Vec<u8>)>) -> FakePage {
+    let p = phone()
+    for file in files { p.disk.insert(file.0.clone(), file.1.clone()) }
+    p.choice = "games"
+    p
+}
+
+/// What a row shows.
+priv fn shown(p: FakePage, i: u64) -> str {
+    let row = p.app.row_at(i)
+    if row.value == "" { row.label } else { "${row.label} ${row.value}" }
+}
+
+/// Title and rows of the list.
+priv fn list_of(p: FakePage) -> str {
+    if p.app.view != .Folder { return "no list" }
+    let text = p.app.folder_title()
+    for i in 0..p.app.row_count() { text = "$text, ${shown(p, i)}" }
+    text
+}
+
+priv fn row_with(p: FakePage, label: str) -> u64 {
+    for i in 0..p.app.row_count() { if p.app.row_at(i).label == label { return i } }
+    assert label == "a row of this list"
+    0
+}
+
+priv fn tap_row(mut p: FakePage, label: str) {
+    let i = row_with(p, label)
+    p.app.show_row(i)
+    p.tap(p.app.row(i))
+}
+
+priv fn open_folder(mut p: FakePage) { p.tap(p.app.folder_place()) }
+
+/// Every way back does the same.
+priv fn go_back(mut p: FakePage, way: u64) {
+    match way % 4 {
+        0 => p.tap(p.app.title_place())
+        1 => p.type_key("Escape")
+        2 => p.type_key("BrowserBack")
+        _ => {
+            p.app.gamepad(1 << 1, 0.0, 0.0)
+            p.app.gamepad(0, 0.0, 0.0)
+            p.step(10.0)
+        }
+    }
+}
+
+/// From the game that runs to the library.
+priv fn leave_game(mut p: FakePage) {
+    assert p.app.view == .Game && p.app.machine.len() == 1
+    pick(mut p, "Library")
+    p.run(20)
+}
+
+priv fn roms(p: FakePage) -> u64 { p.stored.keys().count { name => name.starts_with("rom/") } }
+
+priv fn save_of(value: u8) -> Vec<u8> { Vec.filled<u8>(0x2000, value) }
+
+/// Nothing of what is drawn is old.
+priv fn is_fresh(mut p: FakePage) -> bool {
+    p.refresh()
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    while p.draw() != 0 {}
+    parts == p.pixels
+}
+
+test "a folder is walked level by level, and Back comes the same way back" {
+    let p = phone_beside([("games/One (USA).gb", counting_rom(1, false)), ("games/gbc/pocket/Two_[!].gbc", counting_rom(2, true)), ("games/gba/Three.GBA", keypad_rom(3)), ("games/zips/x.zip", [])])
+    open_folder(mut p)
+    assert list_of(p) == "< games, gbc >, gba >, zips >, One (USA) GB, Choose another folder"
+    assert p.below && p.wait == 0
+    tap_row(mut p, "gbc")
+    assert list_of(p) == "< gbc, pocket >, Choose another folder"
+    tap_row(mut p, "pocket")
+    assert list_of(p) == "< pocket, Two_[!] GBC, Choose another folder"
+    go_back(mut p, 0)
+    assert list_of(p) == "< gbc, pocket >, Choose another folder"
+    go_back(mut p, 0)
+    tap_row(mut p, "gba")
+    assert list_of(p) == "< gba, Three GBA, Choose another folder"
+    go_back(mut p, 0)
+    go_back(mut p, 0)
+    assert p.app.view == .Library && !p.below && p.stored.len() == 0
+    // 10 levels, and one beside the rows
+    let path = "games"
+    for level in 1..=10u64 { path = "$path/level $level" }
+    p.disk.insert("$path/Deep.gb", counting_rom(4, false))
+    open_folder(mut p)
+    for level in 1..=10u64 { tap_row(mut p, "level $level") }
+    assert list_of(p) == "< level 10, Deep GB, Choose another folder"
+    for level in 1..10u64 {
+        go_back(mut p, level)
+        assert p.app.folder_title() == "< level ${10 - level}" && is_fresh(mut p)
+    }
+    // Down once more on the way.
+    tap_row(mut p, "level 2")
+    go_back(mut p, 3)
+    p.tap(Rect { x: 0.0, y: 600.0, w: 4.0, h: 4.0 })
+    assert p.app.folder_title() == "< games"
+    go_back(mut p, 2)
+    assert p.app.view == .Library
+}
+
+test "the page numbers all entries, and the list leaves out what is no game" {
+    let p = phone_beside([])
+    p.app.folder.wish = .Open
+    let text = "0/mine/d.hidden/d__MACOSX/da/fnotes.txt/f._One.gb/fOne.GB/fOne.sav/fOne.cht/x/ftwo.zip/"
+    p.app.receive(5, "/", text.len().to_u32())
+    p.app.chunk(std.bytes.of_str(text))
+    p.app.received()
+    assert list_of(p) == "< mine, a >, One GB, two ZIP, Choose another folder"
+    let numbers = p.app.folder.entries.map { entry => entry.number }
+    assert numbers == [2, 5, 9] && p.app.folder.saves.len() == 1 && p.app.folder.saves[0].number == 6
+}
+
+test "names in other scripts are shown in letters, and long ones in two lines" {
+    let p = phone_beside([("games/ポケット/x.gb", []), ("games/ウサギ 🐇 (Japan).gb", []), ("games/Ёлка.gbc", [])])
+    open_folder(mut p)
+    assert list_of(p) == "< games, poketto >, usagi ? (Japan) GB, Elka GBC, Choose another folder"
+    // A name without a blank has two lines too.
+    let blank = pixels_of(p, p.app.row(2), TEXT)
+    p.app.folder.entries[1].name = "${std.text.repeat("Name_", 9)}(Europe).gb"
+    p.app.mark_all()
+    p.refresh()
+    let row = p.app.row(1)
+    assert blank > 0 && pixels_of(p, Rect { h: 20.0, ..row }, TEXT) > 100 && pixels_of(p, Rect { y: row.y + 24.0, h: 20.0, ..row }, TEXT) > 50
+}
+
+test "going up shows the row one came from" {
+    let files: Vec<(str, Vec<u8>)> = []
+    for i in 0..60u64 { files.push(("games/folder $i/Game $i.gb", counting_rom(1, false))) }
+    let p = phone_beside(files)
+    open_folder(mut p)
+    p.app.scroll_to(900.0)
+    let scroll = p.app.scroll
+    tap_row(mut p, "folder 25")
+    assert p.app.scroll == 0.0 && p.app.folder_title() == "< folder 25"
+    go_back(mut p, 0)
+    assert p.app.scroll == scroll && p.app.selected == 25
+    // Also after a visit to the library.
+    go_back(mut p, 0)
+    open_folder(mut p)
+    assert p.app.scroll == scroll && p.app.folder_title() == "< games"
+    // With keys the outline stands there. The first one only shows it.
+    p.type_key("ArrowDown")
+    assert p.app.outline && p.app.selected == 25
+    p.type_key("ArrowDown")
+    p.type_key("Enter")
+    assert p.app.folder_title() == "< folder 26" && p.app.selected == 0
+    p.type_key("Escape")
+    assert p.app.selected == 26 && p.app.scroll == scroll
+    // Another folder begins at its top.
+    p.disk.insert("other/A.gb", [])
+    p.choice = "other"
+    tap_row(mut p, "Choose another folder")
+    assert list_of(p) == "< other, A GB, Choose another folder" && p.app.scroll == 0.0 && p.app.selected == 0
+    p.drop_folder("games")
+    p.step(1.0)
+    p.app.scroll_to(500.0)
+    p.drop_folder("games")
+    p.step(1.0)
+    assert p.app.folder_title() == "< games" && p.app.scroll == 0.0
+}
+
+test "the library stands where one left it" {
+    let p = phone_beside([("games/A.gb", counting_rom(99, false))])
+    for tag in 1..=20u8 { p.give("G$tag.gb", counting_rom(tag, false)) }
+    p.step(1.0)
+    p.app.scroll_to(700.0)
+    p.step(1.0)
+    let before = p.pixels.clone()
+    let scroll = p.app.scroll
+    open_folder(mut p)
+    assert p.app.view == .Folder && p.app.scroll == 0.0
+    go_back(mut p, 0)
+    assert p.app.view == .Library && scroll == 700.0 && p.app.scroll == scroll && p.pixels == before
+}
+
+test "a game from the folder is stored once and opens" {
+    let p = phone_beside([("games/Alpha (USA).gb", counting_rom(1, false)), ("games/Beta.gbc", counting_rom(2, true))])
+    open_folder(mut p)
+    tap_row(mut p, "Alpha (USA)")
+    let id = id_of(counting_rom(1, false))
+    assert p.app.view == .Game && p.app.id == id && p.stored.get(key("rom", id))? == counting_rom(1, false)
+    assert p.app.index.games.len() == 1 && p.app.index.games[0].title == "Alpha" && p.app.index.games[0].file == "Alpha (USA).gb"
+    p.run(20)
+    assert p.playing && p.app.note == ""
+    leave_game(mut p)
+    // The library, not the list
+    assert p.app.view == .Library && p.app.scroll == 0.0 && p.stored.get("index")? == p.app.index.write()
+    open_folder(mut p)
+    tap_row(mut p, "Beta")
+    p.run(20)
+    leave_game(mut p)
+    assert p.app.index.games[0].title == "Beta" && p.app.card(0).y > 0.0 && roms(p) == 2
+}
+
+test "the picture grows out of the row, and the library is not seen" {
+    let p = phone_beside([("games/Alpha.gb", counting_rom(1, false)), ("games/Beta.gb", counting_rom(2, false))])
+    open_folder(mut p)
+    p.late = true
+    let row = p.app.row_box(row_with(p, "Beta"))
+    tap_row(mut p, "Beta")
+    let .Some(motion) = p.app.motion else { fail std.NotFound {} }
+    assert motion.card == row && motion.from_row
+    for _ in 0..4 {
+        p.step(16.0)
+        // The place of the round button
+        assert pixels_of(p, add_button(p.app.screen), TEXT) == 0 && pixels_of(p, p.app.title_place(), DIM) == 0
+    }
+}
+
+test "a known game opens and nothing is stored" {
+    let p = phone_with(counting_rom(1, false))
+    leave_game(mut p)
+    p.disk.insert("games/Other name.gb", counting_rom(1, false))
+    p.disk.insert("games/zipped.zip", zip_of("Third name.gb", counting_rom(1, false)))
+    p.choice = "games"
+    let id = p.app.index.games[0].id
+    for name in ["Other name", "zipped"] {
+        // Would come back if it was stored.
+        let index = p.stored.get("index")?
+        open_folder(mut p)
+        p.late = true
+        p.stored.insert("index", [])
+        tap_row(mut p, name)
+        assert p.app.view == .Game && p.app.id == id && p.stored.get("index")? == [] && roms(p) == 1
+        p.stored.insert("index", index)
+        p.late = false
+        while p.pending.len() != 0 { p.deliver() }
+        p.run(20)
+        assert p.app.index.games.len() == 1 && p.app.index.games[0].file == "Alpha (USA).gb" && p.app.note == ""
+        leave_game(mut p)
+    }
+}
+
+test "a game whose file was lost is stored again from the folder" {
+    let p = phone_beside([("games/A.gb", counting_rom(1, false)), ("games/B.gb", counting_rom(2, false))])
+    for name in ["A", "B"] {
+        open_folder(mut p)
+        tap_row(mut p, name)
+        p.run(20)
+        leave_game(mut p)
+    }
+    // Not only for games that are new since the start.
+    p.reload()
+    p.stored = without_roms(p)
+    for i in 0..2u64 {
+        p.tap(p.app.card(i))
+        p.step(1.0)
+        assert p.app.view == .Library && p.app.note == GONE && roms(p) == 0
+    }
+    p.way.clear()
+    for name in ["A", "B"] {
+        open_folder(mut p)
+        tap_row(mut p, name)
+        p.run(20)
+        leave_game(mut p)
+    }
+    assert roms(p) == 2 && p.app.index.games.len() == 2
+}
+
+priv fn without_roms(p: FakePage) -> Map<str, Vec<u8>> {
+    let kept: Map<str, Vec<u8>> = Map.new()
+    for name in p.stored.keys_view() { if !name.starts_with("rom/") { kept.insert(name.clone(), p.stored.get(name) ?? []) } }
+    kept
+}
+
+test "a save beside a new game comes with it" {
+    for name in ["ALPHA (usa).sav", "Alpha (USA).srm"] {
+        let p = phone_beside([("games/Alpha (USA).gb", counting_rom(1, false)), ("games/$name", save_of(55)), ("games/Alpha.sav", save_of(1))])
+        open_folder(mut p)
+        tap_row(mut p, "Alpha (USA)")
+        assert p.app.view == .Game && p.app.note == "Save imported"
+        p.run(20)
+        assert p.app.view == .Game && p.app.saved.len() >= 0x2000 && p.app.saved[1] == 55
+        assert p.stored.get(key("sav", p.app.id))?[1] == 55
+    }
+}
+
+test "a save that cannot be used leaves the game to open, with a word about it" {
+    for (save, message) in [(Vec.filled<u8>(3, 1), "This save does not fit the game"), ([], "The save beside this game could not be read")] {
+        let p = phone_beside([("games/Alpha.gb", counting_rom(1, false)), ("games/Alpha.sav", save.clone())])
+        open_folder(mut p)
+        tap_row(mut p, "Alpha")
+        assert p.app.view == .Game && p.app.note == message && !p.stored.contains(key("sav", p.app.id))
+        p.run(20)
+        assert p.playing
+    }
+}
+
+test "a save beside a known game is left alone" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    leave_game(mut p)
+    let before = p.stored.get(key("sav", id)) ?? []
+    p.disk.insert("games/Alpha.gb", counting_rom(1, false))
+    p.disk.insert("games/Alpha.sav", save_of(55))
+    p.choice = "games"
+    open_folder(mut p)
+    tap_row(mut p, "Alpha")
+    p.run(20)
+    assert p.app.view == .Game && p.app.note == "" && p.questions == [0, 3] && (p.stored.get(key("sav", id)) ?? []) == before
+}
+
+test "a save that would replace one asks first" {
+    for key_name in ["Enter", "Escape"] {
+        let id = id_of(counting_rom(1, false))
+        let p = phone_beside([("games/Alpha.gb", counting_rom(1, false)), ("games/Alpha.sav", save_of(55))])
+        // The list of games was lost, its values are there.
+        p.stored.insert(key("sav", id), save_of(9))
+        open_folder(mut p)
+        tap_row(mut p, "Alpha")
+        assert p.app.view == .Sheet && p.app.sheet.replace && p.app.sheet.id == id
+        if key_name == "Enter" { p.type_key("ArrowUp") }
+        p.type_key(key_name)
+        p.run(20)
+        assert p.app.view == .Game && p.app.machine.len() == 1
+        assert p.stored.get(key("sav", id))?[1] == (if key_name == "Enter" { 55 } else { 9 })
+        leave_game(mut p)
+        assert p.app.view == .Library && p.app.folder.game.is_none()
+    }
+}
+
+test "a ZIP finds the save with its own name" {
+    let p = phone_beside([("games/Packed.zip", zip_of("Inside.gb", counting_rom(1, false))), ("games/Inside.sav", save_of(1)), ("games/packed.sav", save_of(55))])
+    open_folder(mut p)
+    tap_row(mut p, "Packed")
+    p.run(20)
+    assert p.app.index.games[0].file == "Inside.gb" && p.stored.get(key("sav", p.app.id))?[1] == 55
+}
+
+test "files that are no games say so over the list" {
+    let broken = zip_of("a.gb", counting_rom(1, false))
+    broken.truncate(100)
+    let p = phone_beside([("games/text.gb", b"hello"), ("games/empty.gba", []), ("games/save.zip", zip_of("a.sav", save_of(1))), ("games/broken.zip", broken), ("games/none.zip", zip_of("a.txt", b"x"))])
+    open_folder(mut p)
+    for (name, message) in [("text", "Not a Game Boy file"), ("empty", "This file is empty"), ("save", "No game in this archive"), ("broken", "This archive is damaged"), ("none", "No game in this archive")] {
+        tap_row(mut p, name)
+        assert p.app.view == .Folder && p.app.note == message && p.stored.len() == 0 && !p.app.folder.waits() && is_fresh(mut p)
+        assert inside(p.app.note_box().box, p.app.screen.safe())
+    }
+    // A size that the page need not even read
+    p.slow = true
+    tap_row(mut p, "text")
+    p.app.receive(5, "text.gb", 0xf000_0000)
+    p.step(1.0)
+    assert p.app.note == "This file is too large" && !p.app.wants_bytes() && !p.app.folder.waits()
+    // Without room for it, it does not stay, and nothing opens: first while an earlier game is still in the way.
+    p.slow = false
+    p.full = true
+    p.disk.insert("games/text.gb", counting_rom(1, false))
+    p.app.waiting = .Left(1)
+    tap_row(mut p, "text")
+    p.run(3)
+    assert p.app.view == .Folder && p.app.note == "No room for this game" && p.app.index.games.len() == 0 && !p.app.folder.waits()
+    p.app.waiting = .Nothing
+    tap_row(mut p, "text")
+    p.run(3)
+    assert p.app.view == .Library && p.app.note == "No room for this game" && p.app.index.games.len() == 0
+}
+
+/// Gives the answer to a question that was asked before, as a page with a mistake would.
+priv fn answer_late(mut p: FakePage, number: u32) {
+    p.question = .Some(number)
+    p.look()
+    p.step(1.0)
+}
+
+test "nothing that comes late opens anything" {
+    let p = phone_with(counting_rom(1, false))
+    leave_game(mut p)
+    p.disk.insert("games/deep/Beta.gb", counting_rom(2, false))
+    p.disk.insert("games/Beta.gb", counting_rom(2, false))
+    p.disk.insert("games/Beta.sav", save_of(5))
+    p.choice = "games"
+    p.slow = true
+    // A list after a card was opened, and after the game was left again
+    open_folder(mut p)
+    p.tap(p.app.card(0))
+    answer_late(mut p, 0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.machine.len() == 1
+    leave_game(mut p)
+    answer_late(mut p, 0)
+    assert p.app.view == .Library
+    // After Escape in the library, and after `+`
+    for way in 0..2u64 {
+        open_folder(mut p)
+        if way == 0 { p.type_key("Escape") } else { p.tap(p.app.add_place()) }
+        answer_late(mut p, 0)
+        assert p.app.view == .Library && p.way.len() == 0
+    }
+    // After the question about a card
+    open_folder(mut p)
+    p.finger(1, 4, p.app.card(0).x + 9.0, p.app.card(0).y + 9.0)
+    answer_late(mut p, 0)
+    assert p.app.view == .Sheet
+    p.type_key("Escape")
+    // In the list: a level, a file and one that is on its way, each after Back
+    p.slow = false
+    open_folder(mut p)
+    p.slow = true
+    let list = list_of(p)
+    for name in ["deep", "Beta"] {
+        tap_row(mut p, name)
+        go_back(mut p, 1)
+        answer_late(mut p, if name == "deep" { 3 } else { 4 })
+        assert list_of(p) == list && p.app.index.games.len() == 1 && p.way == ["games"]
+    }
+    tap_row(mut p, "Beta")
+    let rom = counting_rom(2, false)
+    p.app.receive(5, "Beta.gb", rom.len().to_u32())
+    p.app.chunk(rom[..0x4000])
+    assert p.app.wants_bytes()
+    go_back(mut p, 1)
+    assert !p.app.wants_bytes()
+    p.app.chunk(rom[0x4000..])
+    p.app.received()
+    p.step(1.0)
+    assert list_of(p) == list && p.app.index.games.len() == 1
+    // A file where a level is waited for, and a level where a file is
+    tap_row(mut p, "deep")
+    answer_late(mut p, 4)
+    assert p.app.index.games.len() == 1
+    go_back(mut p, 1)
+    tap_row(mut p, "Beta")
+    answer_late(mut p, 0)
+    assert list_of(p) == "< games, deep >, Beta ..., Choose another folder"
+    // A file of `+` comes first.
+    p.give("notes.txt", b"hello")
+    p.step(1.0)
+    assert p.app.view == .Library && p.app.note == "Not a Game Boy file"
+    p.look()
+    p.step(1.0)
+    assert p.app.view == .Library && p.app.index.games.len() == 1
+}
+
+test "a tap while something is read does nothing" {
+    let p = phone_beside([("games/a/A.gb", counting_rom(1, false)), ("games/B.gb", counting_rom(2, false)), ("games/C.gb", counting_rom(3, false))])
+    open_folder(mut p)
+    p.slow = true
+    tap_row(mut p, "B")
+    assert list_of(p) == "< games, a >, B ..., C GB, Choose another folder" && is_fresh(mut p)
+    for name in ["a", "C", "B", "Choose another folder"] { tap_row(mut p, name) }
+    p.type_key("Delete")
+    assert p.questions == [0, 4] && list_of(p) == "< games, a >, B ..., C GB, Choose another folder"
+    p.look()
+    p.step(1.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.index.games.len() == 1 && p.app.index.games[0].title == "B"
+}
+
+test "Back ends the waiting" {
+    let p = phone_beside([("games/a/b/A.gb", counting_rom(1, false))])
+    p.slow = true
+    open_folder(mut p)
+    assert p.app.folder.wish == .Open && is_fresh(mut p) && p.wait == 0
+    // Another tap asks again.
+    open_folder(mut p)
+    assert p.questions == [0, 0]
+    p.look()
+    p.step(1.0)
+    tap_row(mut p, "a")
+    assert list_of(p) == "< games, a ..., Choose another folder" && is_fresh(mut p)
+    for way in 0..4u64 {
+        go_back(mut p, way)
+        assert list_of(p) == "< games, a >, Choose another folder" && is_fresh(mut p)
+        tap_row(mut p, "a")
+    }
+    p.look()
+    p.step(1.0)
+    go_back(mut p, 0)
+    assert list_of(p) == "< ..., b >, Choose another folder" && is_fresh(mut p)
+    go_back(mut p, 0)
+    assert list_of(p) == "< a, b >, Choose another folder" && is_fresh(mut p)
+    tap_row(mut p, "Choose another folder")
+    assert list_of(p) == "< a, b >, Choose another folder ..." && p.questions[p.questions.len() - 1] == 2
+    // Closed without a choice
+    p.choice = ""
+    p.look()
+    p.step(1.0)
+    assert list_of(p) == "< a, b >, Choose another folder" && p.app.note == ""
+}
+
+test "a game opens also when values of an earlier one are still on their way" {
+    let p = phone_with(counting_rom(1, false))
+    leave_game(mut p)
+    p.disk.insert("games/B.gb", counting_rom(2, false))
+    p.disk.insert("games/B.sav", save_of(55))
+    p.choice = "games"
+    p.late = true
+    p.tap(p.app.card(0))
+    p.type_key("Escape")
+    assert p.app.waiting is .Left(_)
+    open_folder(mut p)
+    tap_row(mut p, "B")
+    assert list_of(p) == "< games, B ..., Choose another folder"
+    // Back does not open it. The save that was read goes to it all the same.
+    go_back(mut p, 0)
+    assert list_of(p) == "< games, B GB, Choose another folder"
+    for _ in 0..12 {
+        p.deliver()
+        p.step(1.0)
+    }
+    let id = id_of(counting_rom(2, false))
+    assert p.app.view == .Folder && p.stored.get(key("sav", id))?[1] == 55
+    tap_row(mut p, "B")
+    p.late = false
+    while p.pending.len() != 0 { p.deliver() }
+    p.run(20)
+    assert p.app.view == .Game && p.app.id == id && p.app.saved[1] == 55
+}
+
+test "an empty, a lost and a refused folder say so" {
+    let p = phone_beside([("games/empty/", []), ("games/other/notes.txt", b"x"), ("games/A.gb", [])])
+    p.choice = ""
+    open_folder(mut p)
+    assert p.app.view == .Library && p.app.note == "" && !p.app.folder.waits()
+    p.forbidden = true
+    open_folder(mut p)
+    assert p.app.view == .Library && p.app.note == "Not allowed by the browser. Try with a tap"
+    p.forbidden = false
+    p.choice = "games"
+    open_folder(mut p)
+    assert p.app.note == ""
+    for name in ["empty", "other"] {
+        tap_row(mut p, name)
+        assert list_of(p) == "< $name, Choose another folder" && p.app.folder_hint() == "No games in this folder"
+        assert pixels_of(p, p.app.hint_place(), DIM) > 100 && (p.app.hint_place().y - p.app.title_place().y - ROW) == 88.0
+        go_back(mut p, 0)
+        assert p.app.folder_hint() == ""
+    }
+    // One level is gone, before it is opened and while it is open: the uppermost one stands there.
+    p.disk.remove("games/other/notes.txt")
+    tap_row(mut p, "other")
+    assert list_of(p) == "< games, empty >, A GB, Choose another folder"
+    p.disk.insert("games/empty/deep/x", [])
+    tap_row(mut p, "empty")
+    tap_row(mut p, "deep")
+    p.disk.remove("games/empty/deep/x")
+    p.disk.remove("games/empty/")
+    go_back(mut p, 0)
+    assert p.app.folder.places.len() == 1
+    assert list_of(p) == "< games, A GB, Choose another folder"
+    // All of it
+    p.disk.clear()
+    tap_row(mut p, "A")
+    assert p.app.note == "This file is empty"
+    go_back(mut p, 0)
+    open_folder(mut p)
+    assert list_of(p) == "< Folder, Choose another folder" && p.app.folder_hint() == "This folder is gone"
+    p.disk.insert("new/B.gb", [])
+    p.choice = "new"
+    tap_row(mut p, "Choose another folder")
+    assert list_of(p) == "< new, B GB, Choose another folder"
+}
+
+test "a dropped folder leaves the game and shows its list, and the game is stored" {
+    let p = phone_with(counting_rom(1, false))
+    let id = p.app.id
+    p.disk.insert("games/B.gb", counting_rom(2, false))
+    hold_a(mut p, 5)
+    assert !p.stored.contains(key("now", id))
+    p.drop_folder("games")
+    p.step(1.0)
+    assert list_of(p) == "< games, B GB, Choose another folder" && p.stored.contains(key("now", id)) && p.app.machine.len() == 0 && !p.playing
+    go_back(mut p, 0)
+    assert p.app.view == .Library
+    // Over a question, and while another folder is waited for
+    p.type_key("ArrowUp")
+    p.type_key("ArrowUp")
+    p.type_key("Delete")
+    assert p.app.view == .Sheet
+    p.drop_folder("games")
+    p.step(1.0)
+    assert p.app.view == .Folder
+    // One that is gone in the same moment
+    p.drop_folder("nothing")
+    p.step(1.0)
+    assert p.app.folder_hint() == "This folder is gone"
+}
+
+test "a list with broken text or absurd numbers never traps" {
+    let r = std.rand.seeded(18)
+    let signs = b"/////0123456789df.gbazip\xff\xe3\x82 "
+    let p = phone_beside([])
+    let texts: Vec<Vec<u8>> = [std.bytes.of_str("99999999999999999999999999/x/dy/"), std.bytes.of_str("-1/x/dy/"), std.bytes.of_str("4294967296/x/"), std.bytes.of_str("0/x/dy"), []]
+    for _ in 0..400u64 { texts.push(Vec.from_fn(r.below(60)) { _ => signs[r.below(signs.len())] }) }
+    for text in texts {
+        p.slow = true
+        match r.below(3) {
+            0 => if p.app.view == .Folder { p.app.press_entry(r.below(p.app.row_count())) }
+            1 => if p.app.view == .Folder { p.app.go_up_folder() }
+            _ => {}
+        }
+        let kind: u32 = if p.app.folder.wish == .Nothing { 0 } else { 5 }
+        p.app.receive(kind, "/", text.len().to_u32())
+        p.app.chunk(text)
+        p.app.received()
+        p.step(1.0)
+        assert p.app.folder.places.len() >= 1 || p.app.view == .Library
+        if p.app.view == .Folder {
+            assert p.app.folder.places.len() >= 1 && p.app.selected < p.app.row_count() && !(p.app.folder.wish is .Open)
+            p.type_key("ArrowDown")
+            p.app.wheel(100.0)
+            assert is_fresh(mut p)
+        }
+    }
+}
+
+test "keys reach both round buttons" {
+    for count in 0..3u8 {
+        let p = phone_beside([("games/A.gb", [])])
+        for tag in 1..=count { p.give("G$tag.gb", counting_rom(tag, false)) }
+        if count == 1 { p.give("no.txt", []) }
+        p.app.added = 0
+        p.step(1.0)
+        let add = count.to_u64()
+        for _ in 0..4 { p.type_key("ArrowDown") }
+        p.type_key("ArrowRight")
+        assert p.app.selected == add && p.app.outline && is_fresh(mut p)
+        p.type_key("Enter")
+        assert p.picks == 1
+        p.type_key("ArrowLeft")
+        assert p.app.selected == add + 1 && is_fresh(mut p)
+        p.type_key("ArrowRight")
+        assert p.app.selected == add
+        p.type_key("ArrowUp")
+        assert p.app.selected == (if add == 0 { 0 } else { add - 1 })
+        p.type_key("ArrowDown")
+        if p.app.selected == add { p.type_key("ArrowLeft") }
+        p.type_key("ArrowUp")
+        assert p.app.selected == (if add == 0 { 1 } else { add - 1 })
+        while p.app.selected != add + 1 { p.type_key("ArrowDown") }
+        p.type_key("Enter")
+        assert p.app.view == .Folder && p.app.outline && p.picks == 1
+        // Back on the button that one came from
+        p.type_key("Escape")
+        assert p.app.view == .Library && p.app.selected == add + 1
+    }
+}
+
+test "without a game a tap beside the buttons adds files, and the folder has 12 around it" {
+    let p = phone_beside([("games/A.gb", [])])
+    let folder = p.app.folder_place()
+    let add = p.app.add_place()
+    assert folder.w == 88.0 && add.x - folder.x - folder.w == 24.0 && folder.x + folder.w + 12.0 == p.app.screen.width / 2.0
+    assert p.app.target(folder.x - 11.0, folder.y - 11.0) == .Folder && p.app.target(folder.x - 13.0, folder.y) == .Add
+    assert p.app.target(add.x - 11.0, add.y) == .Add && p.app.target(5.0, 800.0) == .Add
+    p.give("A.gb", counting_rom(1, false))
+    p.give("B.gb", counting_rom(2, false))
+    p.step(1.0)
+    let small = p.app.folder_place()
+    let plus = p.app.add_place()
+    assert small.w == 56.0 && plus.x - small.x - small.w == 12.0 && small.y == plus.y
+    assert p.app.target(plus.x - 7.0, plus.y) == .Folder && p.app.target(plus.x - 5.0, plus.y) == .Add
+}
+
+test "the line with the name never lies under a button" {
+    let app = App.new(0.0, 0)
+    app.ready = true
+    app.index.games.push(Game { id: 1, title: "Alpha", file: "Alpha.gb", system: .Color, size: 0, played: 0 })
+    for scale in [1.0f32, 1.5, 2.0] {
+        for width in 300..=2000u32 {
+            app.resize((width.to_f32() * scale).to_u32(), (800.0 * scale).to_u32(), scale, scale, [0.0, 0.0, 0.0, 0.0], 0)
+            let line = app.name_place()
+            assert line.x >= 0.0 && line.x + line.w <= app.folder_place().x - 7.99
+            // Whole wherever a phone is that narrow
+            let whole = (text_width("$NAME $VERSION") * dot(1.6, scale)).to_f32() / scale
+            assert "$width $scale ${width < 330 || (line.w - whole).abs() < 0.01}" == "$width $scale true"
+            if width > 700 { assert (line.x + line.w / 2.0 - app.screen.width / 2.0).abs() < 0.01 }
+        }
+    }
+}
+
+test "a list of 2000 files moves, and only the rows in sight are drawn" {
+    let files: Vec<(str, Vec<u8>)> = []
+    for i in 0..2000u64 { files.push(("games/Game number $i (Europe).gbc", [])) }
+    let p = phone_beside(files)
+    open_folder(mut p)
+    assert p.app.row_count() == 2001 && p.app.scroll_bar().is_some()
+    p.type_key("ArrowUp")
+    p.type_key("ArrowUp")
+    assert p.app.selected == 2000 && p.app.scroll == p.app.list_end()
+    p.type_key("ArrowLeft")
+    let page = (p.app.room().h / ROW).to_u64()
+    assert p.app.selected == 2000 - page && is_fresh(mut p) && p.wait == 0
+}
+
+test "the list fills the safe area, and its title begins 16 below the edge at least" {
+    let p = phone_beside([("games/A.gb", [])])
+    open_folder(mut p)
+    for (width, height, insets) in [(502u32, 1026u32, [0.0f32, 0.0, 0.0, 0.0]), (320, 568, [0.0, 0.0, 0.0, 0.0]), (844, 390, [0.0, 59.0, 21.0, 59.0]), (390, 844, [59.0, 0.0, 34.0, 0.0]), (1280, 720, [0.0, 0.0, 0.0, 0.0])] {
+        p.resize(width, height, 1, 1.0, insets, 0)
+        let title = p.app.title_place()
+        let room = p.app.room()
+        let safe = p.app.screen.safe()
+        assert title.y == std.f32.max(insets[0], 16.0) && room.y == title.y + ROW && room.y + room.h == safe.y + safe.h && inside(title, safe)
+        assert is_fresh(mut p)
+    }
+    // Less than anybody has
+    p.app.resize(1, 1, 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    while p.app.draw(mut p.strip) != 0 {}
+}

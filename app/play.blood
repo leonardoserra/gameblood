@@ -36,7 +36,10 @@ fn App.layout(app: App) -> Layout { layout(app.screen, lcd_size(app.system), app
 fn App.open(mut app: App, i: u64) {
     // The files of a pick go to their games first. A list of cheats would go to this one.
     if i >= app.index.games.len() || app.waiting != .Nothing || app.saves.len() != 0 { return }
-    app.motion = .Some(Motion { opening: true, since: NEXT_TICK, card: app.card(i), at: 0.0 })
+    let from_row = app.view == .Folder
+    let card = if from_row { app.row_box(app.folder.row) } else { app.card(i) }
+    if from_row { app.leave_folder() } else { app.end_wish() }
+    app.motion = .Some(Motion { opening: true, from_row, since: NEXT_TICK, card, at: 0.0 })
     app.id = app.index.games[i].id
     app.system = app.index.games[i].system
     app.picture = app.cover_of(app.id)
@@ -158,7 +161,7 @@ fn App.leave(mut app: App, animated: bool) {
         app.keep_cover()
         app.scroll = 0.0
         app.selected = 0
-        if animated { app.motion = .Some(Motion { opening: false, since: NEXT_TICK, card: app.card(0), at: 1.0 }) }
+        if animated { app.motion = .Some(Motion { opening: false, from_row: false, since: NEXT_TICK, card: app.card(0), at: 1.0 }) }
     }
     app.machine.clear()
     app.arrived = Arrived { rom: [], state: [], missing: app.arrived.missing }

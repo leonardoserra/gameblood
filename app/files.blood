@@ -60,7 +60,7 @@ priv fn is_game(kind: str) -> bool { kind == "gb" || kind == "gbc" || kind == "g
 fn is_cheat_list(name: str) -> bool { extension(name) == "cht" }
 
 /// RetroArch calls the same file `.srm`.
-priv fn is_save(kind: str) -> bool { kind == "sav" || kind == "srm" }
+fn is_save(kind: str) -> bool { kind == "sav" || kind == "srm" }
 
 /// Takes the first game out of a ZIP archive, or the first save if it holds no game. The archive and the game are
 /// in memory together, nothing else.
@@ -142,7 +142,7 @@ priv fn extension_at(name: str) -> u64 {
 }
 
 /// In small letters, without the dot.
-priv fn extension(name: str) -> str {
+fn extension(name: str) -> str {
     let at = extension_at(name)
     if at == name.len() { return "" }
     let letters = name[at + 1..].clone()
@@ -154,6 +154,8 @@ pub fn stem_of(name: str) -> str {
     let base = base_of(name)
     base[..extension_at(base)].clone()
 }
+
+fn small_stem(name: str) -> str { std.text.ascii_lower_str(stem_of(name)) }
 
 /// `Kirby_-_Demo (USA) [!].gb` becomes `Kirby - Demo`.
 pub fn title_of(name: str) -> str {

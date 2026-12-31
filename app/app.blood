@@ -3,6 +3,8 @@ namespace app
 /// Also in the title of the page and in the manifest, see `tool/pack.blood`.
 pub const NAME: str = "gameblood"
 pub const VERSION: str = "1.0.0"
+/// The last line of the library
+const NAMED: str = "$NAME $VERSION"
 
 @derive(Copy, Eq)
 enum View {
@@ -14,10 +16,12 @@ enum View {
     Menu
     /// The cheats of the game, in the place of the menu.
     Cheats
+    /// A folder of the device, in the place of the library.
+    Folder
 }
 
 /// Its rows have their full height, scroll in the room and stand under a title.
-fn View.long(view: View) -> bool { view == .Cheats }
+fn View.long(view: View) -> bool { view == .Cheats || view == .Folder }
 
 /// For which game stored values are on their way.
 @derive(Copy, Eq)
@@ -36,6 +40,8 @@ enum Waiting {
 @derive(Copy)
 struct Motion {
     opening: bool
+    /// Out of a row of the folder, which is gone at once.
+    from_row: bool
     since: f64
     /// The cover on the screen.
     card: Rect
@@ -86,8 +92,9 @@ pub struct App {
     /// The next save goes to this game, whatever its name is.
     import_to: Option<u64>
     added: u64
+    folder: Folder
 
-    /// Of the library, or of the cheats while a game is open.
+    /// Of the library, of the folder, or of the cheats while a game is open.
     scroll: f32
     /// Css px per ms.
     fling: f32
@@ -132,8 +139,8 @@ pub struct App {
     all_stored: bool
     /// Games that are new since the start.
     fresh: Vec<u64>
-    /// One of them whose file was asked for and is not there, or not yet.
-    gone: Option<u64>
+    /// Games whose file was asked for and is not there, or not yet.
+    gone: Vec<u64>
     /// First and last write to the battery memory that is not stored yet. 0 = none.
     written_first: f64
     written_last: f64
@@ -168,6 +175,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         save: []
         import_to: .None
         added: 0
+        folder: Folder.none()
         scroll: 0.0
         fling: 0.0
         selected: 0
@@ -197,7 +205,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         same_memory: false
         all_stored: false
         fresh: []
-        gone: .None
+        gone: []
         written_first: 0.0
         written_last: 0.0
         keys: Keys.none()

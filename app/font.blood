@@ -134,16 +134,19 @@ fn text_width(text: str) -> i32 {
 /// The text, or its beginning and `..` where it is wider than `width` dots.
 fn fit(text: str, width: i32) -> str {
     if text_width(text) <= width { return text.clone() }
-    let end: u64 = 0
     // With the 6 dots of `..`
-    let used: i32 = 5
-    while end < text.len() {
-        used += glyph(text.byte(end)).width + 1
-        if used > width { break }
-        end += 1
-    }
-    let start = text[..text.floor_char_boundary(end)].trim()
+    let start = text[..letters_in(text, width - 6)].trim()
     "$start.."
+}
+
+/// How many letters are not wider than `width` dots.
+fn letters_in(text: str, width: i32) -> u64 {
+    let used = -1
+    for i in 0..text.len() {
+        used += glyph(text.byte(i)).width + 1
+        if used > width { return text.floor_char_boundary(i) }
+    }
+    text.len()
 }
 
 /// Breaks at blanks into lines of at most `width` dots.

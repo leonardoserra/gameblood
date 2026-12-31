@@ -38,6 +38,20 @@ pub struct FakePage {
     pub pending: Vec<str>
     /// Frames of the LCD so far.
     pub frames: u32
+    /// Files outside of the browser: paths with their bytes. A path that ends with a slash is a folder without files.
+    pub disk: Map<str, Vec<u8>>
+    /// The folder that the person chooses when they are asked. Empty: they close the question.
+    pub choice: str
+    /// The browser does not let the page into any folder.
+    pub forbidden: bool
+    /// Answers about the folder wait for `look`.
+    pub slow: bool
+    /// The last question about the folder, until it is answered, and all of them.
+    pub question: Option<u32>
+    pub questions: Vec<u32>
+    /// The way to the open level, each part a path, and what the app was told about it.
+    pub way: Vec<str>
+    pub listed: Vec<str>
 }
 
 pub const START_MS: f64 = 1_800_000_000_000.0
@@ -54,6 +68,7 @@ pub fn FakePage.opened() -> FakePage {
     FakePage {
         app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, strip: [], lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
         now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, below: false, turns: [], parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, broken: [], pending: [], frames: 0
+        disk: Map.new(), choice: "", forbidden: false, slow: false, question: .None, questions: [], way: [], listed: []
     }
 }
 
@@ -76,6 +91,9 @@ pub fn FakePage.reload(mut p: FakePage) {
     p.turns.clear()
     p.typing = false
     p.pending.clear()
+    p.question = .None
+    p.way.truncate(1)
+    p.listed.clear()
     let screen = [p.width.to_u32(), p.height.to_u32()]
     p.app.resize(screen[0], screen[1], 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
     p.step(0.0)
@@ -119,6 +137,14 @@ pub fn FakePage.refresh(mut p: FakePage) {
     }
     p.heard += p.app.audio(mut p.sound)
     let answers = p.obey()
+    if !p.slow && p.question.is_some() {
+        p.look()
+        p.wait = p.app.tick(p.now, 2400, 48000)
+        for name in answers { p.pending.push(name.clone()) }
+        if !p.late { while p.pending.len() != 0 { p.deliver() } }
+        p.refresh()
+        return
+    }
     if answers.len() == 0 { return }
     if p.late {
         for name in answers { p.pending.push(name.clone()) }
@@ -160,6 +186,10 @@ pub fn FakePage.obey(mut p: FakePage) -> Vec<str> {
             8 => p.typing = true
             9 => p.below = total != 0
             10 => p.turns.push(total)
+            11 => {
+                p.question = .Some(total)
+                p.questions.push(total)
+            }
             _ => assert "command ${line[0]}" == "one that the page knows"
         }
     }
@@ -194,6 +224,87 @@ pub fn FakePage.answer(mut p: FakePage, name: str) {
         }
         .None => p.app.receive(2, name, 0)
     }
+}
+
+/// Answers the last question about the folder.
+pub fn FakePage.look(mut p: FakePage) {
+    let .Some(number) = p.question else { return }
+    p.question = .None
+    if p.forbidden {
+        p.app.receive(4, "/", 0)
+        return
+    }
+    let way = p.way.clone()
+    if number >= 3 {
+        let entry = p.listed[(number - 3).to_u64()].clone()
+        let path = "${way[way.len() - 1]}/${entry[1..]}"
+        if entry.starts_with("f") {
+            // One that cannot be read counts as empty.
+            let data = p.disk.get(path) ?? []
+            p.app.receive(5, entry[1..].clone(), data.len().to_u32())
+            p.app.chunk(data)
+            p.app.received()
+            return
+        }
+        way.push(move path)
+    }
+    if number == 1 { way.truncate(std.num.max(way.len(), 2) - 1) }
+    if number == 2 { way.clear() }
+    if way.len() == 0 {
+        if p.choice == "" {
+            p.app.receive(2, "/", 0)
+            return
+        }
+        way.push(p.choice.clone())
+    }
+    p.tell_level(5, move way)
+}
+
+/// A folder is dropped on the page.
+pub fn FakePage.drop_folder(mut p: FakePage, path: str) {
+    p.question = .None
+    p.tell_level(0, [path.clone()])
+}
+
+priv fn FakePage.tell_level(mut p: FakePage, kind: u32, move way: Vec<str>) {
+    if !p.is_there(way[way.len() - 1]) { way.truncate(1) }
+    let entries: Vec<str> = []
+    let text = "/"
+    if p.is_there(way[0]) {
+        entries = p.inside(way[way.len() - 1])
+        let last = way[way.len() - 1].split("/")
+        text = "${way.len() - 1}/${last[last.len() - 1]}/"
+        for entry in entries { text = "$text$entry/" }
+    }
+    p.app.receive(kind, "/", text.len().to_u32())
+    if !p.app.wants_bytes() { return }
+    p.app.chunk(std.bytes.of_str(text))
+    p.app.received()
+    p.way = move way
+    p.listed = move entries
+}
+
+priv fn FakePage.is_there(p: FakePage, folder: str) -> bool {
+    for path in p.disk.keys_view() { if path.starts_with("$folder/") { return true } }
+    false
+}
+
+/// Folders first, each with the letter of its kind.
+priv fn FakePage.inside(p: FakePage, folder: str) -> Vec<str> {
+    let folders: Vec<str> = []
+    let files: Vec<str> = []
+    for path in p.disk.keys_view() {
+        if !path.starts_with("$folder/") || path.len() == folder.len() + 1 { continue }
+        let rest = path[folder.len() + 1..].clone()
+        let parts = rest.split("/")
+        if parts.len() == 1 {
+            files.push("f${parts[0]}")
+        } else if !folders.contains("d${parts[0]}") {
+            folders.push("d${parts[0]}")
+        }
+    }
+    folders.append_move(move files)
+    folders
 }
 
 /// One file of a pick.

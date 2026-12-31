@@ -274,7 +274,7 @@ priv fn App.go_up(mut app: App) -> bool {
             app.sheet.sure = false
             app.mark_all()
         }
-        .Sheet | .Cheats => app.go(.Back)
+        .Sheet | .Cheats | .Folder => app.go(.Back)
     }
     app.settle()
     true
