@@ -133,7 +133,6 @@ priv fn Machine.tint(mut m: Machine) {
 /// 15-bit colours, red in the low bits, in the order of the screen.
 pub fn Machine.frame(m: Machine) -> [u16] { if m.boy.len() != 0 { m.boy[0].frame[..] } else { m.advance[0].frame[..] } }
 
-
 /// A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512. Opposite directions cancel out:
 /// a real D-pad cannot press both, and some games break.
 pub fn Machine.set_keys(mut m: Machine, keys: u32) {
@@ -212,7 +211,7 @@ priv const MAGIC: u32 = 0x5453_4247
 
 /// By system: the CRC-32 of what a fresh machine writes. A test compares, so a change of the fields cannot be
 /// forgotten here. A state of another format is not used.
-priv const FORMATS: [u32; 3] = [0x2612_2add, 0xa486_193c, 0xdb42_93b4]
+priv const FORMATS: [u32; 3] = [0x2612_2add, 0xa486_193c, 0x75dd_f77e]
 
 fn Machine.sync(mut m: Machine, mut s: chip.Sync) {
     if m.boy.len() != 0 { m.boy[0].sync(mut s) } else { m.advance[0].sync(mut s) }

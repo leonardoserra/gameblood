@@ -42,8 +42,8 @@ priv fn Key.encrypt(key: Key, line: Line) -> Line {
 
 test "a GameShark code of the Game Boy is taken for memory and high registers and for the banks that exist" {
     for code in ["010938C1", "00FF00A0", "01FFFFDF", "010080FF", "010000FE", "01FFFEFF", "800100A0", "8F0100BF", "900100D0", "970100D0"] {
-        assert read(code, .Color) == "Cheat 1: $code; "
-        assert read(code, .Pocket) == "Cheat 1: $code; "
+        assert read(code, .Color) == ": $code; "
+        assert read(code, .Pocket) == ": $code; "
     }
     // The program, video memory, a repeat of the work RAM, IE, and banks that no console has
     for code in ["0109FF7F", "01090000", "01090080", "0109FF9F", "010900E0", "0109FFFD", "0109FFFF", "020900C0", "7F0900C0", "980900D0", "A00900C0"] {
@@ -66,21 +66,21 @@ test "a Game Genie code holds the new byte, the address and the old byte" {
 
 test "a Game Genie code outside of the program is refused" {
     assert read("001-237", .Pocket) == "Line 1 is not a code for this console"
-    assert read("001-238", .Pocket) == "Cheat 1: 001-238; "
+    assert read("001-238", .Pocket) == ": 001-238; "
 }
 
 test "the parts of a Game Genie code may be separated like codes" {
     assert read("Lives\n003+7E8+B3A", .Pocket) == "Lives: 003-7E8-B3A; "
-    assert read("003 7E8", .Pocket) == "Cheat 1: 003-7E8; "
-    assert read("003 7E8 B3A 004 7E8 B3A", .Pocket) == "Cheat 1: 003-7E8-B3A/004-7E8-B3A; "
+    assert read("003 7E8", .Pocket) == ": 003-7E8; "
+    assert read("003 7E8 B3A 004 7E8 B3A", .Pocket) == ": 003-7E8-B3A/004-7E8-B3A; "
     assert read("Level 100\n01FF00C0", .Pocket) == "Level 100: 01FF00C0; "
 }
 
 test "known codes of each cipher of the Advance are read" {
     // Two pairs whose plain form is known, and a line in the same version: 8 bits at 02000608
-    assert read("8212A4CD CA2569BD", .Advance) == "Cheat 1: 1 2202DE90 09010902; "
-    assert read("4DB57560 4994570B", .Advance) == "Cheat 1: 3 00200608 0000007F; "
-    assert read("90173540 1263\nC8AD366D 81F1", .Advance) == "Cheat 1: 3202566A 0001; "
+    assert read("8212A4CD CA2569BD", .Advance) == ": 1 2202DE90 09010902; "
+    assert read("4DB57560 4994570B", .Advance) == ": 3 00200608 0000007F; "
+    assert read("90173540 1263\nC8AD366D 81F1", .Advance) == ": 3202566A 0001; "
 }
 
 test "codes come out as they went into each cipher" {
@@ -123,7 +123,7 @@ test "encrypted and plain codes of both versions with 8 and 8 digits are told ap
 
 test "addresses in the mirrors of a memory are taken, but only if nothing else fits" {
     let mirror = encrypt(Line { a: 0x022b_1234, b: 9 }, SEEDS_3)
-    assert read(code_line(mirror.a, mirror.b, 8), .Advance) == "Cheat 1: 3 022B1234 00000009; "
+    assert read(code_line(mirror.a, mirror.b, 8), .Advance) == ": 3 022B1234 00000009; "
     let r = std.rand.seeded(10)
     let mirrored: u64 = 0
     let idle: u64 = 0
@@ -137,7 +137,7 @@ test "addresses in the mirrors of a memory are taken, but only if nothing else f
             if !program.idle() { continue }
             idle += 1
         }
-        assert read(code_line(e.a, e.b, 8), .Advance) == "Cheat 1: 1 ${code_line(line.a, line.b, 8)}; "
+        assert read(code_line(e.a, e.b, 8), .Advance) == ": 1 ${code_line(line.a, line.b, 8)}; "
     }
     assert mirrored > 10 && idle != 0
 }
@@ -152,11 +152,11 @@ test "a line with a key serves the cheats after it, plain ones included" {
 }
 
 test "separators, line breaks, case and a dollar sign in codes mean nothing" {
-    let code = "Cheat 1: 010938C1/01FF00D0; "
+    let code = ": 010938C1/01FF00D0; "
     for text in ["010938C1+01FF00D0", "010938c1\n01ff00d0", "$010938C1; $01FF00D0", "  010938C1:01FF00D0\r\n\r\n", "010938C1,\t01FF00D0\n\n"] { assert read(text, .Color) == code }
-    let advance = "Cheat 1: 32001234 0009/82005678 03E7; "
+    let advance = ": 32001234 0009/82005678 03E7; "
     for text in ["32001234 0009 82005678 03E7", "320012340009\n8200567803E7", "32001234\n0009\n82005678:03e7", "32001234+0009+82005678+03E7"] { assert read(text, .Advance) == advance }
-    assert read("8212A4CDCA2569BD", .Advance) == "Cheat 1: 1 2202DE90 09010902; "
+    assert read("8212A4CDCA2569BD", .Advance) == ": 1 2202DE90 09010902; "
 }
 
 test "a name stands before its codes, on their line or on its own, or behind them" {
@@ -177,16 +177,16 @@ test "numbers in a name are no codes" {
 test "whatever stands around it, a code is read" {
     for (text, found) in [
         ("1. 01FF16D0 Infinite lives", "Infinite lives: 01FF16D0; "), ("- 01FF16D0 Infinite lives", "Infinite lives: 01FF16D0; ")
-        ("• 01FF16D0: Infinite lives", "Infinite lives: 01FF16D0; "), ("* 01FF16D0", "Cheat 1: 01FF16D0; ")
+        ("• 01FF16D0: Infinite lives", "Infinite lives: 01FF16D0; "), ("* 01FF16D0", ": 01FF16D0; ")
         ("Lives 01FF16D0 (player 1)", "Lives: 01FF16D0; "), ("Lives: 01FF16D0 # note", "Lives: 01FF16D0; ")
         ("Lives=01FF16D0", "Lives: 01FF16D0; "), ("Lives-01FF16D0", "Lives: 01FF16D0; "), ("Lives (01FF16D0)", "Lives: 01FF16D0; ")
-        ("[01FF16D0]", "Cheat 1: 01FF16D0; "), ("{01FF16D0}.", "Cheat 1: 01FF16D0; "), ("\"01FF16D0\"", "Cheat 1: 01FF16D0; ")
-        ("01FF16D0/01FF17D0", "Cheat 1: 01FF16D0/01FF17D0; "), ("01FF16D0 or 01FF17D0", "Cheat 1: 01FF16D0/01FF17D0; ")
-        ("01FF16D0 and 01FF17D0 - Lives", "Lives: 01FF16D0/01FF17D0; "), ("01FF16D0-01FF17D0", "Cheat 1: 01FF16D0/01FF17D0; ")
+        ("[01FF16D0]", ": 01FF16D0; "), ("{01FF16D0}.", ": 01FF16D0; "), ("\"01FF16D0\"", ": 01FF16D0; ")
+        ("01FF16D0/01FF17D0", ": 01FF16D0/01FF17D0; "), ("01FF16D0 or 01FF17D0", ": 01FF16D0/01FF17D0; ")
+        ("01FF16D0 and 01FF17D0 - Lives", "Lives: 01FF16D0/01FF17D0; "), ("01FF16D0-01FF17D0", ": 01FF16D0/01FF17D0; ")
         ("| Lives | 01FF16D0 |", "Lives: 01FF16D0; "), ("\u{feff}Lives\u{a0}01FF16D0\u{a0}", "Lives: 01FF16D0; ")
         ("Lives – 01FF16D0\r\nTime — 01FF17D0\r\n", "Lives: 01FF16D0; Time: 01FF17D0; "), ("Vidas é 01FF16D0", "Vidas é: 01FF16D0; ")
         ("無限\n01FF16D0", "無限: 01FF16D0; ")
-        ("Moon Jump 001-23C-19E", "Moon Jump: 001-23C-19E; "), ("001–23C–19E Moon Jump", "Moon Jump: 001-23C-19E; "), ("001_23C_19E", "Cheat 1: 001-23C-19E; ")
+        ("Moon Jump 001-23C-19E", "Moon Jump: 001-23C-19E; "), ("001–23C–19E Moon Jump", "Moon Jump: 001-23C-19E; "), ("001_23C_19E", ": 001-23C-19E; ")
         ("Lives (32001234-0009)", "Lives: 32001234 0009; "), ("Have 32001234 0009 now", "Have: 32001234 0009; ")
         ("Hello 32001234\n0009", "Hello: 32001234 0009; "), ("Gold DEADBEEF 00001234", "Line 1 is not a code for this console")
     ] { assert read(text, if text.contains("3200") || text.contains("DEAD") { .Advance } else { .Pocket }) == found }
@@ -194,12 +194,12 @@ test "whatever stands around it, a code is read" {
 
 test "the letter O in a code is a 0, but a word needs a real digit to be a code" {
     for (text, found) in [
-        ("01FF16DO", "Cheat 1: 01FF16D0; "), ("Lives o1ff16dO", "Lives: 01FF16D0; "), ("3EA-4BF-E6O", "Cheat 1: 3EA-4BF-E60; ")
+        ("01FF16DO", ": 01FF16D0; "), ("Lives o1ff16dO", "Lives: 01FF16D0; "), ("3EA-4BF-E6O", ": 3EA-4BF-E60; ")
         ("Good food\n01FF16D0", "Good food: 01FF16D0; "), ("FOO-BAD", "No codes found"), ("DECODED", "No codes found")
         ("Lives\n01FF16DOO", "Line 2 is not a code for this console")
     ] { assert read(text, .Pocket) == found }
     for (text, found) in [
-        ("82O01234 0OO9", "Cheat 1: 82001234 0009; "), ("Code food 82001234 0009", "Code food: 82001234 0009; ")
+        ("82O01234 0OO9", ": 82001234 0009; "), ("Code food 82001234 0009", "Code food: 82001234 0009; ")
         ("DEFACADE FOOD", "No codes found"), ("82001234 FOOD", "Line 1 is not a code for this console")
     ] { assert read(text, .Advance) == found }
 }
@@ -240,7 +240,7 @@ test "a name in brackets is a name when more than a remark" {
 
 test "marks for bold text are no digits, inside of a code they are" {
     for (text, found) in [
-        ("**01FF16D0**", "Cheat 1: 01FF16D0; "), ("***01FF16D0*", "Cheat 1: 01FF16D0; "), ("**Lives:** `01FF16D0`", "Lives: 01FF16D0; ")
+        ("**01FF16D0**", ": 01FF16D0; "), ("***01FF16D0*", ": 01FF16D0; "), ("**Lives:** `01FF16D0`", "Lives: 01FF16D0; ")
         ("* **65535 Gold**\n01FF16D0", "65535 Gold: 01FF16D0; "), ("Jump **001-23C-19E**", "Jump: 001-23C-19E; ")
         ("01FF16**", "Replace ?? with a value"), ("010*85D6", "Replace ?? with a value")
     ] { assert read(text, .Pocket) == found }
@@ -279,8 +279,8 @@ test "a number before a code is a name, and under a title it counts" {
     // A name in the line of its code is no title for the lines below.
     assert read("Lives 01FF16D0\n$$9 0109E9C0\n$$99 0199E9C0", .Pocket) == "Lives: 01FF16D0; $$9: 0109E9C0; $$99: 0199E9C0; "
     assert read("Lives\n1. 01FF16D0\nTime 01FF17D0\n2. 01FF18D0", .Pocket) == "Lives: 01FF16D0; Time: 01FF17D0; 2: 01FF18D0; "
-    assert read("1. 74000130 03FE\n2. 32001234 0009", .Advance) == "Cheat 1: 74000130 03FE/32001234 0009; "
-    assert read("- 01FF16D0\n• 01FF17D0\n* 01FF18D0", .Pocket) == "Cheat 1: 01FF16D0/01FF17D0/01FF18D0; "
+    assert read("1. 74000130 03FE\n2. 32001234 0009", .Advance) == ": 74000130 03FE/32001234 0009; "
+    assert read("- 01FF16D0\n• 01FF17D0\n* 01FF18D0", .Pocket) == ": 01FF16D0/01FF17D0/01FF18D0; "
 }
 
 test "digits that a person has to fill in are found, words are not" {
@@ -315,7 +315,7 @@ test "with a key, only what surely is a code counts" {
     assert read("$must${code_line(mirror.a, mirror.b, 4)}", .Advance) == bad
     assert read("${must}Dagger\n23A17578 9887", .Advance) == "Line 4 is not a code for this console"
     // Without a key, a mirror is taken.
-    assert read("32040000 0009", .Advance) == "Cheat 1: 32040000 0009; "
+    assert read("32040000 0009", .Advance) == ": 32040000 0009; "
     // Something else that begins with 9 does not replace the key.
     assert read("${must}Other\n9895F51B D045\nLives\n${code_line(lives.a, lives.b, 4)}", .Advance) == "Lives: 32001234 0009; Line 4 is not a code for this console"
 }
@@ -327,7 +327,7 @@ test "a cheat that can do nothing alone is refused" {
     // With a spare bit set it is more likely no code at all.
     assert read("15201234 00000001", .Advance) == "Line 1 is not a code for this console"
     // This one decides about the cheats after it.
-    assert read("C8201234 00000001", .Advance) == "Cheat 1: 3 C8201234 00000001; "
+    assert read("C8201234 00000001", .Advance) == ": 3 C8201234 00000001; "
 }
 
 /// Whether the lines are codes of that form.
@@ -395,12 +395,12 @@ test "a list of RetroArch is read by its numbers, whatever order its lines have"
         cheat4_desc = "Cut off"
         cheat4_code = "01093CC1
         """
-    assert read(list, .Pocket) == "Lives 010900C0: 010938C1/010939C1; The \"L\" key: 01093AC1; Cheat 3: 01093BC1; Cut off: 01093CC1; "
+    assert read(list, .Pocket) == "Lives 010900C0: 010938C1/010939C1; The \"L\" key: 01093AC1; : 01093BC1; Cut off: 01093CC1; "
 }
 
 test "a problem names the line, and the other cheats are kept" {
     assert read("One 010938C1\nTwo\n010939C1\n01090040\nThree 01093AC1", .Pocket) == "One: 010938C1; Three: 01093AC1; Line 4 is not a code for this console"
-    assert read("cheat0_desc = \"A\"\ncheat0_code = \"N/A\"\ncheat1_code = \"010938C1\"", .Pocket) == "Cheat 1: 010938C1; Line 2 is not a code for this console"
+    assert read("cheat0_desc = \"A\"\ncheat0_code = \"N/A\"\ncheat1_code = \"010938C1\"", .Pocket) == ": 010938C1; Line 2 is not a code for this console"
     // Codes of another console, a digit too many, a half that is missing
     assert read("32001234 0009", .Pocket) == "Line 1 is not a code for this console"
     assert read("010938C1", .Advance) == "Line 1 is not a code for this console"
@@ -443,6 +443,6 @@ test "codes that only start a device are left out" {
 
 test "a code with more work than a frame can bear is refused" {
     assert read("0020 0000", .Advance) == "No codes found"
-    assert read("00200000 00FFFF01", .Advance) == "Cheat 1: 3 00200000 00FFFF01; "
+    assert read("00200000 00FFFF01", .Advance) == ": 3 00200000 00FFFF01; "
     assert read("00200000 01000001", .Advance) == "Line 1 is not a code for this console"
 }

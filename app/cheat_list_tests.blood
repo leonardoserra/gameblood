@@ -68,6 +68,15 @@ priv fn kept(p: FakePage) -> Vec<Cheat> {
     if p.stored.get_view(key("cheat", id_of(counting_rom(1, false)))) is .Some(bytes) { read_cheat_list(bytes.view_of()) } else { [] }
 }
 
+priv fn names_of(cheats: Vec<Cheat>) -> str {
+    let names = ""
+    for cheat in cheats {
+        if names != "" { names.push(", ") }
+        names.push(cheat.name)
+    }
+    names
+}
+
 test "one code is on at once, and a tap switches it in the game and in the store" {
     let p = with_cheats("Lives\n010900C1")
     assert p.app.view == .Cheats && p.app.note == "1 cheat added" && !p.typing
@@ -107,6 +116,46 @@ test "a cheat that is known is kept once, whatever its name is" {
     assert p.app.cheats.len() == 4 && p.app.cheats[3].name == "A" && p.app.note == "1 cheat added"
     add(mut p, many_codes(5))
     assert p.app.cheats.len() == 6 && p.app.note == "2 cheats added" && working(p) == 2
+}
+
+test "a cheat without a name gets the lowest number that is free in the list" {
+    let p = with_cheats("010900C1")
+    add(mut p, "010901C1")
+    assert names_of(p.app.cheats) == "Cheat 1, Cheat 2"
+    hold_row(mut p, 0)
+    p.tap(p.app.row(0))
+    assert names_of(p.app.cheats) == "Cheat 2"
+    add(mut p, "010902C1")
+    assert names_of(p.app.cheats) == "Cheat 2, Cheat 1"
+    // Names of the person count too, and codes without any name in one text are one cheat.
+    add(mut p, "Cheat 4\n010903C1")
+    add(mut p, "010904C1\n010905C1")
+    add(mut p, "010906C1")
+    assert names_of(p.app.cheats) == "Cheat 2, Cheat 1, Cheat 4, Cheat 3, Cheat 5"
+    // What is known keeps its name and uses up no number.
+    add(mut p, "010902C1")
+    assert names_of(p.app.cheats) == "Cheat 2, Cheat 1, Cheat 4, Cheat 3, Cheat 5" && kept(p) == p.app.cheats
+}
+
+test "a list with several cheats without a name counts on, also for a game that is not open" {
+    let list = """
+        cheat0_code = "010901C1"
+        cheat1_desc = "Lives"
+        cheat1_code = "010902C1"
+        cheat2_desc = ""
+        cheat2_code = "010903C1"
+        """
+    let p = with_cheats("010900C1")
+    add(mut p, list)
+    assert names_of(p.app.cheats) == "Cheat 1, Cheat 2, Lives, Cheat 3"
+
+    let q = library_of_one()
+    q.give("Alpha (USA).cht", std.bytes.of_str("010900C1"))
+    deliver_all(mut q)
+    q.give("Alpha (USA).cht", std.bytes.of_str(list))
+    deliver_all(mut q)
+    assert q.app.view == .Library && q.app.cheats.len() == 0
+    assert names_of(kept(q)) == "Cheat 1, Cheat 2, Lives, Cheat 3"
 }
 
 test "the first problem is told and the rest is kept" {

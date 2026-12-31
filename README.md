@@ -30,8 +30,8 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 
 | System | Steps |
 |---|---|
-| Android | Chrome: menu with three dots > `Add to Home screen` or `Install app`. Samsung Internet can install it too. Other browsers only make a shortcut |
-| iPhone, iPad | Safari: `Share` > `Add to Home Screen` > `Add` |
+| Android | Chrome: menu with three dots > `Add to Home screen` > `Install`. Some versions show `Install app` in the menu itself. Samsung Internet can install it too. Other browsers only make a shortcut |
+| iPhone, iPad | Safari: `Share` > `Add to Home Screen` > `Add`. Since iOS 26, `Share` is behind the three dots beside the address, and `Open as Web App` has to stay on |
 | Windows, Linux, macOS | Chrome or Edge: install symbol at the right end of the address bar |
 | macOS | Safari: `File` > `Add to Dock` |
 
@@ -54,7 +54,7 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 | File | What happens |
 |---|---|
 | `.gb`, `.gbc`, `.gba`, up to 32 MB | is added as a game |
-| `.zip`, up to 64 MB | its first game is added. Without a game in it, its first save is imported |
+| `.zip`, up to 64 MB | its first game is added. Without a game in it, its first save is imported. Unpack `.7z` and `.rar` files first |
 | `.sav`, `.srm` | goes to the game whose file has the same name, see [Move a save](#move-a-save) |
 | `.cht` | a list of [cheats](#cheats) |
 
@@ -110,7 +110,7 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 | Back | tap beside the list | click beside the list | `Esc` | right button or logo button |
 
 - `+` comes after the last game when you move with keys or a gamepad.
-- In the library and the list of cheats, the first key only shows where you are.
+- In the library, the first arrow key only shows where you are, and `Enter` right after the start goes on with the last game. In the list of cheats, every first key except `Esc` only shows the place.
 - **Back on Android** (key or gesture) goes one level up: list of cheats > menu > library, and from a game to its menu. In the library it leaves the app. This needs Chrome 126 or newer.
 
 ## Menu
@@ -149,6 +149,7 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 | Browser or phone crashes | the save inside the game may miss the last second, at most 10 seconds in a game that writes all the time. The moment is the one from the last time you opened the menu, left the game or hid the page, or the game saved |
 | You load an older state | the newer save inside the game stays stored until the game itself saves again. `Restart` starts with it |
 | gameblood is updated | games, saves and cheats stay. A later version may refuse old states and moments; then the game starts with the save inside the game |
+| Time passes while the game is closed | a clock in the cartridge goes on. It follows the clock of the device |
 | You delete the game, or the data of the site in the browser | everything about it is gone |
 
 So save inside the game too, where it can do that. And export what you do not want to lose.
@@ -157,9 +158,9 @@ So save inside the game too, where it can do that. And export what you do not wa
 
 To another device or emulator, and from there to gameblood. Only the save inside the game can be moved.
 
-1. In the library, press the card of the game long. With a mouse, click it with the right button.
-2. `Export save` gives you a `.sav` file with the name of the game file. An installed app on an iPhone or iPad opens the share sheet instead of a download.
-3. On the other device, add the same game first.
+1. In the library (from a game: menu > `Library`), press the card of the game long. With a mouse, click it with the right button.
+2. `Export save` gives you a `.sav` file with the name of the game file. An iPhone or iPad opens the share sheet instead of a download.
+3. On the other device, add the same game first. It starts at once, so go to menu > `Library`.
 4. Press its card long, tap `Import save` and pick the `.sav` or `.srm` file. If the game has a save already, tap `Replace save` or `Cancel`.
 
 - After an import the game starts from its title with the new save. Use `Continue` or `Load` of the game itself.
@@ -183,7 +184,7 @@ Clock past 500
 
 - This example is for the free game Geometrix, listed under [Licences](#licences).
 - A line without a code names the cheat after it. Name and code may also share a line: `Clock stands still 01002CC7`.
-- Several codes under one name are one cheat. Codes without a name are called `Cheat 1`, `Cheat 2` and so on.
+- Several codes under one name are one cheat. So are codes pasted together without any name: it is called `Cheat 1`, the next `Cheat 2`. To switch codes one by one, name each or paste them one by one.
 - One cheat alone is on at once. Of several, all are off, because lists often hold variants that exclude each other.
 - Lists for RetroArch (`.cht`): while the game is open, drop the file on the page. Or add it in the library with `+`; then its name has to be the name of the game file. The text of a list can be pasted too.
 
@@ -227,7 +228,7 @@ A long press on a card opens this list:
 
 ## Updates and offline
 
-- **Offline:** after the first visit the page starts without a network. The first visit loads about 0.4 MB.
+- **Offline:** after the first visit the page starts without a network. The first visit loads less than 1 MB.
 - **Updates:** come by themselves. At a start with a network, gameblood looks for a new version, loads it in the background and uses it at the next start.
 - To get one now: open gameblood with a network, wait some seconds, close it, open it again. The version is at the end of the library.
 - The file from disk does not update. Download it again.
@@ -264,7 +265,7 @@ A long press on a card opens this list:
 
 | Message | Why, and what to do |
 |---|---|
-| `Not a Game Boy file` | it is no game for these consoles, or it is damaged. A save has to end in `.sav` or `.srm` |
+| `Not a Game Boy file` | it is no game for these consoles, it is damaged, or it is an archive like `.7z` or `.rar`: only ZIP is read, unpack others. A save has to end in `.sav` or `.srm` |
 | `This file is empty` | it has no content or cannot be read. Copy or download it again |
 | `This file is too large` | the limits are 32 MB for a game and 64 MB for a ZIP file |
 | `No game in this archive` | the ZIP file holds no `.gb`, `.gbc`, `.gba`, `.sav` or `.srm` file. Unpack ZIP files inside it first |
@@ -328,7 +329,7 @@ tool           command line: plays a game, tests, measures, builds the page  Blo
 
 - **Why a web page:** one file runs on five systems, and a phone installs it without a store. A program for each system would mean five builds, and the one for iPhones needs a Mac.
 - **What it costs:** little. A frame takes less than 1 of its 16.7 ms, see [Measured](#measured).
-- About 16,000 lines of Blood become one WebAssembly module of 734 KB. The tests are 11,000 lines more.
+- About 15,000 lines of Blood become one WebAssembly module of 734 KB. The tool has 1,400 more, the tests 11,000.
 - Browsers start WebAssembly only from JavaScript, so `page.js` exists. It knows nothing about games or menus.
 - The compiler refuses the packages `gb`, `gba`, `chip` and `app` any access to files or the network.
 
@@ -337,7 +338,7 @@ tool           command line: plays a game, tests, measures, builds the page  Blo
 1. The page passes on touches and keys and asks for the next step.
 2. `app` decides how many frames are due. The consoles show 59.73 frames per second and most displays 60. So the game follows the display, and its sound is stretched by the same small amount.
 3. The console runs one frame. Its processor executes the instructions of the game; picture, timers and sound catch up when something looks at them.
-4. Cheats that are on write their values between two frames.
+4. Cheats that are on write their values between two frames. Codes that change the program (Game Genie, some for the Advance) do so once, when they are switched on.
 5. The page gets the sound, and the picture if it has changed.
 
 **Accuracy**
@@ -362,7 +363,7 @@ Chromium on Linux without a graphics card, a screen like that of a phone. Not me
 | Memory of the module | 13 MB with a game of 8 MB, 37 MB with one of 32 MB |
 | Memory requested while a game runs | none |
 | Start until the library is there | 64 to 82 ms |
-| Library, menu, hidden page | 0 frames, 0 timers, sound device asleep |
+| Library, menu, hidden page | 0 frames, 0 timers, sound device asleep. A connected gamepad is asked every 30 ms, except on a hidden page |
 | Gaps in the sound | 0 in 30 seconds of each of 4 games |
 
 **Where that comes from**
@@ -375,7 +376,7 @@ Chromium on Linux without a graphics card, a screen like that of a phone. Not me
 
 | What | Result |
 |---|---|
-| Own tests | 539 pass |
+| Own tests | 542 pass |
 | [Test programs](https://github.com/c-sp/game-boy-test-roms) for Pocket and Color | 5,221 of 5,814 checks pass. Of the others, 501 belong to gambatte, 45 to gbmicrotest, 38 to mealybug-tearoom-tests and 9 to the rest |
 | Test programs for Advance: [gba-tests](https://github.com/jsmolka/gba-tests), [FuzzARM](https://github.com/DenSinH/FuzzARM) | all 15 programs pass |
 | [mGBA suite](https://github.com/mgba-emu/suite) for Advance | 6,973 of 6,998 checks pass, and 6 of 7 pictures are equal |
@@ -425,7 +426,7 @@ Games in the pictures, with the licence that their own repositories name:
 
 | Game | Author | Licence |
 |---|---|---|
-| [The Hat Chooses the Wizard](https://github.com/agbrs/agb/tree/master/examples/the-hat-chooses-the-wizard) | Corwin Kuiper and Gwilym Kuiper | MPL-2.0 |
+| [The Hat Chooses the Wizard](https://github.com/agbrs/agb/tree/master/examples/the-hat-chooses-the-wizard) | Corwin Kuiper and Gwilym Kuiper, music by Otto Halmén | MPL-2.0 |
 | [The Purple Night](https://github.com/agbrs/agb/tree/master/examples/the-purple-night) | Corwin Kuiper and Gwilym Kuiper, music by Sam Williams | MPL-2.0 |
 | [Geometrix](https://github.com/AntonioND/geometrix) | AntonioND | GPL-3.0-or-later |
 | [Tobu Tobu Girl](https://github.com/SimonLarsen/tobutobugirl) | Tangram Games | MIT, pictures and sound [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |

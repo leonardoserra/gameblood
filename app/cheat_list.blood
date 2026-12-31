@@ -42,8 +42,8 @@ fn write_cheat_list(cheats: Vec<Cheat>) -> Vec<u8> {
     out.view_of().to_vec()
 }
 
-/// Adds the cheats of a text. One alone is on at once. Of several none is, because lists hold variants that exclude
-/// each other.
+/// Adds the cheats of a text. One without a name gets the lowest number that is free in the list. One alone is on at
+/// once. Of several none is, because lists hold variants that exclude each other.
 fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
     if text.len() > LONGEST_TEXT { return Added { message: "This list is too large", problem: true, first: .None, changed: false } }
     let read = read_cheats(std.text.from_utf8_lossy(text), system)
@@ -52,10 +52,19 @@ fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
     for cheat in cheats { kept += cheat.name.len() + cheat.codes.len() }
     let first: Option<u64> = .None
     let several = false
+    let number: u64 = 1
     let full = for cheat in read.cheats {
         let place = cheats.find_index { known => known.codes == cheat.codes }
         if place.is_none() {
             let name = plain(cheat.name)
+            if name == "" {
+                name = "Cheat $number"
+                // Nothing leaves the list here, so all numbers below stay taken.
+                while cheats.any({ known => known.name == name }) {
+                    number += 1
+                    name = "Cheat $number"
+                }
+            }
             kept += name.len() + cheat.codes.len()
             if cheats.len() == MOST_CHEATS || kept > MOST_KEPT {
                 break true

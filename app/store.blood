@@ -8,7 +8,8 @@ struct Game {
     /// Name of its file, for telling which save belongs to it.
     file: str
     system: System
-    /// Bytes of its ROM.
+    /// Bytes of its ROM. Read nowhere, like `played`, but lists that are already stored would become unreadable without
+    /// them.
     size: u64
     /// Added or last played, in seconds since 1970.
     played: u64

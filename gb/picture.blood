@@ -375,13 +375,6 @@ fn Gb.clear_frame(mut gb: Gb) {
 pub fn Gb.write_rgba(gb: Gb, shades: [u32; 4], mut out: [u8]) {
     for i in 0..WIDTH * HEIGHT {
         let x = gb.frame[i]
-        let rgba = if gb.model == .Pocket {
-            shades[x & 3]
-        } else {
-            let wide = x.to_u32()
-            let spread = ((wide & 0x1f) << 3) | ((wide & 0x3e0) << 6) | ((wide & 0x7c00) << 9)
-            0xff00_0000 | spread | ((spread >> 5) & 0x0007_0707)
-        }
-        std.bytes.store_u32_le_slice(mut out, i * 4, rgba)
+        std.bytes.store_u32_le_slice(mut out, i * 4, if gb.model == .Pocket { shades[x & 3] } else { chip.rgba(x) })
     }
 }

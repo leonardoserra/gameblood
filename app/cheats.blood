@@ -3,6 +3,7 @@ namespace app
 /// One cheat of a game.
 @derive(Eq, bind.Pack)
 pub struct Cheat {
+    /// Empty when a text that was just read has none.
     pub name: str
     /// Its codes in the form that the engine reads: checked, decrypted, one per line. Only `cheats.blood` looks inside.
     pub codes: str
@@ -295,7 +296,6 @@ priv fn Reader.finish(mut r: Reader) {
         r.needless = true
         return
     }
-    if name == "" { name = "Cheat ${r.found.cheats.len() + 1}" }
     r.found.cheats.push(Cheat { name: shortened(name), codes: move codes, on: false })
 }
 

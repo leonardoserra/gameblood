@@ -1,7 +1,9 @@
 namespace gba
 
 /// The interrupt handler of the BIOS, as GBATEK lists it, a loop at every other vector, and the way back from
-/// Halt and Stop.
+/// Halt and Stop from 170h on. Of that GBATEK gives the frame on the stack of the supervisor, the address of the last
+/// instruction, and the word that programs read after it (190h). The instructions are ours: they undo what `sleep`
+/// has pushed and take the time that the BIOS takes.
 priv const VECTORS: [(u64, u32); 25] = [
     (0x00, 0xeaff_fffe), (0x04, 0xeaff_fffe), (0x08, 0xeaff_fffe), (0x0c, 0xeaff_fffe), (0x10, 0xeaff_fffe), (0x14, 0xeaff_fffe), (0x1c, 0xeaff_fffe)
     (0x18, 0xea00_0042) // B 128
@@ -14,11 +16,11 @@ priv const VECTORS: [(u64, u32); 25] = [
     (0x140, 0)
     (0x144, 0xe55e_c002) // Only read by programs that look at the BIOS.
     (0x170, 0xe8bd_4004) // LDMFD R13!, {R2, R14}
-    (0x174, 0xe3a0_c0d3) // MOV R12, D3
-    (0x178, 0xe129_f00c) // MSR CPSR, R12
-    (0x17c, 0xe8bd_0800) // LDMFD R13!, {R11}
-    (0x180, 0xe169_f00b) // MSR SPSR, R11
-    (0x184, 0xe8bd_5800) // LDMFD R13!, {R11, R12, R14}
+    (0x174, 0xe321_f0d3) // MSR CPSR_c, D3
+    (0x178, 0xe49d_c004) // LDR R12, [R13], 4
+    (0x17c, 0xe169_f00c) // MSR SPSR_fc, R12
+    (0x180, 0xe8bd_5800) // LDMFD R13!, {R11, R12, R14}
+    (0x184, 0xe1a0_0000) // MOV R0, R0, so that the last instruction and the whole time are right
     (0x188, 0xe1b0_f00e) // MOVS R15, R14
     (0x190, 0xe3a0_2004) // Only read.
     (0x1b4, 0xe12f_ff1e) // BX R14

@@ -23,10 +23,7 @@ fn cheated_picture(rom: Vec<u8>, codes: str, presses: Vec<Press>, frames: u64) -
         machine.run_frame(frame + 1 == frames)
     }
     let pixels: Vec<u8> = []
-    for color in machine.frame() {
-        for shift in [0u16, 5, 10] { pixels.push((((color >> shift) & 31) * 255 / 31).to_u8()) }
-        pixels.push(255)
-    }
+    for colour in machine.frame() { pixels.push_u32_le(chip.rgba(colour)) }
     image.Image { w: machine.width(), h: machine.height(), pixels: move pixels }
 }
 

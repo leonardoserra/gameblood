@@ -557,6 +557,21 @@ test "a handler can sleep in Halt while the program does, in both states" {
     }
 }
 
+test "the way back from Halt takes its time" {
+    // SWI 2 with interrupts requested but not served, so that nothing but the BIOS runs after the wake-up
+    for (state, cycles) in [(false, 36u64), (true, 30)] {
+        let machine = if state { boot_thumb([0xdf02u16, 0xe7fe])? } else { boot([0xef02_0000u32, 0xeaff_fffe])? }
+        machine.store16(0x0400_0200, 1, HALF)
+        machine.store16(0x0400_0208, 0, HALF)
+        while !machine.cpu.halted { machine.step() }
+        for _ in 0..200u64 { machine.step() }
+        machine.request(1, machine.now)
+        let begin = machine.now
+        while machine.cpu.r[15] < 0x0800_0000 { machine.step() }
+        assert machine.now - begin == cycles
+    }
+}
+
 test "IntrWait switches interrupts on" {
     let machine = boot([0xef04_0000, 0xeaff_fffe])?
     install_handler(mut machine)

@@ -2,7 +2,7 @@ namespace tool
 
 const ADVANCE_TABLE: str = "tool/expected/gba.tsv"
 
-/// Every Advance cartridge has this byte at B2.
+/// Licensed cartridges have this byte at B2. Some homebrew lacks it, so a file that ends in `.gba` counts without it.
 fn is_advance(path: str, rom: Vec<u8>) -> bool {
     path.ends_with(".gba") || (rom.len() >= 0xc0 && rom[0xb2] == 0x96 && !path.ends_with(".gb") && !path.ends_with(".gbc"))
 }

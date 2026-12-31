@@ -34,7 +34,7 @@ Served over `https`, the finished page can be installed on a phone or computer l
 | Windows, Linux, macOS | Chrome or Edge > install symbol in the address bar |
 | macOS | Safari > `File` > `Add to Dock` |
 
-- Name and version, `gameblood` and `1.0.0`, stand in one place in the code. The app shows them at the end of the library, so that a person can see which version is installed.
+- The version, `1.0.0`, stands in one place in the code. The name, `gameblood`, stands in the app and in three messages of the page script. The app shows both at the end of the library, so that a person can see which version is installed.
 - The icon is pixel art on a small grid with few colours, scaled by whole numbers so that every pixel stays sharp: a small handheld that bleeds. It is drawn by the page builder from Blood code, not from a picture file. The README shows the same picture as an animated GIF, written by the same code.
 - It needs a manifest, icons, and a service worker that keeps the page for offline use. An update replaces the page, never games, saves, states or cheats.
 - On iPhone and iPad the installed app has a storage of its own: games added in the Safari tab before do not appear in it. So the page says in such a tab: install first, then add games there.
@@ -46,10 +46,10 @@ Served over `https`, the finished page can be installed on a phone or computer l
 
 | Package | Holds | May touch the OS |
 |---|---|---|
-| `chip` | parts both machines share: save-state codec, PSG sound channels, resampler | no (`caps: []`) |
+| `chip` | parts both machines share: save-state codec, PSG sound channels, resampler, colours | no (`caps: []`) |
 | `gb` | Pocket and Color: SM83 CPU, bus, PPU, APU, cartridges | no |
 | `gba` | Advance: ARM7TDMI CPU, bus, scheduler, PPU, DMA, timers, APU, BIOS calls, backup memory | no |
-| `app` | library, menu, controls, drawing, input, pacing, storage format, wasm exports | no |
+| `app` | library, menu, cheat codes, controls, drawing, input, pacing, storage format, ZIP archives, wasm exports | no |
 | `tool` | command line: run a ROM, conformance suites, benchmark, page builder | files, stdout |
 
 `caps: []` makes the compiler refuse any OS access, so the emulator cannot depend on one system by accident.
@@ -61,7 +61,7 @@ Served over `https`, the finished page can be installed on a phone or computer l
 | Opcode dispatch is one `match` | const function tables are refused by the compiler; `match` becomes a jump table | 9.6 ns per random opcode native, 13 ns in wasm |
 | ROM enters in 256 KB chunks | a whole-file buffer doubles the memory | 32 MB ROM: 33.7 MB total instead of 65.4 MB, same after 6 open/close cycles |
 | One field list writes and reads a save state | two lists drift apart | 262 KB: save 8 µs, load 19 µs |
-| The host owns pixel and audio buffers, exports fill them | no allocation and no copy inside the module | 0 heap allocations per frame |
+| The host owns pixel and audio buffers, exports fill them | no allocation, and one copy of the frame, which cover and menu need | 0 heap allocations per frame |
 
 ## How it stays fast, small and cool
 
@@ -76,7 +76,7 @@ Served over `https`, the finished page can be installed on a phone or computer l
   - A halted CPU jumps straight to the next event.
   - Frames that will not be shown are not drawn. A frame equal to the last one is not uploaded.
   - The interface redraws only the rectangle that changed.
-  - No timer and no animation loop while the library or menu is idle. Hidden page: emulation, audio and loop stop, saves are flushed.
+  - No timer and no animation loop while the library or menu is idle. A connected gamepad is the exception: it sends no events, so it is asked every 30 ms. Hidden page: emulation, audio and loop stop, saves are flushed.
 
 ## Budgets
 
@@ -87,7 +87,7 @@ Served over `https`, the finished page can be installed on a phone or computer l
 | Heap allocations per frame | 0 | test per machine |
 | Memory over the ROM, counted at its full cartridge size (the next power of two) | ≤ 16 MB | Chromium |
 | Page size | ≤ 1 MB | `tool pack` |
-| Idle library or menu | 0 frames, 0 timers | Chromium |
+| Idle library or menu, no gamepad connected | 0 frames, 0 timers | Chromium |
 | Any ROM content | never traps | random-ROM test per machine |
 | Cheats | none on: no cost. 100 codes on: ≤ 1 % of a frame, 0 heap allocations | `tool bench` |
 
@@ -97,7 +97,7 @@ Games, saves and cheats lie in the browser's own database (IndexedDB) on the dev
 
 | Key | Holds |
 |---|---|
-| `index` | the library: title, file name, console, size and last played of each game |
+| `index` | the library: title, file name, console, size and last played of each game. And whether sound is on |
 | `rom/`, `sav/`, `now/`, `slot/`, `pic/`, `cheat/` and the id of the game | the game, its battery memory, the moment it was left, the state saved by hand, the last picture, its cheats |
 | numbers | one per start of the page, the last 1,000 of them |
 
@@ -170,14 +170,14 @@ Each step: one agent implements, another reviews, the first fixes, until the rev
 ## Out of scope
 
 - Link cable, infrared, printer, camera, Super Game Boy features, netplay.
-- Cartridge chips MBC6, MBC7, MMM01, HuC1, HuC3, TAMA5, and Advance tilt, gyro and solar sensors. The app names the unsupported chip instead of failing silently.
+- Cartridge chips MBC6, MBC7, MMM01, HuC1, HuC3, TAMA5, and Advance tilt, gyro and solar sensors. The app names such a chip of the Pocket and Color instead of failing silently. An Advance game with such a sensor starts, but the sensor does nothing.
 - Register writes that land between the two or three reads of one tile fetch act on whole tiles. Finer steps need a renderer that works dot by dot, which costs time and energy on every line of every game.
 - On the Pocket, a disabled window inserts one stray pixel only in the line where it is switched off. Pan Docs describes it for later lines too, but a test ROM checked on that console contradicts this.
 - The thinner sound of the Pocket and Color: their output filter removes most of the bass below about 700 Hz. All models here use the gentle filter of the first Game Boy, so music keeps its bass.
 - On the Advance: its output filter, which removes even more bass than that of the Color, and the inverted wave channel, which clicks when it is switched off. Without both, music sounds fuller and cleaner. Also the turning of the wave memory while it plays: a program that stops the channel half-way finds the bytes in their old order.
 - On the Advance, a line is drawn whole with the registers it has when its visible part ends, so a write in the middle of a line acts on all of it. The hardware offers an interrupt and DMA between the lines for such changes, and a renderer for parts of a line would be much code for the few pixels before a late write.
 - On the Advance: the slower fetch where opcodes cross into the next 128 KB of the cartridge (a few cycles in 65,536 instructions), what a load leaves on the bus for THUMB code in the fast RAM that then reads unmapped memory, and the carry flag after a multiplication, which the CPU's manual calls meaningless. Each would cost time in every game and is not known to matter in one.
-- On the Advance: the sound driver inside the BIOS, whose code is documented nowhere. Its calls return at once, so a game that relies on them instead of a driver in its cartridge has no music. The interrupt that the clock chip can give every minute. The waiting time of Flash and EEPROM, which are ready at once here. One detail of the prefetch buffer during DMA (`DMA Prefetch` in the mGBA suite).
+- On the Advance: the sound driver inside the BIOS, whose code is documented nowhere. Its calls return at once, so a game that relies on them instead of a driver in its cartridge has no music. The interrupt that the clock chip can give every minute. The waiting time of Flash and EEPROM, which are ready at once here. One detail of the prefetch buffer during DMA (`DMA Prefetch` in the mGBA suite). The other entry of that suite with open lines, `H-blank bit start`, expects the times of another compile of the program: its own code takes 3 cycles more.
 - Cheat codes that cannot be read or have no counterpart; the app says so when one is added.
   - Encoded codes of the Xploder GB, which start with `0D` or `0C`. Their byte table is published nowhere. Comparing lists of the same games recovers about 110 of its 256 entries, and a wrong entry would write to a wrong address. The same device also takes the plain `01` codes above.
   - Advance codes after a `DEADFACE` line, which changes the key with tables that the hardware documents do not give and no published list uses, and codes that wait for the device's own button or slow the game down.

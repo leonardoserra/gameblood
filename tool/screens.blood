@@ -15,7 +15,8 @@ priv struct Rom {
     data: Vec<u8>
 }
 
-/// Draws every screen on every size of device. The first game of each console is shown in the game view.
+/// Draws every screen on every size of device. The first ROM only stands in the library, as a game that was never played,
+/// and every other one is shown in the game view too.
 fn draw_screens(folder: str, paths: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
     std.sys.Fs.make_dir_all(folder)?
     let roms: Vec<Rom> = []

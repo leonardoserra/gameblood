@@ -17,7 +17,6 @@ struct Pointer {
     id: u32
     /// It began on the cross and steers it until it lifts, wherever it goes.
     steers: bool
-    touch: bool
     keys: u32
 }
 
@@ -231,7 +230,7 @@ priv fn App.thumb(mut app: App, id: u32, phase: u32, touch: bool, x: f32, y: f32
         }
         let steers = cross <= ZONE && cross < near
         if app.keys.pointers.len() < 16 {
-            app.keys.pointers.push(Pointer { id, steers, touch, keys: if steers { cross_keys(at.cross, x, y) } else { keys } })
+            app.keys.pointers.push(Pointer { id, steers, keys: if steers { cross_keys(at.cross, x, y) } else { keys } })
         }
     } else if place is .Some(i) {
         if phase == 1 {
