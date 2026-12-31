@@ -532,9 +532,9 @@ test "a handler can sleep in Halt while the program does, in both states" {
     // SWI 2; LDRH R1, [04000006]; STRH R1, [03000002]; the end
     let arm = [0xef02_0000u32, 0xe3a0_3301, 0xe1d3_10b6, 0xe3a0_2403, 0xe1c2_10b2, 0xeaff_fffe]
     let thumb = [0xdf02u16, 0x2304, 0x061b, 0x88d9, 0x2203, 0x0612, 0x8051, 0xe7fe]
-    // Acknowledges, sleeps, acknowledges and writes the line to 03000000.
-    let handler: [u32; 12] = [
-        0xe3a0_3301, 0xe283_3c02, 0xe1d3_10b2, 0xe1c3_10b2, 0xef02_0000, 0xe1d3_10b2, 0xe1c3_10b2
+    // Changes the flags, acknowledges, sleeps, acknowledges and writes the line to 03000000.
+    let handler: [u32; 13] = [
+        0xe3a0_3301, 0xe353_0000, 0xe283_3c02, 0xe1d3_10b2, 0xe1c3_10b2, 0xef02_0000, 0xe1d3_10b2, 0xe1c3_10b2
         0xe3a0_3301, 0xe1d3_10b6, 0xe3a0_2403, 0xe1c2_10b0, 0xe12f_ff1e
     ]
     for state in [false, true] {
@@ -548,27 +548,37 @@ test "a handler can sleep in Halt while the program does, in both states" {
         machine.cpu.r[11] = 0x1111
         machine.cpu.r[12] = 0x1212
         machine.cpu.r[14] = 0x1414
+        machine.cpu.set_flags(0x1000_0000)
         finish(mut machine)
         assert machine.load16(0x0300_0000, HALF) == 200 && machine.load16(0x0300_0002, HALF) == 200
         assert machine.cpu.r[11] == 0x1111 && machine.cpu.r[12] == 0x1212 && machine.cpu.r[14] == 0x1414
         assert machine.cpu.r[13] == before[13] && machine.cpu.thumb == state && machine.cpu.mode == SYSTEM
+        // V is still set and C clear. The THUMB program changes N and Z itself.
+        assert machine.cpu.cpsr() & 0x3000_0000 == 0x1000_0000
         // R13 of the supervisor
         assert machine.cpu.banked[6] == 0x0300_7fe0
     }
 }
 
-test "the way back from Halt takes its time" {
+test "the way back from Halt takes its time and changes no register and no flag" {
     // SWI 2 with interrupts requested but not served, so that nothing but the BIOS runs after the wake-up
-    for (state, cycles) in [(false, 36u64), (true, 30)] {
+    for (state, cycles, flags) in [(false, 36u64, 0x9000_0000u32), (false, 36, 0x6000_0000), (true, 30, 0x9000_0000), (true, 30, 0x6000_0000)] {
         let machine = if state { boot_thumb([0xdf02u16, 0xe7fe])? } else { boot([0xef02_0000u32, 0xeaff_fffe])? }
         machine.store16(0x0400_0200, 1, HALF)
         machine.store16(0x0400_0208, 0, HALF)
+        while machine.cpu.decoded != if state { 0xdf02 } else { 0xef02_0000 } { machine.step() }
+        // R13 keeps its stack.
+        for i in 0..15u64 { if i != 13 { machine.cpu.r[i] = 0x0101_0101 * (i.to_u32() + 1) } }
+        machine.cpu.set_flags(flags)
+        let before = machine.cpu.r
+        let status = machine.cpu.cpsr()
         while !machine.cpu.halted { machine.step() }
         for _ in 0..200u64 { machine.step() }
         machine.request(1, machine.now)
         let begin = machine.now
         while machine.cpu.r[15] < 0x0800_0000 { machine.step() }
         assert machine.now - begin == cycles
+        assert machine.cpu.r[..15].eq(before[..15]) && machine.cpu.cpsr() == status
     }
 }
 

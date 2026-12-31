@@ -31,7 +31,7 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 | System | Steps |
 |---|---|
 | Android | Chrome: menu with three dots > `Add to Home screen` > `Install`. Some versions show `Install app` in the menu itself. Samsung Internet can install it too. Other browsers only make a shortcut |
-| iPhone, iPad | Safari: `Share` > `Add to Home Screen` > `Add`. Since iOS 26, `Share` is behind the three dots beside the address, and `Open as Web App` has to stay on |
+| iPhone, iPad | Safari: `Share` > `Add to Home Screen` > `Add`. If you see no `Share`, as on many iPhones since iOS 26, tap the three dots beside the address first. Leave `Open as Web App` on |
 | Windows, Linux, macOS | Chrome or Edge: install symbol at the right end of the address bar |
 | macOS | Safari: `File` > `Add to Dock` |
 
@@ -110,7 +110,8 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 | Back | tap beside the list | click beside the list | `Esc` | right button or logo button |
 
 - `+` comes after the last game when you move with keys or a gamepad.
-- In the library, the first arrow key only shows where you are, and `Enter` right after the start goes on with the last game. In the list of cheats, every first key except `Esc` only shows the place.
+- An outline shows where you are. While there is none, after the start or after a tap or click, the first arrow key in the library and the first key in the list of cheats (except `Esc`) only bring it up.
+- In the library, `Enter` right after the start goes on with the last game.
 - **Back on Android** (key or gesture) goes one level up: list of cheats > menu > library, and from a game to its menu. In the library it leaves the app. This needs Chrome 126 or newer.
 
 ## Menu
@@ -119,7 +120,7 @@ Oldest browsers: Chrome 91, Edge 91, Firefox 89, Safari 16.4 (iOS 16.4).
 |---|---|
 | `Resume` | goes back to the game. A tap beside the lines does the same |
 | `Save` | keeps a state: the game exactly as it is now. There is one per game, a new one replaces it |
-| `Load` | goes back to that state. The line shows its age, and is grey while there is none |
+| `Load` | goes back to that state. The line shows its age, and is grey while there is none, or only one from a version that this one cannot read |
 | `Speed` | 1x, 2x, 4x. Every start of a game begins with 1x |
 | `Sound` | on or off, for all games |
 | `Cheats` | opens the [codes](#cheats) of this game, and shows how many are on |
@@ -287,7 +288,7 @@ A long press on a card opens this list:
 | `This save does not fit the game` | it belongs to another game, or its size is wrong. Nothing was changed |
 | `The saved game does not fit` | the stored save could not be used, so the game started without it. Import a copy if you have one |
 | `The saved game could not be read. Try again` | the browser could not read it. Nothing was replaced. Open the game again, or restart the browser |
-| `This state cannot be used` | it is damaged or from another version. The game goes on. `Save` makes a new one |
+| `This state cannot be used` | it is damaged. The game goes on. `Save` makes a new one |
 
 ### Messages about cheats
 
@@ -310,7 +311,7 @@ A long press on a card opens this list:
 
 ## Limits
 
-- **Never tried:** real phones and tablets, Safari, Firefox, Windows, macOS, a real gamepad, games from shops. gameblood was tested in Chromium on Linux, with emulated phones. What this guide says about other systems follows from their documentation.
+- **Never tried:** real phones and tablets, Safari, Firefox, Windows, macOS, a real gamepad, games from shops. gameblood was tested in Chromium on Linux, with emulated phones. What this guide says about other systems follows from their documentation and from published guides.
 - **Not built:** link cable, infrared, printer, camera, rumble, sensors for tilt, turning and sunlight, and the cartridge chips MBC6, MBC7, MMM01, HuC1, HuC3 and TAMA5.
 - **Advance games that use the music program inside the console** instead of one of their own have no music. How many do is not known.
 - **Sound** has more bass than on the consoles, except the first Game Boy, whose filter all three use here.

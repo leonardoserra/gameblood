@@ -1,9 +1,10 @@
 namespace gba
 
 /// The interrupt handler of the BIOS, as GBATEK lists it, a loop at every other vector, and the way back from
-/// Halt and Stop from 170h on. Of that GBATEK gives the frame on the stack of the supervisor, the address of the last
-/// instruction, and the word that programs read after it (190h). The instructions are ours: they undo what `sleep`
-/// has pushed and take the time that the BIOS takes.
+/// Halt and Stop from 170h on. Of that GBATEK gives the frame on the stack of the supervisor and the address of the last
+/// instruction. The instructions are ours: they undo what `sleep` has pushed and take the time that the BIOS takes.
+/// After an interrupt programs read the word at 144h, and after a call the one at 190h. GBATEK gives these addresses,
+/// and the `bios` test of jsmolka expects the values.
 priv const VECTORS: [(u64, u32); 25] = [
     (0x00, 0xeaff_fffe), (0x04, 0xeaff_fffe), (0x08, 0xeaff_fffe), (0x0c, 0xeaff_fffe), (0x10, 0xeaff_fffe), (0x14, 0xeaff_fffe), (0x1c, 0xeaff_fffe)
     (0x18, 0xea00_0042) // B 128
@@ -14,7 +15,7 @@ priv const VECTORS: [(u64, u32); 25] = [
     (0x138, 0xe8bd_500f) // LDMFD R13!, {R0-R3, R12, R14}
     (0x13c, 0xe25e_f004) // SUBS R15, R14, 4
     (0x140, 0)
-    (0x144, 0xe55e_c002) // Only read by programs that look at the BIOS.
+    (0x144, 0xe55e_c002) // Only read.
     (0x170, 0xe8bd_4004) // LDMFD R13!, {R2, R14}
     (0x174, 0xe321_f0d3) // MSR CPSR_c, D3
     (0x178, 0xe49d_c004) // LDR R12, [R13], 4
