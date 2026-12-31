@@ -217,15 +217,17 @@ test "the second tap of a double tap on a card does not reach the game" {
 test "everywhere between A and B a thumb presses both" {
     for (width, height) in [(390.0f32, 844.0f32), (320.0, 480.0), (844.0, 390.0), (1024.0, 768.0)] {
         let s = Screen { width, height, scale: 1.0, ratio: 1.0, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: false, in_safari: false }
-        let at = layout(s, lcd_size(.Color), false)
-        let (ax, ay) = middle(at.a)
-        let (bx, by) = middle(at.b)
-        let edge = at.a.w / 2.0 / std.f32.hypot(ax - bx, ay - by)
-        for i in 0..=20u64 {
-            let t = std.f32.lerp(edge, 1.0 - edge, i.to_f32() / 20.0)
-            assert buttons_at(at, std.f32.lerp(bx, ax, t), std.f32.lerp(by, ay, t)).0 == A | B
+        for system in [System.Color, .Advance] {
+            let at = layout(s, lcd_size(system), false)
+            let (ax, ay) = middle(at.a)
+            let (bx, by) = middle(at.b)
+            let edge = at.a.w / 2.0 / std.f32.hypot(ax - bx, ay - by)
+            for i in 0..=20u64 {
+                let t = std.f32.lerp(edge, 1.0 - edge, i.to_f32() / 20.0)
+                assert buttons_at(at, std.f32.lerp(bx, ax, t), std.f32.lerp(by, ay, t)).0 == A | B
+            }
+            assert buttons_at(at, ax, ay).0 == A && buttons_at(at, bx, by).0 == B
         }
-        assert buttons_at(at, ax, ay).0 == A && buttons_at(at, bx, by).0 == B
     }
 }
 
@@ -424,6 +426,19 @@ test "a held button stays held when the bars of a phone come and go" {
         assert felt(mut p) == A
     }
     p.resize(1073, 502, 2, 2.15, [0.0, 0.0, 0.0, 0.0], 0)
+    assert felt(mut p) == 0
+}
+
+test "a held A is let go when only the right side of the page moves" {
+    let p = phone_with(counting_rom(1, false))
+    p.resize(502, 900, 2, 2.15, [0.0, 0.0, 0.0, 0.0], 0)
+    let before = p.app.layout()
+    let (x, y) = middle(before.a)
+    p.finger(1, 0, x, y)
+    assert felt(mut p) == A
+    p.resize(520, 900, 2, 2.15, [0.0, 0.0, 0.0, 0.0], 0)
+    let after = p.app.layout()
+    assert after.cross == before.cross && after.a != before.a
     assert felt(mut p) == 0
 }
 

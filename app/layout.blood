@@ -99,10 +99,13 @@ fn layout(s: Screen, size: Size, bare: bool) -> Layout {
     let floor = std.f32.min(s.floor(), safe.y + 2.0 * safe.w - 16.0)
     let above = Rect { h: std.f32.max(floor - safe.y - LEAST_CROSS - PILL - 2.0 * s.hint() - 3.0 * GAP, 1.0), ..safe }
     let beside = Rect { x: safe.x + LEAST_PANEL, w: std.f32.max(safe.w - 2.0 * LEAST_PANEL, 1.0), ..safe }
-    // The way of holding the device that gives the larger picture of the taller LCD.
-    let taller = lcd_size(.Color)
-    let portrait = taller.fitting(above.w, above.h) >= taller.fitting(beside.w, beside.h)
-    let at = if portrait { stacked(s, size, floor, above) } else { side_by_side(s, size, beside) }
+    // Upright if the LCDs of both shapes together are at least as wide that way. So it depends on the page only.
+    let gain: f32 = 0.0
+    for system in [System.Color, .Advance] {
+        let one = lcd_size(system)
+        gain += stacked(s, one, floor, above).lcd.w - side_by_side(s, one, beside).lcd.w
+    }
+    let at = if gain >= 0.0 { stacked(s, size, floor, above) } else { side_by_side(s, size, beside) }
     if size != lcd_size(.Advance) {
         at.l = NOWHERE
         at.r = NOWHERE
