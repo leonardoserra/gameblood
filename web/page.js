@@ -222,7 +222,7 @@ const listen = () => {
   on(window, 'pageshow', event => { if (event.persisted) { handle = 0n; location.reload() } })
   // In `pagehide` alone it is too late now and then: Chrome drops a transaction that has not begun when the page is gone.
   on(window, 'blur beforeunload pagehide', () => show(false))
-  on(window, 'dragover drop', event => { event.preventDefault(); if (event.type === 'drop') drop(event.dataTransfer) })
+  on(window, 'dragover drop', event => { event.preventDefault(); if (event.type === 'drop' && known) drop(event.dataTransfer) })
   on($('files'), 'change', () => pick($('files').files))
   on($('folder'), 'change cancel', () => chosen([...$('folder').files]))
   on($('add'), 'click', () => typed($('text').value))
@@ -651,6 +651,8 @@ const start = async () => {
   watchRatio()
   // Turned by 180 degrees the page has the same size as before.
   on(screen.orientation, 'change', follow)
+  // Whoever taps the logo goes on. The commands wait for the storage, and files for the library.
+  listen()
   await ours
   // On a full device there is no room for a number either, but the games can be played.
   await take(true).catch(error => take(error?.name !== 'QuotaExceededError'))
@@ -658,10 +660,8 @@ const start = async () => {
     .catch(() => halt('This browser does not let gameblood store games here. Tap to try again.'))
   if (stopped) return
   stocked = true
-  // Taps and files have to wait for the library.
   settled = () => {
     settled = undefined
-    feed(listen)
     // Keeps the page for starts without a network. From disk and in some private windows there is none.
     quiet(navigator.serviceWorker?.register('sw.js', { updateViaCache: 'none' }))
   }

@@ -125,8 +125,12 @@ priv const HIT: u64 = 4
 /// The heart has beaten and lies still again.
 priv const LAST: f64 = 1000.0
 priv const FADE: f64 = 240.0
+/// The logo has left and the library begins to come.
+priv const MIDDLE: f32 = 0.5
 
 const INTRO: Intro = Intro { since: NEXT_TICK, step: 0, hurry: false, gone: 0.0 }
+
+fn Intro.logo_alone(intro: Intro) -> bool { intro.gone <= MIDDLE }
 
 /// Where the logo and the name under it stand, and the side of one of its squares in pixels.
 fn App.logo_place(app: App) -> (Rect, i32) {
@@ -146,7 +150,7 @@ fn App.logo_place(app: App) -> (Rect, i32) {
 fn App.play_intro(mut app: App) -> u32 {
     let .Some(now) = app.intro else { return 0 }
     let intro = now
-    if intro.since < 0.0 { intro.since = app.now }
+    if intro.since < 0.0 { intro.since = app.now - intro.gone.to_f64() * FADE }
     let passed = app.now - intro.since
     if intro.gone == 0.0 && app.ready && passed >= LAST {
         intro.gone = 0.001
@@ -169,14 +173,18 @@ fn App.play_intro(mut app: App) -> u32 {
     if fades { 1 } else { std.num.max(((step + 1).to_f64() * STEP - passed).ceil().to_u32(), 2) }
 }
 
-/// Ends it, at once or as soon as the library is there. Returns false when there is none.
+/// The person goes on, or the page is hidden. Returns false when there is none.
 fn App.end_intro(mut app: App) -> bool {
     let .Some(now) = app.intro else { return false }
-    if app.ready {
+    if !app.ready {
+        app.intro = .Some(Intro { hurry: true, ..now })
+    } else if !app.visible {
         app.intro = .None
         app.mark_all()
-    } else {
-        app.intro = .Some(Intro { hurry: true, ..now })
+    } else if now.gone < MIDDLE {
+        // The library comes in at once. Until it is there a second finger or key does nothing either.
+        app.intro = .Some(Intro { gone: MIDDLE, since: NEXT_TICK, ..now })
+        app.mark_all()
     }
     true
 }
@@ -184,7 +192,7 @@ fn App.end_intro(mut app: App) -> bool {
 fn App.draw_intro(app: App, canvas: Canvas, mut pixels: [u8], intro: Intro) {
     // It leaves in the first half, the library comes in the second one.
     let faded = Canvas { light: ((1.0 - 2.0 * intro.gone).abs() * 256.0).to_u32(), ..canvas }
-    if intro.gone > 0.5 {
+    if !intro.logo_alone() {
         app.draw_library(faded, mut pixels)
         return
     }
@@ -203,8 +211,7 @@ fn App.draw_intro(app: App, canvas: Canvas, mut pixels: [u8], intro: Intro) {
             faded.fill(mut pixels, run, colour(letter_colour(letter)))
         }
     }
-    // Letters have whole dots: under the smallest logo they would be wider than it.
-    if intro.step < HIT || square == 1 { return }
+    if intro.step < HIT { return }
     // The name opens to both sides from the place where the drop hits.
     let dot = square / 2
     let width = text_width(NAME) * dot

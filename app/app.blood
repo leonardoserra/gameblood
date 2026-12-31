@@ -378,7 +378,7 @@ fn App.report(mut app: App, text: str, problem: bool) {
 /// Where anything can change. While the logo is alone there, the rest of the page is black, as it is after `resize`.
 fn App.screen_area(app: App) -> Area {
     let page = area_of(Rect { x: 0.0, y: 0.0, w: app.screen.width, h: app.screen.height }, app.screen.scale)
-    if app.intro is .Some(intro) && intro.gone <= 0.5 { page.meet(area_of(app.logo_place().0, app.screen.scale)) } else { page }
+    if app.intro is .Some(intro) && intro.logo_alone() { page.meet(area_of(app.logo_place().0, app.screen.scale)) } else { page }
 }
 
 /// This part has to be drawn again.

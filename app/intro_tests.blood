@@ -51,6 +51,63 @@ test "the first picture is the icon, and the drop and the name change nothing ou
     for part in p.parts { assert part >> 32 & 0xffff <= (32 * square + 2).to_u64() }
 }
 
+/// Red, green and blue at half the light.
+priv fn half(pixel: u32) -> u32 { pixel >> 1 & 0x7f_7f7f }
+
+test "the logo fades out, and then the library fades in" {
+    let p = opened(false)
+    p.step(900.0)
+    let logo = p.pixels.clone()
+    p.step(100.0)
+    p.step(60.0)
+    for i in 0..logo.len() / 4 { assert std.bytes.load_u32_le(p.pixels, i * 4) & 0xff_ffff == half(std.bytes.load_u32_le(logo, i * 4)) }
+    // Nothing of the logo is left, and all of the library is there, half as bright.
+    p.step(120.0)
+    let q = library()
+    let shows = false
+    // Round corners are rounded once more.
+    for i in 0..q.pixels.len() {
+        if i % 4 == 3 { continue }
+        assert (p.pixels[i].to_i32() - (q.pixels[i] >> 1).to_i32()).abs() <= 2
+        if p.pixels[i] > 100 { shows = true }
+    }
+    assert shows
+}
+
+/// The first and the last column of the name that shows something, counted from the left edge of the logo.
+priv fn name_columns(p: FakePage) -> (i32, i32) {
+    let (place, square) = p.app.logo_place()
+    let area = area_of(place, 2.0)
+    let first: i32 = 780
+    let last: i32 = 0
+    for y in area.top + 38 * square..area.bottom {
+        for x in 0..780i32 {
+            if std.bytes.load_u32_le(p.pixels, (y * 780 + x).to_u64() * 4) != TEXT { continue }
+            first = std.num.min(first, x - area.left)
+            last = std.num.max(last, x - area.left)
+        }
+    }
+    (first, last)
+}
+
+test "the name opens to both sides from the place where the drop hits" {
+    let p = opened(false)
+    let square = p.app.logo_place().1
+    let hit = 17 * square + square / 2
+    p.step(300.0)
+    assert name_columns(p).1 == 0
+    p.step(100.0)
+    let (left, right) = name_columns(p)
+    p.step(100.0)
+    let (wider_left, wider_right) = name_columns(p)
+    p.step(100.0)
+    let (first, last) = name_columns(p)
+    assert left < hit && right > hit && wider_left < left && wider_right > right && first < wider_left && last > wider_right
+    assert last - first + 1 == text_width(NAME) * (square / 2)
+    p.step(100.0)
+    assert name_columns(p) == (first, last)
+}
+
 test "the intro waits for the library" {
     let p = opened(true)
     for _ in 0..50u64 { p.step(100.0) }
@@ -86,8 +143,11 @@ test "a touch, a key and a button end the intro and do nothing else" {
                 assert p.app.intro is .Some(_)
                 while p.pending.len() != 0 { p.deliver() }
             }
-            assert p.app.intro is .None
+            // The library comes in, and nobody waits for the rest of the logo.
             p.step(1.0)
+            assert p.app.intro is .Some(_) && p.wait == 1
+            p.step(120.0)
+            assert p.app.intro is .None
             // A key that is held comes again and again, and a finger may move.
             for _ in 0..3u64 {
                 if way == 0 { p.finger(1, 1, 30.0, 400.0) } else if way < 4 { use_way(mut p, way, true) }
@@ -95,6 +155,7 @@ test "a touch, a key and a button end the intro and do nothing else" {
             }
             use_way(mut p, way, false)
             p.step(1.0)
+            assert p.stored.len() == 0
             let q = library()
             assert p.picks == 0 && p.app.view == .Library && !p.app.outline && p.wait == 0 && p.pixels == q.pixels
             // The next one counts.
@@ -103,6 +164,41 @@ test "a touch, a key and a button end the intro and do nothing else" {
                 use_way(mut p, way, false)
                 p.step(1.0)
                 assert if way == 2 { p.app.outline } else { p.picks == 1 }
+            }
+        }
+    }
+}
+
+test "nothing that is pressed before the library is there does anything" {
+    for late in [false, true] {
+        for first in 0..6u64 {
+            for second in 0..4u64 {
+                for pause in [0.0f64, 40.0, 100.0] {
+                    let p = opened(late)
+                    p.step(50.0)
+                    use_way(mut p, first, true)
+                    if pause != 0.0 { use_way(mut p, first, false) }
+                    while p.pending.len() != 0 { p.deliver() }
+                    p.step(0.0)
+                    p.step(pause)
+                    // Another finger, the other key for the same, the other button for it
+                    match second {
+                        0 => { let add = p.app.add_place(); p.finger(2, 0, add.x + 30.0, add.y + 30.0) }
+                        1 => { let _ = p.app.key("KeyC", true) }
+                        2 => p.app.gamepad(1 << 9, 0.0, 0.0)
+                        _ => use_way(mut p, first, true)
+                    }
+                    p.step(200.0)
+                    match second {
+                        0 => { let add = p.app.add_place(); p.finger(2, 2, add.x + 30.0, add.y + 30.0) }
+                        1 => { let _ = p.app.key("KeyC", true); p.app.key("KeyC", false) }
+                        2 => p.app.gamepad(0, 0.0, 0.0)
+                        _ => {}
+                    }
+                    use_way(mut p, first, false)
+                    p.step(1.0)
+                    assert p.app.intro is .None && p.picks == 0 && !p.app.outline && p.wait == 0
+                }
             }
         }
     }
@@ -147,7 +243,7 @@ test "a touch that began in the intro never chooses a card" {
         p.finger(1, 0, card.x + 50.0, card.y + 50.0)
         p.step(held)
         p.finger(1, 2, card.x + 50.0, card.y + 50.0)
-        p.run(5)
+        p.run(8)
         assert p.app.intro is .None && p.app.view == .Library
         p.tap(card)
         assert p.app.view == .Game
@@ -160,6 +256,8 @@ test "the wheel ends the intro and scrolls only after it" {
     let p = with_games()
     open_again(mut p)
     p.app.wheel(30.0)
+    p.step(0.0)
+    p.step(120.0)
     assert p.app.intro is .None && p.app.scroll == 0.0
 }
 
@@ -192,7 +290,7 @@ test "a page that loses the focus shows the library and no logo" {
             p.app.show(false, START_MS)
             p.step(1.0)
             if late {
-                assert p.app.intro is .Some(_) && p.wait == 0
+                assert p.app.intro is .Some(_) && p.wait == 0 && p.stored.len() == 0
                 while p.pending.len() != 0 { p.deliver() }
                 p.step(1.0)
             }
@@ -242,8 +340,8 @@ test "the logo fits on every page" {
                 // The first two of the 32 lines are empty.
                 let drawn = Area { top: area.top + 2 * square, ..area }
                 assert drawn.meet(safe) == drawn && square <= 7 * scale.to_i32()
-                // The name lies under the logo and is not wider, or is left out.
-                assert square == 1 || text_width(NAME) * (square / 2) <= 32 * square
+                // The name lies under the logo and is not wider.
+                assert text_width(NAME) * (square / 2) <= 32 * square
             }
         }
     }
