@@ -518,7 +518,7 @@ const start = async () => {
   try {
     const text = atob($('wasm').textContent), code = new Uint8Array(text.length)
     for (let i = 0; i < code.length; i++) code[i] = text.charCodeAt(i)
-    const module = new Blob([code]).stream().pipeThrough(new DecompressionStream('deflate'))
+    const module = new Response(code).body.pipeThrough(new DecompressionStream('deflate'))
     app = (await WebAssembly.instantiateStreaming(new Response(module, { headers: { 'content-type': 'application/wasm' } }))).instance.exports
     $('wasm').remove()
   } catch { return say(TOO_OLD) }

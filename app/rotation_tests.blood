@@ -98,8 +98,8 @@ test "every row of the menu is inside the page on every page size" {
 priv const LIST: [u8; 107] = [
     1, 0, 2, 239, 155, 175, 205, 248, 172, 209, 145, 1, 11, 66, 108, 117, 101, 32, 72, 97, 114, 98, 111, 114, 23,
     66, 108, 117, 101, 32, 72, 97, 114, 98, 111, 114, 32, 40, 87, 111, 114, 108, 100, 41, 46, 103, 98, 99, 1,
-    128, 128, 64, 128, 164, 167, 218, 6, 144, 228, 208, 178, 135, 211, 174, 238, 254, 1, 12, 84, 105, 110, 121,
-    32, 79, 114, 99, 104, 97, 114, 100, 16, 116, 105, 110, 121, 32, 111, 114, 99, 104, 97, 114, 100, 46, 103, 98,
+    128, 128, 64, 128, 164, 167, 218, 6, 144, 228, 208, 178, 135, 211, 174, 238, 254, 1, 12, 116, 105, 110, 121,
+    32, 111, 114, 99, 104, 97, 114, 100, 16, 116, 105, 110, 121, 32, 111, 114, 99, 104, 97, 114, 100, 46, 103, 98,
     97, 2, 128, 128, 128, 2, 152, 156, 167, 218, 6
 ]
 
@@ -107,6 +107,6 @@ test "the list of games keeps its form" {
     let index = Index.read(LIST)
     assert !index.sound && index.games.len() == 2
     assert index.games[0].title == "Blue Harbor" && index.games[0].file == "Blue Harbor (World).gbc" && index.games[0].system == .Color
-    assert index.games[1].title == "Tiny Orchard" && index.games[1].system == .Advance && index.games[1].id == 0xfedc_ba98_7654_3210
+    assert index.games[1].title == "tiny orchard" && index.games[1].system == .Advance && index.games[1].id == 0xfedc_ba98_7654_3210
     assert index.write() == LIST
 }

@@ -1,0 +1,94 @@
+namespace app
+
+test "names in other scripts are written in Latin letters" {
+    let wrong = ""
+    for (name, seen) in [
+        ("ポケットモンスター 赤", "pokettomonsuta ?")
+        ("ゼルダの伝説 夢をみる島", "zerudano?? ?omiru?")
+        ("ファイナルファンタジー", "fainarufantaji")
+        ("ウィザードリィ・クォーツ", "wizadori kwotsu")
+        ("きゃりーぱみゅ しゃちょう ひゃく", "kyaripamyu shachou hyaku")
+        ("チェス ジャンプ ティ ヴァ", "chesu janpu ti va")
+        ("イェーガー くぅ グァバ ぢゃ 3ヶ", "yega ku gwaba ja 3ke")
+        ("ー", ""), ("ゃ", "ya"), ("ッ", ""), ("あっっ", "a"), ("っっか", "kka"), ("んゃ", "nya"), ("Aァ", "Aa")
+        // As a Mac stores them
+        ("ホ\u{309a}ケットカ\u{3099}ンタ\u{3099}ム", "pokettogandamu"), ("き\u{3099}ゃっか\u{3099} ウ\u{3099}ァ つ\u{3099}と\u{3099}", "gyagga va zudo")
+        ("\u{3099}な\u{3099}か\u{309a}A\u{309a}っ\u{3099}", "nakaA"), ("e\u{301}a\u{308}", "ea")
+        ("\u{110c}\u{1166}\u{11af}\u{1103}\u{1161}\u{110b}\u{1174} \u{1112}\u{1175}\u{11c2}", "jeldaui hit")
+        ("Тетрис Ёжик Щука", "Tetris Ezhik Schuka"), ("Объект мышь", "Obekt mysh"), ("Гра їжак є", "Gra izhak e")
+        ("Τέτρις Θησέας Ψυχή", "Tetris Thiseas Psychi")
+        ("젤다의 전설", "jeldaui jeonseol"), ("포켓몬스터 골드", "poketmonseuteo goldeu")
+        ("ＡＢＣ　１ａ～", "ABC 1a~"), ("a\u{a0}b", "a b"), ("\u{ff5f}\u{ff00}", "??"), ("赤", "?"), ("Pokémon Übung", "Pokemon Ubung")
+    ] {
+        if plain(name) != seen { wrong = "$wrong | $name: ${plain(name)}" }
+    }
+    assert wrong == ""
+}
+
+test "no letter of any script stops the app" {
+    let texts: Vec<str> = []
+    // All numbers but the halves of a pair in UTF-16, which are no letters.
+    for first in 0..0x2ffffu32 / 64 + 1 {
+        let text = ""
+        for code in first * 64..first * 64 + 64 {
+            if std.text.Char.check(code) is .Some(letter) { std.text.push_char(mut text, letter) }
+        }
+        texts.push(text)
+    }
+    // The sound of a kana depends on the one before it and on the sign after it.
+    let kana: Vec<str> = []
+    for code in 0x3041..0x3097u32 {
+        let one = ""
+        if std.text.Char.check(code) is .Some(letter) { std.text.push_char(mut one, letter) }
+        kana.push(one)
+    }
+    for first in kana {
+        for second in kana { for sign in ["", "\u{3099}", "\u{309a}"] { texts.push("$first$sign$second$sign") } }
+    }
+    for text in texts {
+        let seen = plain(text)
+        for i in 0..seen.len() { assert seen.byte(i) >= 0x20 && seen.byte(i) <= 0x7e }
+    }
+}
+
+test "stored titles are drawn whatever they are" {
+    for title in ["a\u{e9}", "", "\u{65e5}", "b".repeat(20000)] {
+        let p = phone_with(counting_rom(1, false))
+        pick(mut p, "Library")
+        p.run(20)
+        p.app.index.games[0].file = "$title.gb"
+        p.stored.insert("index", p.app.index.write())
+        let _ = p.stored.remove(key("pic", id_of(counting_rom(1, false))))
+        p.reload()
+        p.run(2)
+        assert p.app.index.games[0].title == title_from("$title.gb") && p.app.covers.len() == 1
+    }
+}
+
+test "titles that 1.0.0 stored as question marks become readable, and lists of cheats find their games" {
+    let index = Index.empty()
+    index.games.push(Game { id: 1, title: "???", file: "ゼルダ (J).gbc", system: .Color, size: 1, played: 2 })
+    let read = Index.read(index.write())
+    assert read.games[0].title == "zeruda" && read.games[0].file == "ゼルダ (J).gbc"
+    assert read.game_of_list("ゼルダ.cht") == .Some(0) && read.game_of_list("ゼルタ.cht") is .None
+    assert Index.read(read.write()).write() == read.write()
+}
+
+test "an index with Latin names is written back as it was" {
+    let index = Index.empty()
+    for (title, file) in [("Alpha", "Alpha (USA) [!].gb"), ("Pokemon - Ubung", "games/Pok\u{e9}mon_-_U\u{308}bung.gbc"), ("(Demo)", "(Demo).gba"), ("Don't - 2", "Don\u{2019}t \u{2013} 2.zip")] {
+        index.games.push(Game { id: index.games.len(), title: title.clone(), file: file.clone(), system: .Color, size: 1, played: 2 })
+    }
+    assert Index.read(index.write()).write() == index.write()
+}
+
+test "a name of which nothing is left is a question mark, and a cheat gets a number" {
+    let cheats: Vec<Cheat> = []
+    let number: u64 = 1
+    for name in ["ー", "っ", "ь", "・"] {
+        assert title_from("$name.gb") == "?"
+        let _ = add_codes(mut cheats, std.bytes.of_str("$name\n01${10 + number}00C1"), .Pocket)
+        assert cheats[cheats.len() - 1].name == "Cheat $number"
+        number += 1
+    }
+}

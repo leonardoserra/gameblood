@@ -97,8 +97,8 @@ fn Index.read(bytes: [u8]) -> Index {
         Malformed { .. } | bind.TooLarge { .. } => return Index.empty()
     }
     if index.version != FORMAT { return Index.empty() }
-    // They are drawn as they are.
-    for i in 0..index.games.len() { index.games[i].title = plain(index.games[i].title) }
+    // Older versions wrote `???` for names in other scripts, and titles are drawn as they are.
+    for i in 0..index.games.len() { index.games[i].title = title_from(index.games[i].file) }
     index
 }
 
@@ -233,7 +233,7 @@ priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
                 app.report("Already in the library", false)
                 return
             }
-            let title = plain(title_of(file.name))
+            let title = title_from(file.name)
             let game = Game { id, title, file: move file.name, system, size, played: app.wall().utc }
             app.index.games.insert(0, move game) catch { NotFound {} => return }
             app.added += 1

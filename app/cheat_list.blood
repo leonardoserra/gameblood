@@ -112,7 +112,7 @@ fn Index.game_of_list(index: Index, name: str) -> Option<u64> {
         }
     }
     if best.is_some() { return best }
-    let title = std.text.ascii_lower_str(plain(title_of(name)))
+    let title = std.text.ascii_lower_str(title_from(name))
     index.games.find_index { game => std.text.ascii_lower_str(game.title) == title }
 }
 
