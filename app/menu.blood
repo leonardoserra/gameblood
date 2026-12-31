@@ -55,6 +55,8 @@ priv fn row(label: str, action: Action) -> Row { Row { label: label.clone(), val
 const ROW: f32 = 44.0
 priv const LEAST_ROW: f32 = 38.0
 priv const MENU_ROWS: u64 = 8
+/// However long the list is, a finger finds the scroll bar.
+priv const LEAST_BAR: f32 = 32.0
 
 /// The lines of the menu or a question.
 fn App.rows(app: App) -> Vec<Row> {
@@ -133,21 +135,36 @@ fn App.room(app: App) -> Rect {
 
 fn App.row(app: App, i: u64) -> Rect {
     let room = app.room()
+    if app.view.long() { return long_row(Rect { y: room.y - app.scroll + ROW * i.to_f32(), ..room }) }
     let count = app.row_count()
-    match app.view {
-        .Sheet => list_row(room, 264.0, count + 1, i + 1)
-        .Cheats => {
-            cheat_row(Rect { y: room.y - app.scroll + ROW * i.to_f32(), ..room })
-        }
-        _ => list_row(room, 264.0, count, i)
-    }
+    if app.view == .Sheet { list_row(room, 264.0, count + 1, i + 1) } else { list_row(room, 264.0, count, i) }
 }
 
 /// A row at the top of `place`. The names are long.
-fn cheat_row(place: Rect) -> Rect { list_row(Rect { h: ROW, ..place }, 420.0, 1, 0) }
+fn long_row(place: Rect) -> Rect { list_row(Rect { h: ROW, ..place }, 420.0, 1, 0) }
 
-/// How far the cheats scroll.
-fn App.cheats_end(app: App) -> f32 { std.f32.max(ROW * (app.cheats.len() + 1).to_f32() - app.room().h, 0.0) }
+/// How far a long list scrolls.
+fn App.list_end(app: App) -> f32 { std.f32.max(ROW * app.row_count().to_f32() - app.room().h, 0.0) }
+
+/// The scroll bar of a long list, while there is something to scroll.
+fn App.scroll_bar(app: App) -> Option<Rect> {
+    if !app.view.long() { return .None }
+    let room = app.room()
+    let end = app.list_end()
+    let height = std.f32.max(room.h * (room.h / (room.h + end)), std.f32.min(LEAST_BAR, room.h))
+    let way = room.h - height
+    if way <= 0.0 { return .None }
+    let row = app.row_box(0)
+    .Some(Rect { x: row.x + row.w + 5.0, y: room.y + way * (app.scroll / end), w: 3.0, h: height })
+}
+
+/// Brings the scroll bar to a finger that holds it.
+fn App.pull_bar(mut app: App, y: f32) {
+    let .Some(bar) = app.scroll_bar() else { return }
+    let room = app.room()
+    app.spare()
+    app.scroll_to((y - app.press.grip - room.y) / (room.h - bar.h) * app.list_end())
+}
 
 /// What a row fills when it is pressed or has the outline, and where a touch hits it.
 fn App.row_box(app: App, i: u64) -> Rect {
@@ -157,12 +174,12 @@ fn App.row_box(app: App, i: u64) -> Rect {
 
 fn App.mark_row(mut app: App, i: u64) { app.mark(app.row_box(i)) }
 
-/// The first cheat that is not scrolled out of the room.
-priv fn App.select_in_sight(mut app: App) { app.selected = std.num.min((app.scroll / ROW).ceil().to_u64(), app.cheats.len()) }
+/// The first row that is not scrolled out of the room.
+priv fn App.select_in_sight(mut app: App) { app.selected = std.num.min((app.scroll / ROW).ceil().to_u64(), app.row_count() - 1) }
 
 /// Scrolls to a row that is out of sight.
 fn App.show_row(mut app: App, i: u64) {
-    if app.view != .Cheats { return }
+    if !app.view.long() { return }
     let row = app.row(i)
     let room = app.room()
     app.scroll_into(room.y - row.y, row.y + row.h - room.y - room.h)
@@ -183,7 +200,7 @@ fn App.go_in_list(mut app: App, to: Move) {
     let doomed = app.doomed
     app.spare()
     // In the menu the colour of a row has shown where one is. Here the first key does it, and nothing else.
-    if app.view == .Cheats && !app.outline && to != .Back {
+    if app.view.long() && !app.outline && to != .Back {
         app.outline = true
         let row = app.row(app.selected)
         let room = app.room()
@@ -214,7 +231,12 @@ fn App.go_in_list(mut app: App, to: Move) {
             if !app.can_doom(app.selected) { return }
             app.doom(app.selected)
         }
-        .Left | .Right => return
+        .Left | .Right => {
+            if !app.view.long() { return }
+            // One page, without going round.
+            let page = std.num.max((app.room().h / ROW).to_u64(), 1)
+            app.selected = if to == .Left { std.num.max(app.selected, page) - page } else { std.num.min(app.selected + page, count - 1) }
+        }
     }
     app.outline = true
     app.mark_all()

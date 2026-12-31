@@ -331,15 +331,20 @@ const feed = step => { feeding = feeding.then(step).catch(trapped) }
 const give = async (kind, what, data) => {
   const size = data?.size ?? data?.length ?? 0
   if (app.emu_open(handle, kind, ...name(what), Math.min(size, 0xffffffff))) {
-    for (let at = 0; at < size; at += PIECE) {
-      let next = data
-      try { next = data.size ? new Uint8Array(await data.slice(at, at + PIECE).arrayBuffer()) : data.subarray(at, at + PIECE) } catch {
-        // A file that cannot be read counts as empty.
-        return give(kind ? 4 : 0, what)
-      }
+    // Opened once: on Android every slice would ask another process several times.
+    const reader = data?.stream?.().getReader()
+    let rest = reader ? new Uint8Array(0) : data
+    for (let at = 0; at < size;) {
+      if (!rest.length) try { rest = (await reader.read()).value } catch { rest = null }
+      // Broken off, or shorter than it was. A file then counts as empty.
+      if (!rest) return give(kind ? 4 : 0, what)
+      const next = rest.subarray(0, Math.min(PIECE, size - at))
       bytes().set(next, piece)
       if (!app.emu_chunk(handle, piece, next.length)) break
+      rest = rest.subarray(next.length)
+      at += next.length
     }
+    quiet(reader?.cancel())
     app.emu_close(handle)
   }
   act()

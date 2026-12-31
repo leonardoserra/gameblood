@@ -16,6 +16,8 @@ enum Target {
     Add
     Card(u64)
     Row(u64)
+    /// The scroll bar of a long list, or the place beside it.
+    Bar
 }
 
 /// The one pointer that counts outside the game.
@@ -31,16 +33,20 @@ struct Press {
     since: f64
     /// Scrolled since the last tick.
     way: f32
+    /// How far below the upper end of the scroll bar the finger holds it.
+    grip: f32
 }
 
 const NAME_LINE: f32 = 20.0
 priv const SLOP: f32 = 10.0
+/// The scroll bar can be touched so far to the right of the texts of the rows.
+priv const BAR_ZONE: f32 = 40.0
 priv const LONG_PRESS: f64 = 450.0
 /// A glide loses two thirds of its speed in this many ms, and ends below `SLOWEST`.
 priv const GLIDE: f64 = 325.0
 priv const SLOWEST: f32 = 0.03
 
-fn Press.none() -> Press { Press { active: false, id: 0, x: 0.0, y: 0.0, target: .Nothing, moved: false, since: NEXT_TICK, way: 0.0 } }
+fn Press.none() -> Press { Press { active: false, id: 0, x: 0.0, y: 0.0, target: .Nothing, moved: false, since: NEXT_TICK, way: 0.0, grip: 0.0 } }
 
 fn App.shelf(app: App) -> Shelf {
     shelf(app.screen, if app.index.games.len() == 0 { lcd_size(.Color) } else { lcd_size(app.index.games[0].system) })
@@ -83,13 +89,13 @@ fn App.hint_box(app: App) -> Rect {
     Rect { x: safe.x + (safe.w - width) / 2.0, y: app.screen.floor() - NAME_LINE - 8.0 - height, w: width, h: height }
 }
 
-fn App.scrolls(app: App) -> bool { app.view == .Library || app.view == .Cheats }
+fn App.scrolls(app: App) -> bool { app.view == .Library || app.view.long() }
 
 fn App.scroll_to(mut app: App, to: f32) {
-    let list = app.view == .Cheats
+    let list = app.view.long()
     // The place in the cheats, which are not in front.
     if app.machine.len() != 0 && !list { return }
-    let y = std.f32.clamp(to, 0.0, if list { app.cheats_end() } else { app.shelf().end(app.screen, app.index.games.len()) })
+    let y = std.f32.clamp(to, 0.0, if list { app.list_end() } else { app.shelf().end(app.screen, app.index.games.len()) })
     if y == app.scroll { return }
     app.scroll = y
     if list { app.mark(app.room()) } else if app.view == .Library { app.mark_all() }
@@ -127,6 +133,10 @@ fn App.glide(mut app: App, passed: f64) -> bool {
 
 fn App.target(app: App, x: f32, y: f32) -> Target {
     if app.view != .Library {
+        if app.scroll_bar() is .Some(_) {
+            let row = app.row(0)
+            if (Rect { x: row.x + row.w, w: BAR_ZONE, ..app.room() }).contains(x, y) { return .Bar }
+        }
         if !app.room().contains(x, y) { return .Nothing }
         let first = app.row_box(0)
         let i = std.f32.max((y - first.y) / first.h, 0.0).to_u64()
@@ -160,14 +170,23 @@ fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
         // A finger that stops a glide or takes `Delete` away chooses nothing.
         let spares = app.doomed is .Some(i) && target != .Row(i)
         if spares { app.spare() }
-        app.press = Press { active: true, id, x, y, target, moved: spares || app.fling != 0.0, since: NEXT_TICK, way: 0.0 }
+        app.press = Press { active: true, id, x, y, target, moved: spares || app.fling != 0.0, since: NEXT_TICK, way: 0.0, grip: 0.0 }
         app.fling = 0.0
+        if target == .Bar && app.scroll_bar() is .Some(bar) {
+            let held = y >= bar.y && y < bar.y + bar.h
+            app.press.grip = if held { y - bar.y } else { bar.h / 2.0 }
+            if !held { app.pull_bar(y) }
+        }
         app.mark_press()
         return
     }
     if !app.press.active || app.press.id != id { return }
     if phase == 1 {
         if !app.scrolls() { return }
+        if app.press.target == .Bar {
+            app.pull_bar(y)
+            return
+        }
         if !app.press.moved && std.f32.hypot(x - app.press.x, y - app.press.y) < SLOP { return }
         if !app.press.moved { app.mark_press() }
         app.press.moved = true
@@ -188,18 +207,22 @@ fn App.touch_list(mut app: App, id: u32, phase: u32, x: f32, y: f32) {
         .Row(i) => app.choose(i)
         // Beside the list: back to where one came from.
         .Nothing => if app.view != .Library { app.go(.Back) }
+        .Bar => {}
     }
 }
 
-/// The row under the finger changes its look.
-priv fn App.mark_press(mut app: App) { if app.press.target is .Row(i) { app.mark_row(i) } }
+/// What is under the finger changes its look.
+priv fn App.mark_press(mut app: App) {
+    if app.press.target is .Row(i) { app.mark_row(i) }
+    if app.press.target == .Bar && app.scroll_bar() is .Some(bar) { app.mark(bar) }
+}
 
 /// What a long press or a right click does.
 priv fn App.hold(mut app: App, target: Target) {
     match target {
         .Card(i) => app.show_sheet(app.index.games[i].id, false)
         .Row(i) => if app.can_doom(i) { app.doom(i) }
-        .Add | .Nothing => {}
+        .Add | .Bar | .Nothing => {}
     }
 }
 
@@ -209,7 +232,7 @@ fn App.hold_press(mut app: App) -> f64 {
     match app.press.target {
         .Card(_) => {}
         .Row(i) => if !app.can_doom(i) { return 0.0 }
-        .Add | .Nothing => return 0.0
+        .Add | .Bar | .Nothing => return 0.0
     }
     if app.press.since < 0.0 { app.press.since = app.now }
     let left = app.press.since + LONG_PRESS - app.now

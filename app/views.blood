@@ -197,7 +197,7 @@ priv fn App.draw_rows(app: App, whole: Canvas, mut pixels: [u8]) {
     // Rows that are scrolled half out of the room end at its edge.
     let canvas = Canvas { clip: whole.clip.meet(area_of(room, whole.scale)), ..whole }
     let tint = accent(if app.view == .Sheet { app.sheet_system() } else { app.system })
-    if app.view == .Cheats { whole.line(mut pixels, cheat_row(Rect { y: room.y - ROW, ..room }), "< Cheats", 2.0, DIM, .Left) }
+    if app.view == .Cheats { whole.line(mut pixels, long_row(Rect { y: room.y - ROW, ..room }), "< Cheats", 2.0, DIM, .Left) }
     // Only what is in sight: there may be thousands.
     let top = app.row(0)
     let from = std.f32.max((canvas.clip.top.to_f32() / canvas.scale - top.y) / top.h, 0.0).to_u64()
@@ -211,7 +211,7 @@ priv fn App.draw_rows(app: App, whole: Canvas, mut pixels: [u8]) {
         if app.press.active && !app.press.moved && app.press.target == .Row(i) {
             canvas.round(mut pixels, area_of(ring, canvas.scale), 10.0, if app.view == .Sheet { CARD } else { FILL })
         }
-        let chosen = i == app.selected && (app.outline || app.view != .Cheats)
+        let chosen = i == app.selected && (app.outline || !app.view.long())
         if chosen && app.outline { canvas.ring(mut pixels, area_of(ring, canvas.scale), 10.0, 2.0, tint) }
         let button = Rect { x: rect.x + rect.w - canvas.wide(line.value) - 24.0, y: rect.y + 7.0, w: canvas.wide(line.value) + 24.0, h: rect.h - 14.0 }
         // A switch does not break the name in another place.
@@ -226,11 +226,8 @@ priv fn App.draw_rows(app: App, whole: Canvas, mut pixels: [u8]) {
             }
         }
     }
-    if app.view == .Cheats && app.cheats_end() > 0.0 {
-        let share = room.h / (room.h + app.cheats_end())
-        let row = app.row_box(0)
-        let bar = Rect { x: row.x + row.w + 5.0, y: room.y + app.scroll * share, w: 3.0, h: room.h * share }
-        canvas.round(mut pixels, area_of(bar, canvas.scale), 1.5, HINT)
+    if app.scroll_bar() is .Some(bar) {
+        canvas.round(mut pixels, area_of(bar, canvas.scale), 1.5, if app.press.active && app.press.target == .Bar { tint } else { HINT })
     }
 }
 

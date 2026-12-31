@@ -16,6 +16,9 @@ enum View {
     Cheats
 }
 
+/// Its rows have their full height, scroll in the room and stand under a title.
+fn View.long(view: View) -> bool { view == .Cheats }
+
 /// For which game stored values are on their way.
 @derive(Copy, Eq)
 enum Waiting {
@@ -322,7 +325,7 @@ fn App.settle(mut app: App) {
         app.tell(.Below, if below { 1 } else { 0 })
     }
     // The room or the list may have become smaller.
-    if app.view == .Cheats { app.scroll_to(app.scroll) }
+    if app.view.long() { app.scroll_to(app.scroll) }
     if app.visible && app.ready && (app.view == .Library || app.view == .Sheet) { app.find_covers() }
 }
 

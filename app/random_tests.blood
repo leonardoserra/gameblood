@@ -17,7 +17,7 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
                     let at = p.app.layout()
                     [at.cross, at.a, at.b, at.start, at.menu][r.below(5)]
                 }
-                _ => p.app.row(r.below(p.app.row_count()))
+                _ => if p.app.scroll_bar().is_some() && r.below(3) == 0 { beside_rows(p) } else { p.app.row(r.below(p.app.row_count())) }
             }
             let id = r.below(2).to_u32()
             p.finger(id, 0, rect.x + rect.w * r.unit_f32(), rect.y + rect.h * r.unit_f32())
@@ -78,6 +78,26 @@ test "whatever happens, drawing only what changed leaves nothing old on the scre
             assert "seed $seed step $step $same" == "seed $seed step $step true"
         }
     }
+}
+
+test "whatever happens in a long list, drawing only what changed leaves nothing old on the screen" {
+    let held: u64 = 0
+    // The sessions above are seldom in a list that scrolls, and never stay there for long.
+    for seed in 0..80u64 {
+        let r = std.rand.seeded(seed)
+        let p = with_cheats(many_codes(40))
+        p.resize(320, 480, 1, 1.3125, [0.0, 0.0, 0.0, 0.0], 0)
+        for step in 0..12u64 {
+            anything(mut p, mut r, step.to_u8() + 2)
+            if p.app.press.target == .Bar { held += 1 }
+            let parts = p.pixels.clone()
+            p.app.mark_all()
+            while p.draw() != 0 {}
+            let same = parts == p.pixels
+            assert "seed $seed step $step $same" == "seed $seed step $step true"
+        }
+    }
+    assert held > 10
 }
 
 test "whatever comes between, a list reaches the game with its name or the one that runs, and no other" {
