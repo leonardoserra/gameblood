@@ -3,11 +3,29 @@ namespace tool
 priv const PAGE: str = "<title>{name}</title>icon-16.png icon-32.png<script id=\"wasm\" type=\"text/plain\"></script><script src=\"page.js\"></script>"
 priv const WORKER: str = "const FILES = [], VERSION = ''\n"
 
+fn some_module() -> Vec<u8> {
+    let module: Vec<u8> = []
+    for i in 0..100000u32 { module.push((i * 7919 >> 7).to_u8()) }
+    module
+}
+
 test "name, tab icons, script and module stand in the page" {
-    let page = packed_page(PAGE, "go('$$&')", [0, 97, 115, 109])?
+    let module = some_module()
+    let page = packed_page(PAGE, "go('$$&')", packed_module(module))?
     assert page.starts_with("<title>${app.NAME}</title>data:image/png;base64,iVBOR")
-    assert page.ends_with("<script id=\"wasm\" type=\"text/plain\">AGFzbQ==</script><script>\ngo('$$&')</script>")
+    let parts: Vec<str> = []
+    for part in page.split("<script id=\"wasm\" type=\"text/plain\">") { parts.push(part.clone()) }
+    let end = "</script><script>\ngo('$$&')</script>"
+    assert parts.len() == 2 && parts[1].ends_with(end)
+    let packed = std.enc.base64_decode_vec(std.bytes.of_str(parts[1][..parts[1].len() - end.len()]), .Standard)?
+    assert packed.len() < module.len()
+    assert std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options.default())? == module
     assert !page.contains(".png")
+}
+
+test "the same module gives the same page" {
+    let module = some_module()
+    assert packed_page(PAGE, "", packed_module(module))? == packed_page(PAGE, "", packed_module(module))?
 }
 
 test "a script that would end early and a page without a place for it are refused" {

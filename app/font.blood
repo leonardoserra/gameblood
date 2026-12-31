@@ -163,24 +163,90 @@ fn wrap(text: str, width: i32) -> Vec<str> {
     lines
 }
 
+/// Other scripts in Latin letters: cells of equal size, filled up with dots.
+/// From U+0386, 2 each.
+priv const GREEK: str = "A.-.E.I.I...O...Y.O.i.A.V.G.D.E.Z.I.ThI.K.L.M.N.X.O.P.R...S.T.Y.F.ChPsO.I.Y.a.e.i.i.y.a.v.g.d.e.z.i.thi.k.l.m.n.x.o.p.r.s.s.t.y.f.chpso.i.y.o.y.o."
+/// From U+0400, 3 each.
+priv const CYRILLIC: str = "E..E..Dj.G..E..Dz.I..I..J..Lj.Nj.C..K..I..U..Dz.A..B..V..G..D..E..Zh.Z..I..J..K..L..M..N..O..P..R..S..T..U..F..H..C..Ch.Sh.Sch...Y.....E..Yu.Ya.a..b..v..g..d..e..zh.z..i..j..k..l..m..n..o..p..r..s..t..u..f..h..c..ch.sh.sch...y.....e..yu.ya.e..e..dj.g..e..dz.i..i..j..lj.nj.c..k..i..u..dz."
+/// From U+30A1 and, the same once more, from U+3041, 3 each.
+priv const KANA: str = "a..a..i..i..u..u..e..e..o..o..ka.ga.ki.gi.ku.gu.ke.ge.ko.go.sa.za.shiji.su.zu.se.ze.so.zo.ta.da.chiji.tsutsuzu.te.de.to.do.na.ni.nu.ne.no.ha.ba.pa.hi.bi.pi.fu.bu.pu.he.be.pe.ho.bo.po.ma.mi.mu.me.mo.ya.ya.yu.yu.yo.yo.ra.ri.ru.re.ro.wa.wa.wi.we.o..n..vu.ka.ke."
+/// The parts of a syllable from U+AC00 on.
+priv const HANGUL_FIRST: str = "g.kkn.d.ttr.m.b.pps.ss..j.jjchk.t.p.h."
+priv const HANGUL_MIDDLE: str = "a..ae.ya.yaeeo.e..yeoye.o..wa.waeoe.yo.u..wo.we.wi.yu.eu.ui.i.."
+priv const HANGUL_LAST: str = "..k.k.k.n.n.n.t.l.k.m.l.l.l.p.l.m.p.p.t.t.ngt.t.k.t.p.t."
+
+/// No place in `KANA`.
+priv const NO_KANA: u32 = 86
+
+priv fn add_cell(mut letters: Vec<u8>, table: str, size: u64, at: u32) {
+    let start = at.to_u64() * size
+    for i in start..start + size { if table.byte(i) != '.' { letters.push(table.byte(i)) } }
+}
+
+/// `at` and `before`, the letter in front of it, are places in `KANA`.
+priv fn add_kana(mut letters: Vec<u8>, at: u32, before: u32) {
+    let small_vowel = at < 10 && at % 2 == 0
+    let small_y = at == 66 || at == 68 || at == 70
+    let after_vowel = match before {
+        // Small tsu and n
+        34 | 82 | NO_KANA => false
+        _ => true
+    }
+    if after_vowel && (small_vowel || small_y) {
+        // It takes the place of the vowel: ki and a small ya are kya, fu and a small a are fa.
+        letters.truncate(letters.len() - 1)
+        match before {
+            // u, ku, gu: wi, kwa, gwa
+            5 | 14 | 15 => if small_vowel { letters.push('w') }
+            // shi, ji, chi, ji: sha, ja, cha, ja
+            22 | 23 | 32 | 33 => if small_y {
+                add_cell(mut letters, KANA, 3, (at - 66) * 2)
+                return
+            }
+            _ => {}
+        }
+    } else if before == 34 {
+        // A small tsu doubles the letter after it.
+        letters.push(KANA.byte(at.to_u64() * 3))
+    }
+    // The small tsu itself is not written.
+    if at != 34 { add_cell(mut letters, KANA, 3, at) }
+}
+
 /// The text in letters that the font has.
 fn plain(text: str) -> str {
     let letters: Vec<u8> = []
+    let before = NO_KANA
     for letter in text.chars() {
         let code: u32 = letter
-        if code >= 0xc0 && code < 0x180 {
+        let kana = if code >= 0x3041 && code < 0x3097 { code - 0x3041 } else if code >= 0x30a1 && code < 0x30f7 { code - 0x30a1 } else { NO_KANA }
+        if kana != NO_KANA {
+            add_kana(mut letters, kana, before)
+        } else if code >= 0xc0 && code < 0x180 {
             letters.push(PLAIN.byte((code - 0xc0).to_u64()))
-        } else if code >= 0x300 && code < 0x370 {
-            // An accent of its own, as in the file names of a Mac.
-            continue
-        } else {
-            letters.push(match code {
+        } else if code >= 0x386 && code < 0x3cf {
+            add_cell(mut letters, GREEK, 2, code - 0x386)
+        } else if code >= 0x400 && code < 0x460 {
+            add_cell(mut letters, CYRILLIC, 3, code - 0x400)
+        } else if code >= 0xac00 && code < 0xd7a4 {
+            let syllable = code - 0xac00
+            add_cell(mut letters, HANGUL_FIRST, 2, syllable / 588)
+            add_cell(mut letters, HANGUL_MIDDLE, 3, syllable % 588 / 28)
+            add_cell(mut letters, HANGUL_LAST, 2, syllable % 28)
+        } else if !(code >= 0x300 && code < 0x370 || code == 0x30fc) {
+            // Not an accent of its own, as in the file names of a Mac, and not the sign for a long vowel.
+            // Japanese keyboards write wide letters.
+            let near = if code >= 0xff01 && code < 0xff5f { code - 0xfee0 } else { code }
+            letters.push(match near {
+                // The last one is the dot between Japanese words.
+                0xa0 | 0x3000 | 0x30fb => ' '
                 0x2018 | 0x2019 => '\''
                 0x201c | 0x201d => '"'
                 0x2013 | 0x2014 => '-'
-                _ => if code >= 0x20 && code < 0x7f { code.to_u8() } else { '?' }
+                _ => if near >= 0x20 && near < 0x7f { near.to_u8() } else { '?' }
             })
         }
+        before = kana
     }
     std.text.from_utf8_lossy(letters)
 }

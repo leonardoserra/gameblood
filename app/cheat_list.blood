@@ -32,9 +32,12 @@ fn read_cheat_list(bytes: [u8]) -> Vec<Cheat> {
     if list.version != CHEATS_VERSION { return [] }
     let cheats = list.cheats
     // They are drawn as they are.
-    for i in 0..cheats.len() { cheats[i].name = shortened(plain(cheats[i].name).trim()) }
+    for i in 0..cheats.len() { cheats[i].name = drawn_name(cheats[i].name) }
     cheats
 }
+
+/// Shortened at the end: one letter of another script may become several.
+priv fn drawn_name(name: str) -> str { shortened(plain(name).trim()) }
 
 fn write_cheat_list(cheats: Vec<Cheat>) -> Vec<u8> {
     let out: buf<u8> = std.buf.new<u8>()
@@ -56,7 +59,7 @@ fn add_codes(mut cheats: Vec<Cheat>, text: [u8], system: System) -> Added {
     let full = for cheat in read.cheats {
         let place = cheats.find_index { known => known.codes == cheat.codes }
         if place.is_none() {
-            let name = plain(cheat.name)
+            let name = drawn_name(cheat.name)
             if name == "" {
                 name = "Cheat $number"
                 // Nothing leaves the list here, so all numbers below stay taken.

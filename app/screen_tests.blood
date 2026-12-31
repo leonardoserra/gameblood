@@ -259,7 +259,7 @@ test "the LCD lies on whole pixels of the device" {
 
 test "titles lose accents and are cut to their room" {
     assert plain("Pokémon Übung Ł") == "Pokemon Ubung L"
-    assert plain("ゼルダ").len() == 3
+    assert plain("ゼルダ") == "zeruda"
     let long = "Super Jacked Up Tomato Face Johnson"
     let short = fit(long, 100)
     assert short.ends_with("..") && text_width(short) <= 100 && fit("Tetris", 100) == "Tetris"
@@ -268,6 +268,43 @@ test "titles lose accents and are cut to their room" {
     for width in 20..text_width(word) {
         let cut = fit(word, width)
         assert text_width(cut) <= width && text_width(word[..cut.len() - 1]) + 6 > width
+    }
+}
+
+test "names in other scripts are written in Latin letters" {
+    let wrong = ""
+    for (name, seen) in [
+        ("ポケットモンスター 赤", "pokettomonsuta ?")
+        ("ゼルダの伝説 夢をみる島", "zerudano?? ?omiru?")
+        ("ファイナルファンタジー", "fainarufantaji")
+        ("ウィザードリィ・クォーツ", "wizadori kwotsu")
+        ("きゃりーぱみゅ しゃちょう ひゃく", "kyaripamyu shachou hyaku")
+        ("チェス ジャンプ ティ ヴァ", "chesu janpu ti va")
+        ("ー", ""), ("ゃ", "ya"), ("ッ", ""), ("んゃ", "nya"), ("Aァ", "Aa")
+        ("Тетрис Ёжик Щука", "Tetris Ezhik Schuka"), ("Объект мышь", "Obekt mysh"), ("Гра їжак є", "Gra izhak e")
+        ("Τέτρις Θησέας Ψυχή", "Tetris Thiseas Psychi")
+        ("젤다의 전설", "jeldaui jeonseol"), ("포켓몬스터 골드", "poketmonseuteo goldeu")
+        ("ＡＢＣ　１", "ABC 1"), ("赤", "?"), ("Pokémon Übung", "Pokemon Ubung")
+    ] {
+        if plain(name) != seen { wrong = "$wrong | $name: ${plain(name)}" }
+    }
+    assert wrong == ""
+}
+
+test "no letter of any script stops the app" {
+    let texts: Vec<str> = []
+    // All numbers but the halves of a pair in UTF-16, which are no letters.
+    for first in 0..0x2ffffu32 / 64 + 1 {
+        let text = ""
+        for code in first * 64..first * 64 + 64 {
+            if std.text.Char.check(code) is .Some(letter) { std.text.push_char(mut text, letter) }
+        }
+        texts.push(text)
+    }
+    for text in ["ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "っ", "ゃ", "ゅ", "ょ", "ゎ", "ァ", "ィ", "ゥ", "ェ", "ォ", "ッ", "ャ", "ュ", "ョ", "ヮ", "ヵ", "ヶ"] { texts.push("${text}きか") }
+    for text in texts {
+        let seen = plain(text)
+        for i in 0..seen.len() { assert seen.byte(i) >= 0x20 && seen.byte(i) <= 0x7e }
     }
 }
 

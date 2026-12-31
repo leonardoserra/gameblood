@@ -939,6 +939,13 @@ test "the answer to another question is not the list" {
     assert kept_of(p, 1) == 4
 }
 
+test "a name in another script is as long as any other, before and after a new start" {
+    let cheats: Vec<Cheat> = []
+    let _ = add_codes(mut cheats, std.bytes.of_str("${"쫓".repeat(40)}\n019900C1\n\u{3000}\n019800C1"), .Pocket)
+    assert cheats.len() == 2 && cheats[0].name == "jjot".repeat(10) && cheats[1].name == "Cheat 1"
+    assert read_cheat_list(write_cheat_list(cheats)) == cheats
+}
+
 test "stored names are cleaned and kept, whatever they are" {
     let names = ["", " ", " a\u{e9}", "   \u{e9} b", "\n", "\u{65e5}\u{672c}", "\u{1f600} x", "\t\u{a0}\u{e9}", " ".repeat(5000), "a b ".repeat(5000), "b".repeat(20000)]
     let cheats: Vec<Cheat> = []

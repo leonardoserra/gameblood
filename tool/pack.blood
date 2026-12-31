@@ -8,8 +8,11 @@ struct Unpackable {
     reason: str
 }
 
-/// Puts name, tab icons, script and module into the page, which then needs no other file.
-fn packed_page(page: str, script: str, module: [u8]) -> str fails { image.Error, Unpackable } {
+/// The module as it lies in the page, about a third of its size. `start` in `web/page.js` unpacks it.
+fn packed_module(module: [u8]) -> Vec<u8> { std.compress.deflate.deflate_zlib_level(module, 9) }
+
+/// Puts name, tab icons, script and the packed module into the page, which then needs no other file.
+fn packed_page(page: str, script: str, packed: [u8]) -> str fails { image.Error, Unpackable } {
     // Each of them changes where the script ends in the page, in capitals too.
     let small = std.text.ascii_lower_str(script)
     for bad in ["</script", "<script", "<!--"] {
@@ -23,7 +26,7 @@ fn packed_page(page: str, script: str, module: [u8]) -> str fails { image.Error,
     }
     let with_script = replaced(named, "<script src=\"page.js\">", "<script>\n$script")?
     let place = "<script id=\"wasm\" type=\"text/plain\">"
-    replaced(with_script, place, "$place${std.enc.base64_str(module, .Standard)}")?
+    replaced(with_script, place, "$place${std.enc.base64_str(packed, .Standard)}")?
 }
 
 /// `old` must occur exactly once.
@@ -73,10 +76,10 @@ fn packed_worker(worker: str, files: [File]) -> str fails { Unpackable } {
     replaced(worker, "const FILES = [], VERSION = ''", "const FILES = [$list\n], VERSION = '${version[..16]}'")?
 }
 
-/// All files of the web page. The first one is the page.
-fn site(page: str, script: str, worker: str, module: [u8]) -> Vec<File> fails { image.Error, Unpackable } {
+/// All files of the web page, with the packed module. The first one is the page.
+fn site(page: str, script: str, worker: str, packed: [u8]) -> Vec<File> fails { image.Error, Unpackable } {
     let files = [
-        File { name: "index.html", data: std.bytes.of_str(packed_page(page, script, module)?) }
+        File { name: "index.html", data: std.bytes.of_str(packed_page(page, script, packed)?) }
         File { name: "manifest.webmanifest", data: std.bytes.of_str(manifest()) }
         File { name: "icon-180.png", data: image.png_encode(icon(180, 0))? }
         File { name: "icon-192.png", data: image.png_encode(icon(192, 0))? }
@@ -95,9 +98,10 @@ fn pack(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
     let script = std.text.from_utf8_lossy(std.sys.Fs.read("web/page.js")?)
     let worker = std.text.from_utf8_lossy(std.sys.Fs.read("web/sw.js")?)
     let module = std.sys.Fs.read("build/app.wasm")?
-    let files = site(page, script, worker, module)?
+    let packed = packed_module(module)
+    let files = site(page, script, worker, packed)?
     let size = files[0].data.len()
-    std.sys.Stdio.write_out("module ${module.len()} bytes, script ${script.len()}, page $size of $LARGEST_PAGE\n")?
+    std.sys.Stdio.write_out("module ${module.len()} bytes, ${packed.len()} in the page, script ${script.len()}, page $size of $LARGEST_PAGE\n")?
     if size > LARGEST_PAGE { fail Unpackable { reason: "the page is too large" } }
     std.sys.Fs.make_dir_all(folder)?
     for file in files { std.sys.Fs.write("$folder/${file.name}", file.data)? }
