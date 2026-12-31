@@ -101,7 +101,7 @@ test "every control and the picture stand where they were designed" {
         (1073.0, 502.0, 2.15, .Color, [276.0, 17.0, 521.0, 469.0, 26.0, 176.0, 150.0, 976.0, 183.0, 74.0, 894.0, 245.0, 0.0, 0.0, 0.0, 0.0, 0.0, 458.0])
         (1073.0, 502.0, 2.15, .Advance, [201.0, 28.0, 670.0, 447.0, 26.0, 176.0, 150.0, 976.0, 183.0, 74.0, 894.0, 245.0, 26.0, 124.0, 150.0, 894.0, 155.0, 458.0])
         (841.0, 673.0, 2.4, .Advance, [120.0, 22.0, 600.0, 400.0, 21.0, 496.0, 125.0, 760.0, 504.0, 62.0, 688.0, 551.0, 21.0, 444.0, 125.0, 688.0, 133.0, 629.0])
-        (502.0, 490.0, 2.15, .Advance, [84.0, 8.0, 335.0, 223.0, 22.0, 292.0, 150.0, 408.0, 302.0, 74.0, 322.0, 358.0, 22.0, 240.0, 150.0, 322.0, 160.0, 454.0])
+        (502.0, 490.0, 2.15, .Advance, [54.0, 6.0, 393.0, 262.0, 21.0, 326.0, 120.0, 423.0, 334.0, 60.0, 354.0, 378.0, 21.0, 274.0, 120.0, 354.0, 129.0, 454.0])
         (1280.0, 720.0, 1.0, .Color, [240.0, 0.0, 800.0, 720.0, 6.0, 286.0, 148.0, 1204.0, 293.0, 73.0, 1123.0, 354.0, 0.0, 0.0, 0.0, 0.0, 0.0, 654.0])
         (1280.0, 720.0, 1.0, .Advance, [160.0, 40.0, 960.0, 640.0, 6.0, 286.0, 148.0, 1204.0, 293.0, 73.0, 1123.0, 354.0, 6.0, 212.0, 148.0, 1123.0, 154.0, 654.0])
     ]
@@ -124,6 +124,17 @@ test "a nearly square page is held the way that suits the pictures of all consol
         for (system, expected) in [(System.Color, color), (.Advance, advance)] {
             let at = layout(s, lcd_size(system), false)
             assert (at.panel.w > 0.0) == upright && (at.lcd.w - expected).abs() < 0.1
+        }
+    }
+}
+
+test "the cross gives way before a picture does, in half of the screen of a computer" {
+    // Half of a Full HD screen and half of a laptop, with the widths of the LCDs of Color and Advance.
+    for (width, height, ratio, color, advance) in [(960.0f32, 950.0f32, 1.0f32, 640.0f32, 960.0f32), (720.0, 785.0, 2.0, 560.0, 720.0)] {
+        let s = Screen { width, height, scale: ratio, ratio, top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keys: true, in_safari: false }
+        for (system, least) in [(System.Color, color), (.Advance, advance)] {
+            let at = layout(s, lcd_size(system), false)
+            assert at.lcd.w >= least && at.cross.w >= 120.0 && at.cross.w < 150.0
         }
     }
 }

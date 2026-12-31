@@ -148,27 +148,25 @@ priv fn stacked(s: Screen, size: Size, floor: f32, above: Rect) -> Layout {
     let right = safe.x + safe.w
     let hint = s.hint()
     let side = if s.width < 350.0 { GAP } else { 16.0 }
-    let color = lcd_size(.Color)
-    let scale = lcd_scale(s, color, above, s.margin(), 0.0)
-    let tallest = color.height.to_f32() * scale
-    // What the LCD, the cross and the pills leave is shared evenly between them and the upper edge.
-    let free = floor - safe.y - tallest - PILL - 2.0 * hint
-    let k = std.f32.clamp(std.f32.min((safe.w - 2.0 * side - 24.0) / 310.0, (free - 3.0 * GAP) / 150.0), 0.8, 1.0)
-    let share = (free - 150.0 * k) / 3.0
+    let color = lcd_scale(s, lcd_size(.Color), above, s.margin(), 0.0)
+    let advance = lcd_scale(s, lcd_size(.Advance), Rect { h: above.h - SHOULDER - hint, ..above }, s.margin(), s.margin())
+    let tallest = lcd_size(.Color).height.to_f32() * color
+    // Above the cross each LCD has room, the one of the Advance with L under it. The cross gives way before they do.
+    let least = std.f32.max(tallest + 2.0 * GAP, lcd_size(.Advance).height.to_f32() * advance + 2.0 * s.margin() + SHOULDER + hint + SEAM)
+    let free = floor - safe.y - PILL - 2.0 * hint
+    let k = std.f32.clamp(std.f32.min((safe.w - 2.0 * side - 24.0) / 310.0, (free - least - GAP) / 150.0), 0.8, 1.0)
+    // What the taller LCD, the cross and the pills leave is shared evenly between them and the upper edge.
+    let share = (free - tallest - 150.0 * k) / 3.0
     let button = std.f32.max(74.0 * k, 60.0)
     let half = 75.0 * k
-    let y = safe.y + 2.0 * share + tallest + half
+    let y = safe.y + std.f32.max(2.0 * share + tallest, least) + half
     let cross = round_at(safe.x + side + 6.0 * k + half, y, 2.0 * half, 2.0 * half)
     let x = right - side - 4.0 * k - button / 2.0
     let a = round_at(x, y - 28.0 * k, button, button)
     let b = round_at(x - 86.0 * k, y + 28.0 * k, button, button)
     let (l, r) = shoulders(s, cross, a, b)
-    let room = Rect { h: cross.y - safe.y, ..safe }
-    if size == lcd_size(.Advance) {
-        room.h = l.y - safe.y
-        scale = lcd_scale(s, size, room, s.margin(), s.margin())
-    }
-    let lcd = lcd_in(s, size, room, scale)
+    let (first, scale) = if size == lcd_size(.Advance) { (l, advance) } else { (cross, color) }
+    let lcd = lcd_in(s, size, Rect { h: first.y - safe.y, ..safe }, scale)
     let middle = safe.x + safe.w / 2.0
     let row = floor - PILL / 2.0 - hint
     let pill = if s.keys { 88.0 } else { 72.0 }

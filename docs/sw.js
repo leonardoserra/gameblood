@@ -1,13 +1,13 @@
 'use strict'
 // Keeps one whole version for starts without a network, and nothing else. `tool pack` fills in the two values.
 const FILES = [
-  ['./', 'febf3228b037ff488ee09eca5639b3e8db61b0532ea892f6d2dcff00262dbe99'],
+  ['./', '228ac01bdf13137ea2afe1aaf37123e6a4b7036ef0279753924425e285891def'],
   ['manifest.webmanifest', 'aaaca836b4655b6accd1c64dd938c396e345947128b62ec092effe242debdbfd'],
   ['icon-180.png', '8bb67c527259da528b28e69e7b2f5923ca4a41d7112e3b1bc5f44f3215137563'],
   ['icon-192.png', 'e0f04da6ca4387b4f6240ce855252fda3188ad42809c1f908ba748c1ade7b1f8'],
   ['icon-512.png', '38ca8ec5ad78032497d8ca109c5c915cdbaef5b5e4ff3e371afdbfb2482f0831'],
   ['icon-maskable-512.png', 'cdc893072131e2bd0869e4bccddfee6dcef77f4c70b35697536026026bd4e881'],
-], VERSION = '76a4547444eb32ac'
+], VERSION = '9f330d36571e3c09'
 
 // All pages of one server share the caches, so the name begins with the folder.
 const OWN = registration.scope + '#', KEPT = OWN + VERSION
