@@ -55,6 +55,7 @@ priv fn App.draw_library(app: App, canvas: Canvas, mut pixels: [u8]) {
     if !app.ready { return }
     let count = app.index.games.len()
     if count == 0 { app.draw_empty(canvas, mut pixels) }
+    canvas.line(mut pixels, app.name_place(), "$NAME $VERSION", 1.6, HINT, .Center)
     let bottom = canvas.clip.bottom.to_f32() / canvas.scale
     let top = canvas.clip.top.to_f32() / canvas.scale
     for i in 0..count {
@@ -80,6 +81,8 @@ priv fn App.draw_card(app: App, canvas: Canvas, mut pixels: [u8], i: u64, card: 
     } else if known is .Some(c) && app.covers[c].pixels.len() == size.width * size.height {
         canvas.picture(mut pixels, area, app.covers[c].pixels, size, crop(size, card))
         canvas.cut_corners(mut pixels, area, 10.0)
+        // A black picture would not be seen.
+        canvas.ring(mut pixels, area, 10.0, 1.0, CARD)
     } else {
         canvas.round(mut pixels, area, 10.0, CARD)
         // While the cover is on its way there are no letters that would jump into a picture.
@@ -114,18 +117,10 @@ priv fn draw_plus(canvas: Canvas, mut pixels: [u8], round: Rect) {
 
 priv fn App.draw_empty(app: App, canvas: Canvas, mut pixels: [u8]) {
     let safe = app.screen.safe()
-    let middle = safe.y + safe.h / 2.0
-    canvas.line(mut pixels, Rect { y: middle + 24.0, h: 24.0, ..safe }, "Add a game", 2.0, TEXT, .Center)
-    canvas.line(mut pixels, Rect { y: middle + 56.0, h: 20.0, ..safe }, "GB  GBC  GBA  ZIP", 1.6, DIM, .Center)
-    if !app.screen.in_safari { return }
-    let width = std.f32.min(safe.w - 32.0, 300.0)
-    let lines = canvas.wrapped("First: Share > Add to Home Screen. Safari may delete games that were not opened for 7 days.", width, 1.6)
-    let y = app.screen.floor() - 20.0 * lines.len().to_f32() - 8.0
-    draw_lines(canvas, mut pixels, Rect { x: safe.x + (safe.w - width) / 2.0, y, w: width, h: 20.0 }, lines, 1.6, DIM)
-}
-
-priv fn Canvas.wrapped(canvas: Canvas, text: str, width: f32, size: f32) -> Vec<str> {
-    wrap(text, (width * canvas.scale).to_i32() / dot(size, canvas.scale))
+    let add = app.add_place()
+    canvas.line(mut pixels, Rect { y: add.y + 112.0, h: 24.0, ..safe }, "Add a game", 2.0, TEXT, .Center)
+    canvas.line(mut pixels, Rect { y: add.y + 144.0, h: 20.0, ..safe }, "GB  GBC  GBA  ZIP", 1.6, DIM, .Center)
+    draw_lines(canvas, mut pixels, Rect { h: 20.0, ..app.hint_box() }, app.hint(), 1.6, DIM)
 }
 
 /// `first` is the place of the first line.
@@ -245,7 +240,7 @@ priv fn Canvas.wide(canvas: Canvas, text: str) -> f32 { (text_width(text) * dot(
 /// Smaller when it is too long, and then in two lines if it has to be.
 priv fn Canvas.label(canvas: Canvas, mut pixels: [u8], rect: Rect, text: str, colour: u32) {
     let size: f32 = if canvas.wide(text) <= rect.w { 2.0 } else { 1.6 }
-    let first = canvas.wrapped(text, rect.w, size)[0].clone()
+    let first = wrap(text, dots(rect.w, size, canvas.scale))[0].clone()
     let rest = text[first.len()..].trim()
     if rest == "" {
         canvas.line(mut pixels, rect, first, size, colour, .Left)
@@ -299,6 +294,9 @@ fn App.note_box(app: App) -> Note {
         note = Note { line_height: 10.0, size: 1.0, space: 3.0, ..note }
         room = whole(lcd_size(app.system))
         scale = 1.0
+    } else if app.view == .Library {
+        // Above the name.
+        room.h -= NAME_LINE
     }
     let dot = dot(note.size, scale)
     let sides = 4.0 * note.space

@@ -18,8 +18,8 @@ pub fn emu_new(unix_ms: f64, offset_minutes: i32) -> u64 {
     }
 }
 
-/// The size in pixels of the buffer: css px x `scale`. The insets in css px. `kind`: 0 touch device, 1 desktop, 2
-/// iPhone or iPad in a browser tab.
+/// The size in pixels of the buffer: css px x `scale`. The insets in css px. `kind`: 1 with a mouse and
+/// keys, plus 2 on an iPhone or iPad in a browser tab.
 @export("emu_resize")
 pub fn emu_resize(h: u64, width: u32, height: u32, scale: f32, pixel_ratio: f32, top: f32, right: f32, bottom: f32, left: f32, kind: u32) {
     let .Some(app) = take(h) else { return }

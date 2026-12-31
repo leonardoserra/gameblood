@@ -1,20 +1,44 @@
 namespace tool
 
-priv const PAGE: str = "<b></b><script id=\"wasm\" type=\"text/plain\"></script><script src=\"page.js\"></script>"
+priv const PAGE: str = "<title>{name}</title>icon-16.png icon-32.png<script id=\"wasm\" type=\"text/plain\"></script><script src=\"page.js\"></script>"
+priv const WORKER: str = "const FILES = [], VERSION = ''\n"
 
-test "base64 as in the examples of RFC 4648" {
-    let examples = [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]
-    for (plain, coded) in examples { assert base64(std.bytes.of_str(plain)) == coded }
-    assert base64([0xfb, 0xff, 0xbf]) == "+/+/"
-}
-
-test "script and module stand in the page" {
-    assert packed_page(PAGE, "go('$$&')", [0, 97, 115, 109])? == "<b></b><script id=\"wasm\" type=\"text/plain\">AGFzbQ==</script><script>\ngo('$$&')</script>"
+test "name, tab icons, script and module stand in the page" {
+    let page = packed_page(PAGE, "go('$$&')", [0, 97, 115, 109])?
+    assert page.starts_with("<title>${app.NAME}</title>data:image/png;base64,iVBOR")
+    assert page.ends_with("<script id=\"wasm\" type=\"text/plain\">AGFzbQ==</script><script>\ngo('$$&')</script>")
+    assert !page.contains(".png")
 }
 
 test "a script that would end early and a page without a place for it are refused" {
     for (page, script) in [(PAGE, "'</script>'"), (PAGE, "'<!--'"), (PAGE, "'<script'"), (PAGE, "'</SCRIPT>'"), (PAGE, "'<Script'"), ("<script></script>", ""), ("$PAGE$PAGE", "")] {
-        let packed = try packed_page(page, script, [])
-        assert packed is .Err(_)
+        let packed: Option<str> = try packed_page(page, script, [])
+        assert packed is .None
     }
+}
+
+test "the service worker knows the hash of every file, and its version changes with each of them" {
+    let files = site(PAGE, "", WORKER, [1])?
+    let worker = std.text.from_utf8_lossy(files[6].data)
+    assert files.len() == 8 && files[6].name == "sw.js" && files[7].name == ".nojekyll"
+    for i in 0..6u64 {
+        let address = if i == 0 { "./" } else { files[i].name.clone() }
+        assert worker.contains("['$address', '${std.enc.hex_32(std.crypto.sha256(files[i].data))}'],")
+        let other: Vec<File> = []
+        for k in 0..6u64 { other.push(File { name: files[k].name.clone(), data: if k == i { [1] } else { files[k].data.clone() } }) }
+        let changed = packed_worker(WORKER, other)?
+        assert changed[changed.len() - 20..] != worker[worker.len() - 20..]
+    }
+}
+
+test "every icon in the manifest is a file of the page and has the size that stands there" {
+    let files = site(PAGE, "", WORKER, [])?
+    let named: u64 = 0
+    for file in files {
+        if !file.name.ends_with(".png") { continue }
+        let picture = image.png_decode(file.data, image.Caps.default(), .Libpng)?
+        assert picture.w == picture.h && file.name.ends_with("-${picture.w}.png")
+        if manifest().contains("{ \"src\": \"${file.name}\", \"sizes\": \"${picture.w}x${picture.w}\"") { named += 1 }
+    }
+    assert named == 3 && manifest().contains("\"name\": \"${app.NAME}\"")
 }

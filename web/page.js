@@ -76,7 +76,8 @@ const resize = () => {
   Object.assign(ui.canvas, { width: across, height: down })
   Object.assign(ui.canvas.style, { width: across / scale + 'px', height: down / scale + 'px' })
   const insets = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'].map(side => parseFloat(style[side]))
-  const kind = matchMedia('(hover: hover) and (pointer: fine)').matches ? 1 : navigator.standalone === false && navigator.maxTouchPoints > 0 ? 2 : 0
+  const mouse = matchMedia('(hover: hover) and (pointer: fine)').matches, tab = navigator.standalone === false && navigator.maxTouchPoints > 0
+  const kind = (mouse ? 1 : 0) | (tab ? 2 : 0)
   app.emu_resize(handle, across, down, scale, ratio, ...insets, kind)
   // Now, because a canvas is empty after it got a new size.
   place = undefined
@@ -204,7 +205,7 @@ const QUEUE = `registerProcessor('queue', class extends AudioWorkletProcessor {
 })`
 const spare = []
 /// `silent`: frames without sound. After 60 the device rests until there is sound again.
-let context, node, playing = false, silent = 0, sent = 0, heard = 0, heardAt = 0, lock
+let context, node, playing = false, silent = 0, sent = 0, heard = 0, heardAt = 0, lock, back
 /// Browsers let sound begin only while they handle a tap or a key.
 const allowSound = () => {
   if (context && playing && silent < 60 && context.state !== 'running') quiet(context.resume())
@@ -246,6 +247,10 @@ const hear = () => {
 const play = start => {
   playing = start
   silent = 0
+  // While a game plays, Back on Android opens the menu. From there it leaves the app as usual.
+  back?.destroy()
+  back = start && window.CloseWatcher ? new CloseWatcher() : undefined
+  if (back) back.onclose = () => { [1, 0].forEach(down => app.emu_key(handle, ...name('Escape'), down)); act() }
   if (start) {
     quiet(context?.resume())
     quiet(navigator.wakeLock?.request('screen').then(got => { quiet(lock?.release()); lock = got; if (!playing) quiet(got.release()) }))
@@ -350,7 +355,8 @@ const take = async counted => {
   // The next page has already counted.
   if (stopped) return
   await soon((done, fail) => {
-    const work = base.transaction('values', 'readwrite', { durability: 'strict' }), values = work.objectStore('values')
+    // It need not reach the disk, which takes long on some phones: a power cut ends the other page too.
+    const work = base.transaction('values', 'readwrite', { durability: 'relaxed' }), values = work.objectStore('values')
     const last = values.openKeyCursor(IDBKeyRange.upperBound(Infinity), 'prev')
     last.onsuccess = () => {
       fence = (last.result?.key ?? 0) + 1
@@ -464,7 +470,12 @@ const start = async () => {
   sizes.observe($('inset'))
   watchRatio()
   // Taps and files have to wait for the library.
-  settled = () => { settled = undefined; feed(listen) }
+  settled = () => {
+    settled = undefined
+    feed(listen)
+    // Keeps the page for starts without a network. From disk and in some private windows there is none.
+    quiet(navigator.serviceWorker?.register('sw.js', { updateViaCache: 'none' }))
+  }
   obey()
 }
 start()

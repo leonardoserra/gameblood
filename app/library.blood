@@ -33,6 +33,7 @@ struct Press {
     way: f32
 }
 
+const NAME_LINE: f32 = 20.0
 priv const SLOP: f32 = 10.0
 priv const LONG_PRESS: f64 = 450.0
 /// A glide loses two thirds of its speed in this many ms, and ends below `SLOWEST`.
@@ -55,7 +56,31 @@ fn App.card(app: App, i: u64) -> Rect {
 fn App.add_place(app: App) -> Rect {
     if app.index.games.len() != 0 { return add_button(app.screen) }
     let safe = app.screen.safe()
-    Rect { x: safe.x + safe.w / 2.0 - 44.0, y: safe.y + safe.h / 2.0 - 88.0, w: 88.0, h: 88.0 }
+    // Higher where the hint needs the room.
+    let middle = std.f32.min(safe.y + safe.h / 2.0, app.hint_box().y - 84.0)
+    Rect { x: safe.x + safe.w / 2.0 - 44.0, y: middle - 88.0, w: 88.0, h: 88.0 }
+}
+
+/// The line with name and version: the last one when all is scrolled, beside the round button and so below every card.
+fn App.name_place(app: App) -> Rect {
+    let end = app.shelf().end(app.screen, app.index.games.len())
+    Rect { y: app.screen.floor() - NAME_LINE + end - app.scroll, h: NAME_LINE, ..app.screen.safe() }
+}
+
+/// What to do before the first game is added.
+fn App.hint(app: App) -> Vec<str> {
+    if !app.screen.in_safari { return [] }
+    wrap("First: Share > Add to Home Screen. Games here do not move there, and Safari may delete them after 7 days unused.", dots(app.hint_width(), 1.6, app.screen.scale))
+}
+
+priv fn App.hint_width(app: App) -> f32 { std.f32.min(app.screen.safe().w - 32.0, 460.0) }
+
+/// Above the line with the name.
+fn App.hint_box(app: App) -> Rect {
+    let safe = app.screen.safe()
+    let width = app.hint_width()
+    let height = 20.0 * app.hint().len().to_f32()
+    Rect { x: safe.x + (safe.w - width) / 2.0, y: app.screen.floor() - NAME_LINE - 8.0 - height, w: width, h: height }
 }
 
 fn App.scrolls(app: App) -> bool { app.view == .Library || app.view == .Cheats }

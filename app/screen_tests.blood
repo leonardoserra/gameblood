@@ -270,6 +270,60 @@ test "the plus of an empty library shows where the keys are" {
     assert p.picks == 1
 }
 
+test "name and version stand under every card and beside the round button, however far one scrolls" {
+    let app = App.new(0.0, 0)
+    app.ready = true
+    for count in 0..41u64 {
+        if count != 0 { app.index.games.push(Game { id: count, title: "Alpha", file: "Alpha.gb", system: if count == 1 { .Advance } else { .Color }, size: 0, played: 0 }) }
+        for (width, height, top, bottom, side) in [(320u32, 480u32, 0.0f32, 0.0f32, 0.0f32), (480, 320, 0.0, 0.0, 0.0), (375, 667, 20.0, 0.0, 0.0), (393, 852, 59.0, 34.0, 0.0), (852, 393, 0.0, 21.0, 59.0), (820, 1180, 24.0, 20.0, 0.0), (1440, 900, 0.0, 0.0, 0.0)] {
+            app.resize(width, height, 1.0, 1.0, [top, side, bottom, side], 0)
+            for to in [0.0f32, 100000.0] {
+                app.scroll_to(to)
+                let place = app.name_place()
+                let wide = 2.0 * text_width("$NAME $VERSION").to_f32()
+                let name = Rect { x: place.x + (place.w - wide) / 2.0, w: wide, ..place }
+                for i in 0..count {
+                    let card = app.card(i)
+                    assert !overlap(name, Rect { h: card.h + TITLE, ..card })
+                }
+                if to != 0.0 {
+                    assert (name.y + name.h - app.screen.floor()).abs() < 0.01 && inside(name, app.screen.safe()) && !overlap(name, app.add_place())
+                }
+            }
+        }
+    }
+}
+
+test "a tab of Safari says what to do first, in three lines that cover nothing" {
+    for (width, height, top, bottom) in [(320u32, 480u32, 0.0f32, 0.0f32), (480, 320, 0.0, 0.0), (375, 667, 0.0, 0.0), (667, 331, 0.0, 0.0), (393, 852, 0.0, 34.0), (820, 1180, 0.0, 20.0)] {
+        for kind in 0..4u32 {
+            let p = FakePage.new()
+            p.resize(width, height, 2, 2.0, [top, 0.0, bottom, 0.0], kind)
+            assert p.app.screen.keys == (kind == 1 || kind == 3) && (p.app.hint().len() != 0) == (kind >= 2)
+            let hint = p.app.hint_box()
+            let texts = Rect { x: 0.0, y: p.app.add_place().y, w: width.to_f32(), h: 164.0 }
+            assert inside(texts, p.app.screen.safe()) && !overlap(texts, p.app.name_place())
+            if kind < 2 { continue }
+            assert p.app.hint().len() <= (if width == 320 { 4 } else { 3 })
+            assert inside(hint, p.app.screen.safe()) && !overlap(hint, texts) && !overlap(hint, p.app.name_place())
+        }
+    }
+}
+
+test "the cover of a game that was left on a black picture can be seen" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(30)
+    let count = p.app.covers[0].pixels.len()
+    p.app.covers[0].pixels = Vec.filled(count, 0)
+    p.app.mark_all()
+    p.refresh()
+    let card = p.app.card(0)
+    // Two lines along the sides, without the corners
+    let ring = pixels_of(p, card, CARD).to_f32()
+    assert ring >= 2.0 * (card.w + card.h) - 84.0 && ring <= 2.0 * (card.w + card.h)
+}
+
 test "a message of three lines leaves nothing behind" {
     let p = phone_with(counting_rom(1, false))
     p.resize(320, 480, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)

@@ -1,5 +1,9 @@
 namespace app
 
+/// Also in the title of the page and in the manifest, see `tool/pack.blood`.
+pub const NAME: str = "gameblood"
+pub const VERSION: str = "1.0.0"
+
 @derive(Copy, Eq)
 enum View {
     Library
@@ -199,7 +203,7 @@ fn finite(x: f32) -> f32 { if x.is_finite() { x } else { 0.0 } }
 priv fn sane(x: f32, low: f32, high: f32) -> f32 { std.f32.clamp(finite(x), low, high) }
 
 /// `columns` and `rows` are the pixels of the buffer, `scale` of them make a css px. The insets of the safe area in
-/// css px: top, right, bottom, left. `kind`: 0 touch device, 1 desktop, 2 iPhone or iPad in a browser tab.
+/// css px: top, right, bottom, left. `kind`: 1 with a mouse and keys, plus 2 on an iPhone or iPad in a browser tab.
 pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32, insets: [f32; 4], kind: u32) {
     let factor = sane(scale, 0.5, 8.0)
     let width = std.f32.clamp(columns.to_f32(), 1.0, 16384.0) / factor
@@ -213,8 +217,8 @@ pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32,
         right: sane(insets[1], 0.0, width / 4.0)
         bottom: sane(insets[2], 0.0, height / 4.0)
         left: sane(insets[3], 0.0, width / 4.0)
-        keys: kind == 1
-        in_safari: kind == 2
+        keys: kind & 1 != 0
+        in_safari: kind & 2 != 0
     }
     app.keys.lift()
     app.press = Press.none()

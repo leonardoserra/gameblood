@@ -22,7 +22,7 @@ struct Index {
     games: Vec<Game>
 }
 
-priv const VERSION: u64 = 1
+priv const FORMAT: u64 = 1
 
 /// What the page has to do. The numbers go over the border.
 @derive(Copy, Eq)
@@ -73,7 +73,7 @@ priv fn Op.number(op: Op) -> u8 {
     }
 }
 
-fn Index.empty() -> Index { Index { version: VERSION, sound: true, games: [] } }
+fn Index.empty() -> Index { Index { version: FORMAT, sound: true, games: [] } }
 
 fn unpacked<T: bind.Pack>(bytes: [u8]) -> T fails { Malformed, bind.TooLarge } {
     let r = bind.reader(bytes)?
@@ -87,7 +87,7 @@ fn Index.read(bytes: [u8]) -> Index {
     let index: Index = try { unpacked<Index>(bytes)? } catch {
         Malformed { .. } | bind.TooLarge { .. } => return Index.empty()
     }
-    if index.version != VERSION { return Index.empty() }
+    if index.version != FORMAT { return Index.empty() }
     // They are drawn as they are.
     for i in 0..index.games.len() { index.games[i].title = plain(index.games[i].title) }
     index
