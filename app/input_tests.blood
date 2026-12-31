@@ -170,7 +170,7 @@ test "the first touch ends the use of a gamepad in every view" {
         assert p.app.view == .Menu && p.app.keys.pad_in_use
         if view == 0 {
             // The touch also does what it hits.
-            p.tap(p.app.row(0))
+            p.tap(p.app.row(p.app.row_of(.Resume)))
         } else {
             for _ in 0..2 {
                 p.app.gamepad(1 << 12, 0.0, 0.0)
@@ -186,7 +186,7 @@ test "the first touch ends the use of a gamepad in every view" {
                 p.app.gamepad(1 << 8, 0.0, 0.0)
                 p.app.gamepad(0, 0.0, 0.0)
                 assert p.app.view == .Sheet && p.app.keys.pad_in_use
-                p.tap(p.app.row(3))
+                p.tap(p.app.row(p.app.row_of(.Cancel)))
                 assert p.app.view == .Library
                 p.tap(p.app.card(0))
             }

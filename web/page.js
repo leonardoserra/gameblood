@@ -68,8 +68,41 @@ const paint = () => {
   const [left, top, width, height] = sides(rect).map(n => n / ratio + 'px')
   Object.assign(lcd.canvas.style, { left, top, width, height })
 }
+/// `held`: 0 = as the device, 1 = upright, 2 = sideways. `turn`: degrees by which the page turns itself, because the
+/// system does not. `asking`: the system has not answered yet. `screenWidth` and `screenHeight` do not turn.
+let held = 0, turn = 0, asking, screenWidth, screenHeight
+const wantedTurn = () => {
+  const { type, angle } = screen.orientation
+  if (!held || type.startsWith(held === 1 ? 'portrait' : 'landscape')) return 0
+  // The upper edge of the page comes to the upper edge of the device, or near it.
+  return asking ? turn : angle % 180 ? 360 - angle : 90
+}
+const follow = () => { if (wantedTurn() !== turn) resize() }
+const hold = async number => {
+  held = number
+  const ask = async () => { try { await (held ? screen.orientation.lock(held === 1 ? 'portrait-primary' : 'landscape') : screen.orientation.unlock()) } catch {} }
+  // Some tablets neither obey nor refuse.
+  const answer = asking = Promise.race([ask(), new Promise(done => setTimeout(done, 1000))])
+  await answer
+  if (answer !== asking) return
+  asking = undefined
+  follow()
+}
 const resize = () => {
-  const { width, height } = $('safe').getBoundingClientRect(), style = getComputedStyle($('safe'))
+  ;({ width: screenWidth, height: screenHeight } = document.body.getBoundingClientRect())
+  const before = turn, stage = $('stage')
+  turn = wantedTurn()
+  if (turn) {
+    stage.dataset.turn = turn
+    // Moved by whole pixels, or all of it would be blurred.
+    const move = length => Math.round(length * devicePixelRatio) / devicePixelRatio + 'px'
+    const transform = turn === 90 ? `translateX(${move(screenWidth)}) rotate(90deg)` : `translateY(${move(screenHeight)}) rotate(270deg)`
+    Object.assign(stage.style, { width: screenHeight + 'px', height: screenWidth + 'px', transform })
+  } else if (before) {
+    delete stage.dataset.turn
+    stage.style = ''
+  }
+  const width = turn ? screenHeight : screenWidth, height = turn ? screenWidth : screenHeight, style = getComputedStyle($('safe'))
   if (!handle || !width || !height) return
   ratio = devicePixelRatio
   scale = Math.min(ratio, 2)
@@ -92,6 +125,8 @@ let shown = true, pads = 0, typing = false, atField = false
 const show = visible => {
   if (visible === shown) return
   shown = visible
+  // The system may have forgotten it meanwhile.
+  if (visible && held) hold(held)
   app.emu_visible(handle, visible ? 1 : 0, Date.now())
   // A hidden page may be closed at any moment, and one without the focus shows its buttons released.
   act()
@@ -106,7 +141,9 @@ const point = event => {
     else if (event.button) return
   }
   if (phase === 2) allowSound()
-  app.emu_pointer(handle, event.pointerId, phase, event.pointerType === 'mouse' ? 0 : 1, event.clientX * scale, event.clientY * scale)
+  const { clientX, clientY } = event
+  const [x, y] = turn === 90 ? [clientY, screenWidth - clientX] : turn ? [screenHeight - clientY, clientX] : [clientX, clientY]
+  app.emu_pointer(handle, event.pointerId, phase, event.pointerType === 'mouse' ? 0 : 1, x * scale, y * scale)
   act()
   // The mouse too is followed outside the window.
   if (phase === 0) ui.canvas.setPointerCapture(event.pointerId)
@@ -307,6 +344,7 @@ const obey = () => {
     if (op === 6) navigator.vibrate?.(number)
     if (op === 7) play(number === 1)
     if (op === 9) watch(number === 1)
+    if (op === 10) hold(number)
     if (op === 8) {
       typing = true
       $('text').value = ''
@@ -411,7 +449,9 @@ const run = job => {
     // One that cannot be read must not take the others with it.
     found?.forEach(value => { value.onerror = event => event.preventDefault() })
     work.oncomplete = mine(() => {
-      if (found?.some(value => value.error) && !(job.again && known)) return retry(job)
+      // The library cannot do without its list of games. Everything else can be told to the app.
+      const failed = job.loads?.filter((_, n) => found[n].error) ?? []
+      if (failed.length && !(job.again && (known || !failed.includes('index')))) return retry(job)
       known = true
       job.loads?.forEach((key, n) => answer(key, found[n]))
       if (job.stores && !asked) quiet(navigator.storage?.persist?.())
@@ -489,9 +529,12 @@ const start = async () => {
   handle = app.emu_new(Date.now(), -new Date().getTimezoneOffset())
   resize()
   const sizes = new ResizeObserver(resize)
+  sizes.observe(document.body)
   sizes.observe($('safe'))
   sizes.observe($('inset'))
   watchRatio()
+  // Turned by 180 degrees the page has the same size as before.
+  on(screen.orientation, 'change', follow)
   await ours
   // On a full device there is no room for a number either, but the games can be played.
   await take(true).catch(error => take(error?.name !== 'QuotaExceededError'))

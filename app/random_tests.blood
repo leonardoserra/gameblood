@@ -46,12 +46,12 @@ priv fn anything(mut p: FakePage, mut r: std.rand.Rng, tag: u8) {
         12 => {
             // The covers come once more, perhaps behind a question.
             p.reload()
-            p.deliver()
+            for _ in 0..2 { p.deliver() }
             if r.below(2) == 0 { p.app.key("Delete", true) }
         }
         13 => {
             // The list, short or long, with codes that are new, known, wrong or for nobody.
-            if p.app.view == .Menu { p.tap(p.app.row(5)) }
+            if p.app.view == .Menu { p.tap(p.app.row(p.app.row_of(.Cheats))) }
             if p.app.view == .Cheats { p.app.ask_codes() }
             p.type_text(["Lives 010${r.below(9)}00C1", "", "Lives\n0199", many_codes(r.below(40))][r.below(4)])
         }
@@ -116,7 +116,7 @@ test "whatever comes between, a list reaches the game with its name or the one t
             match r.below(8) {
                 0 | 1 | 2 => p.deliver()
                 3 => if p.app.view == .Library { p.app.open(r.below(2)) } else { p.app.key("Escape", true) }
-                4 => if p.app.view == .Menu { p.app.choose(7) }
+                4 => if p.app.view == .Menu { p.app.choose(p.app.row_of(.Library)) }
                 5 | 6 => if running || p.app.view == .Library || p.app.view == .Sheet {
                     let named = r.below(3)
                     let code = "01${10 + step}00C1"

@@ -65,6 +65,7 @@ pub struct App {
     /// The index has come.
     ready: bool
     index: Index
+    rotation: Rotation
     view: View
     motion: Option<Motion>
     intro: Option<Intro>
@@ -150,6 +151,7 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         zone: zone.to_i64()
         ready: false
         index: Index.empty()
+        rotation: .Auto
         view: .Library
         motion: .None
         intro: .Some(INTRO)
@@ -201,6 +203,8 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         keys: Keys.none()
         sound: Vec.filled<i16>(8192, 0)
     }
+    // First, so that the library appears the right way.
+    app.ask(.Load, "rotation")
     app.ask(.Load, "index")
     app
 }
@@ -214,6 +218,8 @@ priv fn sane(x: f32, low: f32, high: f32) -> f32 { std.f32.clamp(finite(x), low,
 /// css px: top, right, bottom, left. `kind`: 1 with a mouse and keys, plus 2 on an iPhone or iPad in a browser tab.
 pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32, insets: [f32; 4], kind: u32) {
     let before = app.layout()
+    let lines = app.menu_rows()
+    let chosen: Option<Action> = if app.view == .Menu { .Some(app.row_at(app.selected).action) } else { .None }
     let factor = sane(scale, 0.5, 8.0)
     let width = std.f32.clamp(columns.to_f32(), 1.0, 16384.0) / factor
     let height = std.f32.clamp(rows.to_f32(), 1.0, 16384.0) / factor
@@ -232,6 +238,8 @@ pub fn App.resize(mut app: App, columns: u32, rows: u32, scale: f32, ratio: f32,
     let after = app.layout()
     // Bars that come and go move nothing on an upright phone, and what is held there stays held.
     if before.cross != after.cross || before.a != after.a || before.menu != after.menu { app.keys.lift() }
+    // The menu gets or loses a row when a mouse comes or goes.
+    if chosen is .Some(action) && app.menu_rows() != lines { app.show_list(.Menu, app.row_of(action)) }
     app.scroll_to(app.scroll)
     app.mark_all()
     app.settle()

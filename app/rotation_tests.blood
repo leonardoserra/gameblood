@@ -1,0 +1,112 @@
+namespace app
+
+priv fn rotation_shown(p: FakePage) -> str { p.app.rows()[p.app.row_of(.Rotation)].value.clone() }
+
+test "Rotation goes from Auto to Portrait to Landscape and back, at once and for the next start" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    assert rotation_shown(p) == "Auto" && p.turns.len() == 0 && !p.stored.contains("rotation")
+    let row = p.app.row_of(.Rotation)
+    assert p.app.rows()[row - 1].label == "Sound" && p.app.rows()[row + 1].label == "Cheats"
+    p.walk_to("Rotation")
+    for (name, number) in [("Portrait", 1u8), ("Landscape", 2), ("Auto", 0)] {
+        p.type_key("Enter")
+        assert rotation_shown(p) == name && p.app.view == .Menu && p.app.selected == row
+        assert p.turns[p.turns.len() - 1] == number.to_u32() && p.stored.get("rotation")? == [number]
+        let next = FakePage.new()
+        next.stored = p.stored.clone()
+        next.late = true
+        next.reload()
+        assert next.turns.len() == 0
+        next.deliver()
+        next.step(1.0)
+        // Before there is a library to draw
+        assert !next.app.ready && next.turns == (if number == 0 { [] } else { [number.to_u32()] })
+        next.deliver()
+        assert next.app.ready && next.app.index.games.len() == 1 && next.app.rotation == p.app.rotation
+    }
+    assert p.turns == [1, 2, 0]
+}
+
+test "a damaged or unknown rotation is Auto" {
+    let p = phone_with(counting_rom(1, false))
+    pick(mut p, "Library")
+    p.run(20)
+    let values: [Vec<u8>; 5] = [[], [3], [255], [1, 0], [2, 2]]
+    for value in values {
+        p.stored.insert("rotation", value.clone())
+        p.reload()
+        assert p.app.rotation == .Auto && p.turns.len() == 0 && p.app.ready && p.app.index.games.len() == 1
+    }
+    p.stored.insert("rotation", [2])
+    p.broken = ["rotation"]
+    p.reload()
+    assert p.app.rotation == .Auto && p.turns.len() == 0 && p.app.ready && p.app.index.games.len() == 1
+}
+
+test "with mouse and keys there is no Rotation, unless one is chosen" {
+    let p = phone_with(counting_rom(1, false))
+    p.resize(1280, 720, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 1)
+    p.type_key("Escape")
+    assert p.app.row_count() == 8 && p.app.rows().len() == 8 && !p.app.rows().any { row => row.action == .Rotation }
+    // A tablet gets a mouse and loses it again: the outline stays on its row.
+    p.resize(1280, 720, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+    p.walk_to("Rotation")
+    for _ in 0..2 { p.type_key("Enter") }
+    p.walk_to("Library")
+    p.resize(1280, 720, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 1)
+    assert rotation_shown(p) == "Landscape" && p.app.row_count() == 9 && p.app.rows().len() == 9
+    p.walk_to("Rotation")
+    p.type_key("Enter")
+    assert p.app.rotation == .Auto && p.app.row_count() == 8 && p.app.rows().len() == 8 && p.app.view == .Menu
+    let parts = p.pixels.clone()
+    p.app.mark_all()
+    p.refresh()
+    assert parts == p.pixels
+    p.walk_to("Library")
+    for kind in [0u32, 1] {
+        p.resize(1280, 720, 1, 1.0, [0.0, 0.0, 0.0, 0.0], kind)
+        assert p.app.rows()[p.app.selected].label == "Library"
+    }
+}
+
+test "every row of the menu is inside the page on every page size" {
+    let p = phone_with(counting_rom(1, false))
+    p.type_key("Escape")
+    let sizes = [(320u32, 320u32), (320, 480), (320, 568), (568, 320), (640, 360), (360, 640), (390, 844), (844, 390), (502, 1026), (1026, 502), (841, 673), (800, 1280), (1280, 720)]
+    for (width, height) in sizes {
+        for camera in [false, true] {
+            for kind in [0u32, 1] {
+                let insets: [f32; 4] = if !camera { [0.0, 0.0, 0.0, 0.0] } else if height > width { [59.0, 0.0, 34.0, 0.0] } else { [0.0, 59.0, 21.0, 59.0] }
+                p.resize(width, height, 1, 1.0, insets, kind)
+                let safe = p.app.screen.safe()
+                let count = p.app.row_count()
+                assert count == (if kind == 0 { 9 } else { 8 }) && p.app.rows().len() == count
+                let least = if p.app.beside_lcd() { 38.0 } else { std.f32.min(44.0, safe.h / count.to_f32()) - 0.01 }
+                let below = safe.y
+                for i in 0..count {
+                    let row = p.app.row(i)
+                    assert inside(p.app.row_box(i), safe) && row.h >= least && row.h <= 44.0 && row.y >= below - 0.01
+                    below = row.y + row.h
+                }
+            }
+        }
+    }
+}
+
+/// Written by version 1.0.0. Whoever adds a field to `Index` takes all games from its library.
+priv const LIST: [u8; 107] = [
+    1, 0, 2, 239, 155, 175, 205, 248, 172, 209, 145, 1, 11, 66, 108, 117, 101, 32, 72, 97, 114, 98, 111, 114, 23,
+    66, 108, 117, 101, 32, 72, 97, 114, 98, 111, 114, 32, 40, 87, 111, 114, 108, 100, 41, 46, 103, 98, 99, 1,
+    128, 128, 64, 128, 164, 167, 218, 6, 144, 228, 208, 178, 135, 211, 174, 238, 254, 1, 12, 84, 105, 110, 121,
+    32, 79, 114, 99, 104, 97, 114, 100, 16, 116, 105, 110, 121, 32, 111, 114, 99, 104, 97, 114, 100, 46, 103, 98,
+    97, 2, 128, 128, 128, 2, 152, 156, 167, 218, 6
+]
+
+test "the list of games keeps its form" {
+    let index = Index.read(LIST)
+    assert !index.sound && index.games.len() == 2
+    assert index.games[0].title == "Blue Harbor" && index.games[0].file == "Blue Harbor (World).gbc" && index.games[0].system == .Color
+    assert index.games[1].title == "Tiny Orchard" && index.games[1].system == .Advance && index.games[1].id == 0xfedc_ba98_7654_3210
+    assert index.write() == LIST
+}

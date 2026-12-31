@@ -369,8 +369,8 @@ test "all rows of the menu lie in the safe area, and the cheats leave a place to
         p.app.cheats = []
         p.resize(sizes[i].0, sizes[i].1, 1, 2.0, sizes[i].2, 0)
         let safe = p.app.screen.safe()
-        assert p.app.row_count() == 8 && p.app.rows().len() == 8
-        for at in 0..8u64 { assert inside(p.app.row_box(at), safe) && p.app.row(at).h >= 36.0 }
+        assert p.app.row_count() == 9 && p.app.rows().len() == 9
+        for at in 0..9u64 { assert inside(p.app.row_box(at), safe) && p.app.row(at).h >= 35.0 }
         for at in 0..100u64 { p.app.cheats.push(Cheat { name: "$at", codes: "$at", on: false }) }
         p.app.view = .Cheats
         // With the title above the rows.

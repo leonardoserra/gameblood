@@ -25,6 +25,24 @@ pub struct Size {
     pub height: u64
 }
 
+/// How the page is held, whichever way the device is.
+@derive(Copy, Eq)
+enum Rotation {
+    /// As the device.
+    Auto
+    Portrait
+    Landscape
+}
+
+/// For the page and the store.
+fn Rotation.number(r: Rotation) -> u8 {
+    match r {
+        .Auto => 0
+        .Portrait => 1
+        .Landscape => 2
+    }
+}
+
 /// Where everything of the game view lies.
 @derive(Eq)
 struct Layout {

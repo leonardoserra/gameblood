@@ -7,6 +7,7 @@ enum Action {
     Load
     Speed
     Sound
+    Rotation
     Cheats
     Restart
     Library
@@ -54,9 +55,14 @@ priv fn row(label: str, action: Action) -> Row { Row { label: label.clone(), val
 /// Rows are so high where they fit, and not much less before the menu covers the LCD.
 const ROW: f32 = 44.0
 priv const LEAST_ROW: f32 = 38.0
-priv const MENU_ROWS: u64 = 8
 /// However long the list is, a finger finds the scroll bar.
 priv const LEAST_BAR: f32 = 32.0
+
+/// Not where a mouse and keys show that nobody holds the device, unless it has to be undone there.
+priv fn App.has_rotation(app: App) -> bool { !app.screen.keys || app.rotation != .Auto }
+
+/// As many as `rows` gives for the menu, without building them.
+fn App.menu_rows(app: App) -> u64 { if app.has_rotation() { 9 } else { 8 } }
 
 /// The lines of the menu or a question.
 fn App.rows(app: App) -> Vec<Row> {
@@ -67,23 +73,35 @@ fn App.rows(app: App) -> Vec<Row> {
     let stored = state_time(app.id, app.slot)
     let on = app.cheats.count { cheat => cheat.on }
     let age = if stored is .Some(time) { age_text(app.wall().utc, time) } else { "" }
-    [
+    let rows = [
         row("Resume", .Resume)
         row("Save", .Save)
         Row { value: age, dim: stored.is_none(), ..row("Load", .Load) }
         Row { value: "${app.speed}x", ..row("Speed", .Speed) }
         Row { value: if app.index.sound { "On" } else { "Off" }, ..row("Sound", .Sound) }
-        Row { value: if on == 0 { "" } else { "$on on" }, ..row("Cheats", .Cheats) }
-        row("Restart", .Restart)
-        row("Library", .Library)
     ]
+    if app.has_rotation() {
+        let held = match app.rotation {
+            .Auto => "Auto"
+            .Portrait => "Portrait"
+            .Landscape => "Landscape"
+        }
+        rows.push(Row { value: held, ..row("Rotation", .Rotation) })
+    }
+    rows.push(Row { value: if on == 0 { "" } else { "$on on" }, ..row("Cheats", .Cheats) })
+    rows.push(row("Restart", .Restart))
+    rows.push(row("Library", .Library))
+    rows
 }
+
+/// Where a row stands in the menu or a question.
+fn App.row_of(app: App, action: Action) -> u64 { app.rows().find_index { row => row.action == action } ?? 0 }
 
 fn App.row_count(app: App) -> u64 {
     match app.view {
         .Cheats => app.cheats.len() + 1
         // Without counting the cheats that are on.
-        .Menu => MENU_ROWS
+        .Menu => app.menu_rows()
         _ => app.rows().len()
     }
 }
@@ -112,14 +130,14 @@ priv fn age_text(now: u64, then: u64) -> str {
 }
 
 /// The menu has room under the LCD. Otherwise it lies on it.
-fn App.beside_lcd(app: App) -> bool { app.layout().panel.h >= LEAST_ROW * MENU_ROWS.to_f32() }
+fn App.beside_lcd(app: App) -> bool { app.layout().panel.h >= LEAST_ROW * app.menu_rows().to_f32() }
 
 /// Where the open list lies.
 fn App.room(app: App) -> Rect {
     let safe = app.screen.safe()
     if app.view == .Menu || app.view == .Cheats {
         // Not all of a screen in portrait, or a long list would leave no place beside it to touch.
-        let height = std.f32.min(ROW * MENU_ROWS.to_f32(), safe.h)
+        let height = std.f32.min(ROW * app.menu_rows().to_f32(), safe.h)
         let place = if app.beside_lcd() { app.layout().panel } else { Rect { y: safe.y + (safe.h - height) / 2.0, h: height, ..safe } }
         if app.view == .Menu { return place }
         // The title stands above the rows and stays there when they scroll.
@@ -222,7 +240,7 @@ fn App.go_in_list(mut app: App, to: Move) {
             if doomed.is_some() { return }
             match app.view {
                 .Menu => app.resume()
-                .Cheats => app.show_list(.Menu, app.rows().find_index { row => row.action == .Cheats } ?? 0)
+                .Cheats => app.show_list(.Menu, app.row_of(.Cheats))
                 _ => app.close_sheet()
             }
             return
@@ -259,6 +277,18 @@ fn App.choose(mut app: App, i: u64) {
             app.index.sound = !app.index.sound
             app.store_index()
             app.mark(app.row(i))
+        }
+        .Rotation => {
+            app.rotation = match app.rotation {
+                .Auto => .Portrait
+                .Portrait => .Landscape
+                .Landscape => .Auto
+            }
+            let number = app.rotation.number()
+            app.store("rotation", [number])
+            app.tell(.Turn, number.to_u32())
+            // The row itself may go, and with it the place of the others.
+            app.mark_all()
         }
         // Where one left it: variants are tried one after the other.
         .Cheats => {

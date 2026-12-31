@@ -41,6 +41,8 @@ enum Op {
     Text
     /// Back on Android belongs to the app, or to the system again.
     Below
+    /// Hold the page as `Rotation` says.
+    Turn
 }
 
 struct Command {
@@ -76,6 +78,7 @@ priv fn Op.number(op: Op) -> u8 {
         .Playing => 7
         .Text => 8
         .Below => 9
+        .Turn => 10
     }
 }
 
@@ -318,6 +321,11 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
         if app.intro is .Some(intro) && intro.hurry { let _ = app.end_intro() }
         return
     }
+    if name == "rotation" {
+        app.rotation = if data == [1] { .Portrait } else if data == [2] { .Landscape } else { .Auto }
+        if app.rotation != .Auto { app.tell(.Turn, app.rotation.number().to_u32()) }
+        return
+    }
     let slash = name.find("/") catch { NotFound {} => return }
     let kind = name[..slash]
     if kind == "pic" {
@@ -395,6 +403,10 @@ priv fn App.answer(mut app: App, name: str, move data: Vec<u8>) {
 priv fn App.not_read(mut app: App, name: str) {
     // Without its index the page does not go on.
     if name == "index" { return }
+    if name == "rotation" {
+        app.answer(name, [])
+        return
+    }
     // A picture comes again, and adding a ROM again stores it again.
     if name.starts_with("pic/") || name.starts_with("rom/") {
         app.answer(name, [])

@@ -157,8 +157,8 @@ pub fn emu_audio(h: u64, mut samples: [u8]) -> u32 {
 /// The next thing to do: a byte for what, the size of its value or its number in 4 bytes with the lowest first, its
 /// name. Returns the length, 0 = nothing. 1 store, 2 load, 3 delete, 4 open the file picker, 5 download, 6 vibrate
 /// (ms), 7 playing (1 or 0), 8 open a text field for codes, whose text goes to `emu_text`, 9 there is a level above this
-/// one, so Back on Android has to come as the key `BrowserBack` (1 or 0). All that is stored and deleted until 0 comes
-/// belongs into one transaction.
+/// one, so Back on Android has to come as the key `BrowserBack` (1 or 0), 10 hold the page upright (1), sideways (2) or as
+/// the device is held (0). All that is stored and deleted until 0 comes belongs into one transaction.
 @export("emu_command")
 pub fn emu_command(h: u64, mut out: [u8]) -> u32 {
     let .Some(app) = take(h) else { return 0 }

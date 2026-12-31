@@ -166,9 +166,11 @@ test "undo of Load forgets a save that did not exist at that moment" {
 
 /// Takes a row of the open menu as a gamepad does.
 priv fn pad_pick(mut p: FakePage, label: str) {
-    for button in [16u32, 13, 13, 13, 13, 13, 13] {
-        if p.app.view == .Menu && p.app.rows()[p.app.selected].label == label { break }
-        p.app.gamepad(1 << button, 0.0, 0.0)
+    p.app.gamepad(1 << 16, 0.0, 0.0)
+    p.app.gamepad(0, 0.0, 0.0)
+    for _ in 0..p.app.row_count() {
+        if p.app.rows()[p.app.selected].label == label { break }
+        p.app.gamepad(1 << 13, 0.0, 0.0)
         p.app.gamepad(0, 0.0, 0.0)
     }
     p.app.gamepad(1, 0.0, 0.0)

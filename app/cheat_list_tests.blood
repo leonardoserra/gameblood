@@ -90,11 +90,11 @@ test "one code is on at once, and a tap switches it in the game and in the store
 test "the menu tells how many cheats are on, and a tap beside the list leads back to it" {
     let p = with_cheats(many_codes(3))
     assert p.app.note == "3 cheats added" && working(p) == 0
-    assert p.app.rows()[5].label == "Cheats" && p.app.rows()[5].value == ""
+    assert p.app.rows()[p.app.row_of(.Cheats)].value == ""
     p.tap(p.app.row(0))
     p.tap(p.app.row(2))
     p.tap(p.app.layout().lcd)
-    assert p.app.view == .Menu && p.app.rows()[5].value == "2 on"
+    assert p.app.view == .Menu && p.app.rows()[p.app.row_of(.Cheats)].value == "2 on"
 }
 
 test "the cheats are there and on after the page was closed without a word" {
@@ -212,7 +212,7 @@ test "anything else than the second tap takes Delete away and does nothing more"
 test "the keyboard walks, switches, deletes and goes back" {
     let p = phone_with(counting_rom(1, false))
     p.type_key("Escape")
-    for _ in 0..5 { p.type_key("ArrowDown") }
+    p.walk_to("Cheats")
     p.type_key("Enter")
     assert p.app.view == .Cheats && p.app.selected == 0
     p.type_key("Enter")
@@ -601,7 +601,10 @@ test "a finger that was down when the view changed switches nothing" {
 }
 
 test "a finger that was down before the list opened switches nothing" {
-    let p = with_cheats(many_codes(7))
+    let p = with_cheats(many_codes(40))
+    p.app.wheel(-1.0e6)
+    // Past the title, so that a cheat can lie where the menu has the row of the same number.
+    p.app.wheel(60.0)
     let cheats = Vec.from_fn(7) { i => p.app.row(i) }
     p.type_key("Escape")
     // Where a row of the menu and the cheat of the same number overlap.
@@ -627,6 +630,8 @@ test "a finger that was down before the list opened switches nothing" {
 
 test "the end of the list stays at the end of a room that changes" {
     let p = with_cheats(many_codes(40))
+    // Without the controls the list lies on the LCD, with them it has more room under it.
+    p.resize(412, 915, 1, 1.0, [59.0, 0.0, 34.0, 0.0], 0)
     p.app.gamepad(1 << 14, 0.0, 0.0)
     p.app.wheel(1.0e9)
     let row = p.app.row(39)
@@ -755,7 +760,7 @@ test "a touch beside the rows or under them goes back" {
     p.tap(Rect { x: row.x - 40.0, w: 30.0, ..row })
     assert p.app.view == .Menu
     p.resize(390, 844, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
-    let last = p.app.row(7)
+    let last = p.app.row(p.app.row_of(.Library))
     p.tap(Rect { y: last.y + last.h, ..last })
     assert p.app.view == .Game
 }
@@ -1570,7 +1575,7 @@ test "a list without a scroll bar has no zone for it" {
     p.tap(Rect { x: zone.x + 15.0, w: 4.0, ..p.app.row(1) })
     assert p.app.view == .Menu
     // The menu has none at all, and in a long list the zone begins behind the switches.
-    let line = p.app.row(5)
+    let line = p.app.row(p.app.row_of(.Cheats))
     p.tap(Rect { x: line.x + line.w + 2.0, w: 4.0, ..line })
     assert p.app.view == .Cheats
     add(mut p, many_codes(40))
@@ -1594,8 +1599,8 @@ test "Left and Right move the outline by one page and stop at the ends" {
         let room = p.app.room()
         assert p.app.selected == to && row.y >= room.y - 0.1 && row.y + row.h <= room.y + room.h + 0.1
     }
-    for to in [33u64, 26, 19, 12, 5, 0, 0] {
-        // The gamepad does the same.
+    // The gamepad does the same. It takes the controls away, and the room gets one more row.
+    for to in [32u64, 24, 16, 8, 0, 0] {
         p.app.gamepad(1 << 14, 0.0, 0.0)
         p.app.gamepad(0, 0.0, 0.0)
         assert p.app.selected == to
