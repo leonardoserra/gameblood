@@ -22,9 +22,14 @@ const load = async ([name, hash]) => {
   return [name, new Response(data, { headers: { 'content-type': answer.headers.get('content-type') } })]
 }
 /// Nothing is stored before all has come. If something is missing, the next start tries again.
-const install = async () => {
-  const files = await Promise.all(FILES.map(load)), kept = await caches.open(KEPT)
+const keep = async anew => {
+  const files = await Promise.all(FILES.map(load))
+  if (anew) await caches.delete(KEPT)
+  const kept = await caches.open(KEPT)
   await Promise.all(files.map(([name, file]) => kept.put(name, file)))
+}
+const install = async () => {
+  await keep()
   // At once: a page that runs needs no other file, so the next start gets the new version even if it is a reload.
   await skipWaiting()
 }
@@ -32,10 +37,13 @@ const tidy = async () => {
   const old = (await caches.keys()).filter(name => name.startsWith(OWN) && name !== KEPT)
   await Promise.all(old.map(name => caches.delete(name)))
 }
-const answer = async request => {
-  const address = request.url.replace(/[?#].*/, ''), page = registration.scope + 'index.html'
-  return await caches.match(address === page ? registration.scope : address, { cacheName: KEPT }) || fetch(request)
+const answer = event => {
+  const { request } = event, address = request.url.replace(/[?#].*/, '').replace(/index\.html$/, '')
+  const found = caches.match(address, { cacheName: KEPT }).catch(() => undefined)
+  event.respondWith(found.then(file => file || fetch(request)))
+  // The browser may have lost the files, after a power cut for example, and what is left of the cache may be unusable.
+  if (address === registration.scope) event.waitUntil(found.then(file => file || keep(true)).catch(() => {}))
 }
 addEventListener('install', event => event.waitUntil(install()))
 addEventListener('activate', event => event.waitUntil(tidy()))
-addEventListener('fetch', event => event.respondWith(answer(event.request)))
+addEventListener('fetch', answer)
