@@ -33,6 +33,8 @@ pub struct FakePage {
     pub full: bool
     /// Values are on their way until `deliver`.
     pub late: bool
+    /// Its files come now. All that are given before the next `step` are one pick.
+    pub pick: Option<u32>
     /// Values that are there and cannot be read.
     pub broken: Vec<str>
     pub pending: Vec<str>
@@ -67,7 +69,7 @@ pub fn FakePage.new() -> FakePage {
 pub fn FakePage.opened() -> FakePage {
     FakePage {
         app: App.new(START_MS, 60), stored: Map.new(), pixels: [], width: 0, height: 0, strip: [], lcd: Vec.filled<u8>(240 * 160 * 4, 0), lcd_width: 0
-        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, below: false, turns: [], parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, broken: [], pending: [], frames: 0
+        now: 1000.0, wait: 0, downloads: [], picks: 0, vibrations: 0, typing: false, playing: false, below: false, turns: [], parts: [], heard: 0, sound: Vec.filled<u8>(4096 * 8, 0), full: false, late: false, pick: .None, broken: [], pending: [], frames: 0
         disk: Map.new(), choice: "", forbidden: false, slow: false, question: .None, questions: [], way: [], listed: []
     }
 }
@@ -102,6 +104,7 @@ pub fn FakePage.reload(mut p: FakePage) {
 /// `ms` later: one tick and all that follows from it.
 pub fn FakePage.step(mut p: FakePage, ms: f64) {
     p.now += ms
+    p.pick = .None
     p.wait = p.app.tick(p.now, 2400, 48000)
     p.parts.clear()
     p.heard = 0
@@ -307,8 +310,16 @@ priv fn FakePage.inside(p: FakePage, folder: str) -> Vec<str> {
     folders
 }
 
+/// One file of a pick that was made earlier.
+pub fn FakePage.give_late(mut p: FakePage, pick: u32, name: str, data: [u8]) {
+    p.pick = .Some(pick)
+    p.give(name, data)
+}
+
 /// One file of a pick.
 pub fn FakePage.give(mut p: FakePage, name: str, data: [u8]) {
+    if p.pick.is_none() { p.pick = .Some(p.app.pick()) }
+    if p.pick is .Some(pick) { p.app.arrive(pick) }
     p.app.receive(0, name, data.len().to_u32())
     let at: u64 = 0
     while at < data.len() {

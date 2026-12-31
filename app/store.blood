@@ -62,6 +62,21 @@ struct Incoming {
     data: Vec<u8>
 }
 
+/// For which game the files of one pick are. They may come much later, when another one is open.
+@derive(Copy)
+struct Pick {
+    /// Chosen by `Import save`, until the first of them has gone there.
+    chosen: Option<u64>
+    /// It was open at that moment. Lists of cheats go to it, unless something else in the pick ends it.
+    open: Option<u64>
+}
+
+/// A save or a list of cheats that waits for its turn.
+struct Saved {
+    file: File
+    pick: u64
+}
+
 @derive(Copy, Eq)
 enum Kind {
     Nothing
@@ -195,10 +210,13 @@ pub fn App.receive(mut app: App, kind: u32, name: str, total: u32) {
         if !app.ready { return }
         app.end_wish()
         // One ROM in memory at a time.
-        // A list of cheats goes to the open game.
+        // A list of cheats goes to the open game, if it was dropped on it.
+        let list = is_cheat_list(name)
+        let here = app.view != .Sheet && app.picks[app.arriving].open == .Some(app.id)
         if app.view == .Folder {
             if !level { app.leave_folder() }
-        } else if app.view != .Library && (app.view == .Sheet || !is_cheat_list(name)) { app.leave(false) }
+        } else if app.view != .Library && !(list && here) { app.leave(false) }
+        if !list && !level { app.picks[app.arriving].open = .None }
     }
     let file = kind == 0 || kind == 5
     if file && total > LARGEST_ARCHIVE {
@@ -240,13 +258,23 @@ pub fn App.received(mut app: App) {
     app.settle()
 }
 
+/// The person has picked or dropped files. Returns the number of the pick.
+pub fn App.pick(mut app: App) -> u32 {
+    let chosen = std.mem.replace(mut app.import_to, .None)
+    app.picks.push(Pick { chosen, open: if app.view == .Library || app.view == .Sheet || app.view == .Folder { .None } else { .Some(app.id) } })
+    (app.picks.len() - 1).to_u32()
+}
+
+/// The files that come next are of this pick.
+pub fn App.arrive(mut app: App, pick: u32) { app.arriving = std.num.min(pick.to_u64(), app.picks.len() - 1) }
+
 /// Judges a file that the person picked or dropped.
 priv fn App.add(mut app: App, name: str, move data: Vec<u8>) {
     let file = read_file(name, move data)
     match file.content {
         .Bad(message) => app.report(message, true)
         // Its game may come later in the same pick.
-        .Save | .Cheats => app.saves.push(move file)
+        .Save | .Cheats => app.saves.push(Saved { file: move file, pick: app.arriving })
         .Game(system) => {
             let id = id_of(file.data)
             if app.keep_game(move file, id, system, true) { app.added += 1 } else { app.report("Already in the library", false) }
@@ -279,9 +307,9 @@ fn App.keep_game(mut app: App, move file: File, id: u64, system: System, again: 
 priv fn App.take_cheats(mut app: App) {
     if app.machine.len() == 0 { return }
     loop {
-        let .Some(i) = app.saves.find_index { file => file.content is .Cheats } else { return }
-        let file = app.saves.remove(i) catch { NotFound {} => return }
-        app.add_cheats(file.data)
+        let .Some(i) = app.saves.find_index { saved => saved.file.content is .Cheats } else { return }
+        let saved = app.saves.remove(i) catch { NotFound {} => return }
+        app.add_cheats(saved.file.data)
     }
 }
 
@@ -290,16 +318,20 @@ fn App.finish_adding(mut app: App) {
     app.take_cheats()
     if app.view != .Library && app.view != .Folder { return }
     app.finish_choosing()
-    let files = std.mem.take(mut app.saves)
-    for file in move files {
+    let saves = std.mem.take(mut app.saves)
+    for saved in move saves {
         if app.waiting != .Nothing {
-            app.saves.push(move file)
+            app.saves.push(move saved)
             continue
         }
+        let pick = saved.pick
+        let file = move saved.file
         let stem = small_stem(file.name)
         let codes = file.content is .Cheats
-        let chosen = std.mem.replace(mut app.import_to, .None)
-        let found = if chosen is .Some(game) {
+        let known = app.picks[pick].chosen
+        if known.is_none() && codes { known = app.picks[pick].open }
+        app.picks[pick].chosen = .None
+        let found = if known is .Some(game) {
             app.index.find(game)
         } else if codes {
             app.index.game_of_list(file.name)

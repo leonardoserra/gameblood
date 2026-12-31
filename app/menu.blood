@@ -183,7 +183,7 @@ fn App.scroll_bar(app: App) -> Option<Rect> {
     if !app.view.long() { return .None }
     let room = app.room()
     let end = app.list_end()
-    let height = std.f32.max(room.h * (room.h / (room.h + end)), std.f32.min(LEAST_BAR, room.h))
+    let height = std.f32.max(room.h * (room.h / (room.h + end)), LEAST_BAR)
     let way = room.h - height
     if way <= 0.0 { return .None }
     let row = app.row_box(0)

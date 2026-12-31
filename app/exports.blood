@@ -68,6 +68,23 @@ pub fn emu_visible(h: u64, visible: u32, unix_ms: f64) {
     put(h, move app)
 }
 
+/// Call when files are picked or dropped, however long they take to come. Returns a number for `emu_arrive`.
+@export("emu_pick")
+pub fn emu_pick(h: u64) -> u32 {
+    let .Some(app) = take(h) else { return 0 }
+    let pick = app.pick()
+    put(h, move app)
+    pick
+}
+
+/// All files that come from now on are of this pick.
+@export("emu_arrive")
+pub fn emu_arrive(h: u64, pick: u32) {
+    let .Some(app) = take(h) else { return }
+    app.arrive(pick)
+    put(h, move app)
+}
+
 /// Begins a value of `total` bytes. `kind`: 0 picked or dropped file, 1 stored value, 2 nothing is stored under this
 /// name, 3 this value could not be stored, 4 this stored value could not be read. 2, 3 and 4 are complete by themselves;
 /// 3 comes for every value of a transaction that failed. A level of the folder of games has the name `/`: 5 the level or

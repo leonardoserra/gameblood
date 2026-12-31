@@ -87,10 +87,13 @@ pub struct App {
     incoming: Incoming
     waiting: Waiting
     /// Saves and lists of cheats of one pick, and the content of the one that waits for an answer.
-    saves: Vec<File>
+    saves: Vec<Saved>
     save: Vec<u8>
-    /// The next save goes to this game, whatever its name is.
+    /// The next pick is for this game, whatever the name of its save is.
     import_to: Option<u64>
+    /// All picks since the start by their number, and the one whose files come now.
+    picks: Vec<Pick>
+    arriving: u64
     added: u64
     folder: Folder
 
@@ -172,6 +175,8 @@ pub fn App.new(unix_ms: f64, zone: i32) -> App {
         incoming: Incoming { kind: .Nothing, name: "", data: [] }
         waiting: .Nothing
         saves: []
+        picks: [Pick { chosen: .None, open: .None }]
+        arriving: 0
         save: []
         import_to: .None
         added: 0

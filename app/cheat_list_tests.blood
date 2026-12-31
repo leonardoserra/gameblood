@@ -1567,7 +1567,7 @@ test "a finger on the scroll bar chooses nothing, deletes nothing and goes nowhe
 }
 
 test "a list without a scroll bar has no zone for it" {
-    // Beside the room, and at the end of the row itself.
+    // Beside the row, and at the end of the row itself.
     let p = with_cheats(many_codes(3))
     let zone = beside_rows(p)
     p.tap(Rect { x: zone.x + 2.0, w: 4.0, ..p.app.row(1) })
@@ -1582,6 +1582,24 @@ test "a list without a scroll bar has no zone for it" {
     p.app.wheel(-1.0e6)
     p.tap(Rect { x: zone.x - 4.0, w: 3.0, ..p.app.row(2) })
     assert p.app.cheats[2].on && p.app.view == .Cheats
+}
+
+test "the zone of the scroll bar ends 40 beside the rows, and at the title and the last row" {
+    for (width, height) in [(844u32, 390u32), (1280, 720)] {
+        let p = with_cheats(many_codes(40))
+        p.resize(width, height, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        let zone = beside_rows(p)
+        let middle = zone.y + zone.h / 2.0
+        for (x, y, held) in [
+            (39.0f32, middle, true), (41.0, middle, false), (18.0, zone.y + 1.0, true), (18.0, zone.y - 1.0, false)
+            (18.0, zone.y + zone.h - 1.0, true), (18.0, zone.y + zone.h + 1.0, false)
+        ] {
+            p.app.show_list(.Cheats, 0)
+            p.app.wheel(-1.0e6)
+            p.tap(Rect { x: zone.x + x, y, w: 0.0, h: 0.0 })
+            assert (p.app.view == .Cheats) == held
+        }
+    }
 }
 
 test "Left and Right move the outline by one page and stop at the ends" {
@@ -1606,15 +1624,18 @@ test "Left and Right move the outline by one page and stop at the ends" {
         assert p.app.selected == to
     }
     assert p.app.scroll == 0.0
-    // A room lower than two rows has pages of one.
-    p.resize(568, 130, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
-    p.type_key("ArrowRight")
-    assert p.app.selected == 1
+    // A room lower than two rows has pages of one, and one lower than a row too.
+    for (height, to) in [(130u32, 1u64), (80, 2)] {
+        p.resize(568, height, 1, 1.0, [0.0, 0.0, 0.0, 0.0], 0)
+        p.type_key("ArrowRight")
+        assert p.app.selected == to && (p.app.room().h < 44.0) == (to == 2)
+    }
     p.type_key("Escape")
     let place = p.app.selected
-    p.type_key("ArrowRight")
-    p.type_key("ArrowLeft")
-    assert p.app.view == .Menu && p.app.selected == place
+    for code in ["ArrowRight", "ArrowLeft", "ArrowLeft"] {
+        p.type_key(code)
+        assert p.app.view == .Menu && p.app.selected == place
+    }
 }
 
 test "a list that is dragged is drawn in parts like the rest" {

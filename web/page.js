@@ -176,6 +176,8 @@ const readPads = () => {
   }
   app.emu_gamepad(handle, buttons, x, y)
 }
+/// Picks that go on when the text field is closed.
+const waiting = []
 const typed = text => {
   typing = false
   $('codes').hidden = true
@@ -186,6 +188,7 @@ const typed = text => {
   app.emu_text(handle, at, data.length)
   app.blood_free(at, data.length + 1)
   act()
+  for (const go of waiting.splice(0)) go()
 }
 /// Back on Android goes to the level above, as long as the app says that there is one. A watcher hears it only once.
 let watcher
@@ -371,16 +374,22 @@ const download = async file => {
 // Files and values on their way to the app, one after the other
 let feeding = Promise.resolve()
 const feed = step => { feeding = feeding.then(step).catch(trapped) }
+/// The first byte of a file. A file in a cloud comes only when somebody reads it, or never.
+const begins = file => file.slice(0, 1).arrayBuffer()
 /// `taken` runs in the same moment in which the app takes the bytes.
 const give = async (kind, what, data, taken) => {
   const size = data?.size ?? data?.length ?? 0
   if (app.emu_open(handle, kind, ...name(what), Math.min(size, 0xffffffff))) {
-    // Opened once: on Android every slice would ask another process several times.
-    const reader = data?.stream?.().getReader()
-    let rest = reader ? new Uint8Array(0) : data
+    let reader, rest = data?.stream ? new Uint8Array(0) : data
     for (let at = 0; at < size;) {
-      if (!rest.length) try { rest = (await reader.read()).value } catch { rest = null }
-      // Broken off, or shorter than it was. A file then counts as empty.
+      if (!rest.length) try {
+        // Opened once: on Android every slice would ask another process several times.
+        reader ||= data.stream().getReader()
+        rest = (await reader.read()).value
+        // And once more at the end: browsers notice only then that a file has changed since it was picked.
+        if (kind !== 1 && at + rest.length >= size) await begins(data)
+      } catch { rest = null }
+      // Broken off, changed or shorter than it was. A file then counts as empty.
       if (!rest) return give(kind === 1 ? 4 : kind, what)
       const next = rest.subarray(0, Math.min(PIECE, size - at))
       bytes().set(next, piece)
@@ -394,11 +403,19 @@ const give = async (kind, what, data, taken) => {
   }
   act()
 }
-const pick = files => {
+const pick = async files => {
+  // The next pick empties the list of the browser.
+  const list = [...files]
   if (typing) typed('')
   show(true)
+  const number = app.emu_pick(handle)
+  // Until all are here the app goes on. That one cannot be read is an answer too.
+  await Promise.all(list.map(file => quiet(begins(file))))
+  // They may end the game for which somebody types codes now.
+  while (typing) await new Promise(go => waiting.push(go))
   picking++
-  for (const file of [...files]) feed(() => give(0, file.name, file))
+  feed(() => app.emu_arrive(handle, number))
+  for (const file of list) feed(() => give(0, file.name, file))
   feed(() => { picking--; wake() })
 }
 
@@ -434,7 +451,7 @@ const look = async number => {
   } catch (error) { return answer(error.name === 'AbortError' ? 2 : 4, '/') }
   if (!file) return unfold(answer, 5, way, fresh)
   // It may have to come from another place first, and nothing else has to wait for that.
-  const arrived = async () => { const data = await entry.getFile(); await data.slice(0, 1).arrayBuffer(); return data }
+  const arrived = async () => { const data = await entry.getFile(); await begins(data); return data }
   answer(5, entry.name, await arrived().catch(() => {}))
 }
 /// Names and kinds only: on Android every file that is opened asks another process.

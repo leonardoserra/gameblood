@@ -1,0 +1,122 @@
+namespace app
+
+// Files that take long to come, as those in a cloud do: the app goes on between the pick and its files.
+
+/// Chooses `Import save` for `G$tag` in a library with `G1` and `G2`. Returns the number of the pick.
+priv fn import_for(mut p: FakePage, tag: u8) -> u32 {
+    p.app.selected = p.app.index.find(id_of(counting_rom(tag, true))) ?? 9
+    p.app.outline = true
+    p.type_key("Delete")
+    assert p.app.view == .Sheet
+    pick(mut p, "Import save")
+    p.app.pick()
+}
+
+/// The first byte of what is stored for `G$tag`, 0 = nothing.
+priv fn save_in(p: FakePage, tag: u8) -> u8 {
+    if p.stored.get_view(key("sav", id_of(counting_rom(tag, true)))) is .Some(save) { save[0] } else { 0 }
+}
+
+priv fn two_games() -> FakePage {
+    let p = phone()
+    for tag in 1..=2u8 { p.give("G$tag.gb", counting_rom(tag, true)) }
+    p.step(1.0)
+    p
+}
+
+test "a save that comes late goes to the game it was chosen for, whatever was done meanwhile" {
+    for between in 0..4u64 {
+        let p = two_games()
+        let late = import_for(mut p, 1)
+        match between {
+            0 => p.type_key("ArrowUp")
+            1 => p.finger(1, 0, 5.0, 5.0)
+            2 => {
+                p.tap(p.app.card(p.app.index.find(id_of(counting_rom(2, true))) ?? 9))
+                p.run(20)
+                assert p.app.view == .Game && p.app.id == id_of(counting_rom(2, true))
+            }
+            _ => p.app.show(false, START_MS)
+        }
+        // The name is that of the other game.
+        p.give_late(late, "G2.sav", save_of(55))
+        p.app.show(true, START_MS)
+        p.step(16.0)
+        p.step(16.0)
+        assert save_in(p, 1) == 55 && save_in(p, 2) != 55 && p.app.note == "Save imported"
+    }
+}
+
+test "of two picks each keeps its game, whichever comes first" {
+    for turned in [false, true] {
+        let p = two_games()
+        let first = import_for(mut p, 1)
+        let second = import_for(mut p, 2)
+        for one in [turned, !turned] {
+            if one { p.give_late(first, "a.sav", save_of(51)) } else { p.give_late(second, "b.sav", save_of(52)) }
+            p.step(16.0)
+        }
+        assert save_in(p, 1) == 51 && save_in(p, 2) == 52
+    }
+}
+
+test "a save for a game that was deleted meanwhile goes to no game" {
+    let p = two_games()
+    let late = import_for(mut p, 1)
+    p.app.delete(id_of(counting_rom(1, true)))
+    p.give_late(late, "G2.sav", save_of(55))
+    p.step(16.0)
+    assert save_in(p, 2) == 0 && p.app.note == "No game with the name of this save"
+}
+
+test "a list that comes late goes where it was dropped, or to the game with its name" {
+    let ids = [id_of(counting_rom(1, true)), id_of(counting_rom(2, true))]
+    let kept = [0u64, 0]
+    // Dropped on G1 or picked in the library; meanwhile G2 was opened or not.
+    for dropped in [false, true] {
+        for opened in [false, true] {
+            let p = two_games()
+            if dropped {
+                p.app.open(p.app.index.find(ids[0]) ?? 9)
+                p.step(0.0)
+                p.run(20)
+            }
+            let late = p.app.pick()
+            if dropped { pick(mut p, "Library") }
+            p.run(20)
+            if opened {
+                p.app.open(p.app.index.find(ids[1]) ?? 9)
+                p.step(0.0)
+                p.run(20)
+                assert p.app.view == .Game
+            }
+            p.give_late(late, if dropped { "G2.cht" } else { "G1.cht" }, std.bytes.of_str(many_codes(3)))
+            p.run(20)
+            for i in 0..2u64 {
+                kept[i] = if p.stored.get_view(key("cheat", ids[i])) is .Some(bytes) { read_cheat_list(bytes.view_of()).len() } else { 0 }
+            }
+            assert kept == [3u64, 0] && p.app.note == "3 cheats added"
+        }
+    }
+}
+
+test "a game that comes late opens, and the one that ran is stored" {
+    let p = two_games()
+    let late = p.app.pick()
+    p.app.open(0)
+    p.step(0.0)
+    p.run(20)
+    let ran = p.app.id
+    p.give_late(late, "G3.gb", counting_rom(3, true))
+    p.step(0.0)
+    p.run(20)
+    assert p.app.view == .Game && p.app.id == id_of(counting_rom(3, true))
+    assert p.stored.contains(key("now", ran)) && p.stored.contains(key("rom", p.app.id))
+}
+
+test "a number of a pick that never was does no harm" {
+    let p = two_games()
+    p.give_late(0xffff_ffff, "G1.sav", save_of(55))
+    p.step(16.0)
+    assert save_in(p, 1) == 55
+}
